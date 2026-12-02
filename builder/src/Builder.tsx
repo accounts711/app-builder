@@ -1,0 +1,324 @@
+import { useCallback, useEffect, useRef, useState } from 'react'
+import { Toasts } from './Actions'
+import { loadApps, saveApp } from './api'
+import { AppFrame, DEFAULT_COLOR, DEFAULT_ICON } from './AppFrame'
+import { askChoice, askConfirm, askText } from './dialogs'
+import { AccessMenu, ElementMenu, IdentityPicker, TemplateMenu } from './chrome'
+import { uid } from './data'
+import { newBlock } from './elements'
+import { LAYOUT_VERSION } from './portable'
+import { Inspector } from './Inspector'
+import { PortalFrame } from './PortalFrame'
+import { PortalInspector } from './PortalInspector'
+import { LiveBlock } from './LiveBlock'
+import { cleanGroup, groupNames, moveGroup, movePage, navItems, renameGroup, setGroup } from './nav-core'
+import { NavGroup, useFolded } from './NavGroup'
+import { getColumns, listTables, listViews } from './nocodb'
+import { go, Link } from './router'
+import type { AppRow, Block, BlockType, ColumnMeta, NcRecord, Page, PopupView, PortalConfig, SaveMode, TableMeta, ViewMeta } from './types'
+
+const newApp = (): AppRow => ({
+  layout: { version: LAYOUT_VERSION, name: 'Untitled app', color: DEFAULT_COLOR, icon: DEFAULT_ICON, pages: [{ id: uid(), name: 'Home', blocks: [] }] },
+})
+
+export function Builder({ appId }: { appId: number | 'new' }) {
+  const [tables, setTables] = useState<TableMeta[]>([])
+  const [app, setApp] = useState<AppRow>(newApp())
+  const [pageId, setPageId] = useState(app.layout.pages[0].id)
+  const [mode, setMode] = useState<'edit' | 'preview'>('edit')
+  const [selId, setSelId] = useState<string>()
+  const [selCols, setSelCols] = useState<ColumnMeta[]>([])
+  const [selViews, setSelViews] = useState<ViewMeta[]>([])
+  const [dragId, setDragId] = useState<string>()
+  const [status, setStatus] = useState('Loading…')
+  const [dirty, setDirty] = useState(false)
+  const [loaded, setLoaded] = useState(false)
+  const [upgrade, setUpgrade] = useState<AppRow['upgrade']>()   // what was repaired or is newer than this builder, for the banner
+  const [reloadKey, setReloadKey] = useState(0)          // bumps to reload a portal page's frame
+  const [blocked, setBlocked] = useState<string[]>([])  // workflows a portal page tried to call but may not
+  /** What the server holds: is the app live, and is there a saved draft that isn't live yet? */
+  const [meta, setMeta] = useState({ published: false, hasDraft: false })
+  const rowsRef = useRef<Record<string, NcRecord[]>>({})
+  const onRows = useCallback((id: string, r: NcRecord[]) => { rowsRef.current[id] = r }, [])
+  const getRows = useCallback((id: string) => rowsRef.current[id] ?? [], [])
+
+  useEffect(() => {
+    // A missing database connection must not block the builder: portal pages only need n8n.
+    Promise.all([listTables().catch(() => [] as TableMeta[]), loadApps()])
+      .then(([t, a]) => {
+        setTables(t)
+        if (appId !== 'new') {
+          const f = a.find((x) => x.rowId === appId)
+          if (!f) { setStatus('⚠ App not found'); return }
+          // Work on the draft if there is one, otherwise on the published version.
+          const working = f.draft ?? f.layout
+          setApp({ rowId: f.rowId, layout: working }); setPageId(working.pages[0]?.id)
+          setMeta({ published: f.published !== false, hasDraft: !!f.draft })
+          setUpgrade(f.upgrade)
+        }
+        setLoaded(true)
+        setStatus('')
+      })
+      .catch((e) => setStatus('⚠ ' + String(e.message ?? e)))
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [])
+
+  useEffect(() => {
+    if (!dirty) return
+    const f = (e: BeforeUnloadEvent) => { e.preventDefault() }
+    addEventListener('beforeunload', f)
+    return () => removeEventListener('beforeunload', f)
+  }, [dirty])
+
+  const page = app.layout.pages.find((p) => p.id === pageId) ?? app.layout.pages[0]
+  const sel = page?.blocks.find((b) => b.id === selId)
+  const popupViews = app.layout.popupViews ?? []
+  const [isFolded, toggleFold] = useFolded('edit-' + String(app.rowId ?? 'new'), cleanGroup(page?.group))
+
+  useEffect(() => {
+    if (sel?.tableId) getColumns(sel.tableId, sel.connectionId).then(setSelCols).catch(() => setSelCols([]))
+    else setSelCols([])
+    if (sel?.tableId) listViews(sel.tableId, sel.connectionId).then(setSelViews).catch(() => setSelViews([]))
+    else setSelViews([])
+  }, [sel?.tableId, sel?.connectionId])
+
+  const edit = (fn: (pages: Page[]) => Page[]) => {
+    setApp((a) => ({ ...a, layout: { ...a.layout, pages: fn(a.layout.pages) } }))
+    setDirty(true)
+  }
+  const editLayout = (p: Partial<AppRow['layout']>) => { setApp((a) => ({ ...a, layout: { ...a.layout, ...p } })); setDirty(true) }
+  const editBlocks = (fn: (b: Block[]) => Block[]) =>
+    edit((ps) => ps.map((p) => (p.id === page.id ? { ...p, blocks: fn(p.blocks) } : p)))
+  const setViews = (v: PopupView[]) => editLayout({ popupViews: v })
+
+  const add = (type: BlockType) => {
+    const b = newBlock(type, tables[0]?.id)
+    editBlocks((bs) => [...bs, b]); setSelId(b.id)
+  }
+  const move = (id: string, d: -1 | 1) => editBlocks((bs) => {
+    const i = bs.findIndex((b) => b.id === id), j = i + d
+    if (j < 0 || j >= bs.length) return bs
+    const c = [...bs]; [c[i], c[j]] = [c[j], c[i]]; return c
+  })
+  const addPage = (name: string, blocks: Block[], portal?: PortalConfig) => {
+    const p: Page = { id: uid(), name, blocks, ...(portal ? { portal } : {}) }
+    edit((ps) => [...ps, p]); setPageId(p.id); setSelId(undefined)
+  }
+  const deletePage = async (p: Page) => {
+    if (app.layout.pages.length < 2) return
+    if (p.blocks.length && !(await askConfirm(`Delete the page “${p.name}” and its ${p.blocks.length} element(s)?`, { title: 'Delete page', ok: 'Delete', danger: true }))) return
+    const rest = app.layout.pages.filter((x) => x.id !== p.id)
+    edit(() => rest)
+    if (p.id === page.id) { setPageId(rest[0].id); setSelId(undefined) }
+  }
+
+  const save = async (how: SaveMode): Promise<boolean> => {
+    setStatus(how === 'publish' ? 'Publishing…' : 'Saving…')
+    try {
+      const saved = await saveApp(app, how)
+      setMeta({ published: saved.published !== false, hasDraft: !!saved.draft })
+      // Keep the working copy on screen; after discarding, go back to the published version.
+      setApp(how === 'discard' ? { rowId: saved.rowId, layout: saved.layout } : { ...app, rowId: saved.rowId })
+      if (how === 'discard') setPageId(saved.layout.pages[0]?.id)
+      setDirty(false)
+      setReloadKey((k) => k + 1)
+      setStatus(how === 'publish' ? 'Published' : how === 'discard' ? 'Draft discarded' : 'Draft saved')
+      if (appId === 'new' && saved.rowId != null) go(`/edit/${saved.rowId}`, true)
+      return true
+    } catch (e) { setStatus('⚠ ' + String((e as Error).message)); return false }
+  }
+  const publish = async () => {
+    const ok = await askConfirm(
+      meta.published ? 'Everyone with access will see this version straight away.' : 'This makes the app available to the people you have given access to.',
+      { title: 'Publish changes', ok: 'Publish' })
+    if (ok) await save('publish')
+  }
+  const discardDraft = async () => {
+    const ok = await askConfirm('Throw away your saved draft and go back to the published version? This cannot be undone.', { title: 'Discard draft', ok: 'Discard draft', danger: true })
+    if (ok) await save('discard')
+  }
+  /** Asks what to do with unsaved changes before leaving this screen. */
+  const leave = async (): Promise<boolean> => {
+    if (!dirty) return true
+    const c = await askChoice({
+      title: 'Unsaved changes', message: 'You have changes that are not saved yet. Saving keeps them as a draft; nothing goes live until you publish.',
+      choices: [{ label: 'Save draft and leave', value: 'save', primary: true }, { label: 'Leave without saving', value: 'discard', danger: true }, { label: 'Stay here', value: 'stay' }],
+    })
+    if (c === 'save') return save('draft')
+    return c === 'discard'
+  }
+  const state = !meta.published ? 'unpublished' : dirty || meta.hasDraft ? 'changes' : 'live'
+  const stateLabel = { unpublished: 'Not published', changes: 'Unpublished changes', live: 'Published' }[state]
+  const color = app.layout.color || DEFAULT_COLOR
+
+  return (
+    <div className="designer-wrap">
+      <header className="designbar">
+        <Link to="/" className="backlink" onNavigate={leave}>← Apps</Link>
+        <strong className="dname">{app.layout.name}</strong>
+        <div className="seg">
+          <button className={mode === 'edit' ? 'on' : ''} onClick={() => setMode('edit')}>Edit</button>
+          <button className={mode === 'preview' ? 'on' : ''} onClick={() => { setMode('preview'); setSelId(undefined) }}>Preview</button>
+        </div>
+        <span className={'status' + (status.startsWith('⚠') ? ' bad' : '')}>{status}{dirty ? (status ? ' · ' : '') + 'Unsaved changes' : ''}</span>
+        {loaded && <span className={'pubchip ' + state} title={state === 'live' ? 'Everyone with access sees this version' : state === 'changes' ? 'People still see the last published version' : 'Only admins can see this app until you publish it'}>{stateLabel}</span>}
+        {app.rowId != null && (
+          <Link to={`/app/${app.rowId}`} className="btn" onNavigate={leave}>Open app ↗</Link>
+        )}
+        {meta.hasDraft && <button onClick={discardDraft} disabled={!loaded}>Discard draft</button>}
+        <button onClick={() => save('draft')} disabled={!loaded || !dirty}>Save draft</button>
+        <button className="primary" onClick={publish} disabled={!loaded || (!dirty && meta.published && !meta.hasDraft)}>Publish</button>
+      </header>
+
+      {upgrade?.newer && (
+        <div className="banner bad">
+          This app was saved by a newer version of the builder (format {app.layout.version}; this one understands up to {LAYOUT_VERSION}).
+          Everything is kept exactly as it is, and parts this version doesn’t know are shown as placeholders. It is safest to edit it in the newer version.
+        </div>
+      )}
+      {!upgrade?.newer && upgrade && upgrade.notes.length > 0 && (
+        <div className="banner">
+          <details>
+            <summary>This was an older design and has been tidied up ({upgrade.notes.length} thing{upgrade.notes.length === 1 ? '' : 's'}). The tidy-up is saved the next time you save.</summary>
+            <ul>{upgrade.notes.map((n) => <li key={n}>{n}</li>)}</ul>
+          </details>
+        </div>
+      )}
+      {mode === 'preview' ? (
+        <div className="designer preview">
+          <AppFrame layout={app.layout} pageId={page.id} onPage={setPageId} appId={app.rowId} role="editor" draft />
+        </div>
+      ) : (
+        <div className="designer">
+          <nav className="appnav editing" style={{ ['--iface' as string]: color }}>
+            <div className="nav-head">
+              <IdentityPicker color={color} icon={app.layout.icon || DEFAULT_ICON} idleMinutes={app.layout.idleMinutes} onChange={(p) => { const { idleMinutes, ...rest } = p; editLayout('idleMinutes' in p ? { ...rest, idleMinutes } : rest) }} />
+              <input className="nameinput" value={app.layout.name} onChange={(e) => editLayout({ name: e.target.value })} aria-label="Interface name" />
+            </div>
+            <div className="nav-pages">
+              {navItems(app.layout.pages).map((it, idx, all) => {
+                const row = (p: Page, i: number, list: Page[]) => (
+                  <div key={p.id} className={'navitem' + (p.id === page.id ? ' on' : '')} onClick={() => { setPageId(p.id); setSelId(undefined) }}>
+                    <span className="navname">{p.name}</span>
+                    {p.portal && <span className="navlock" title="Portal page: your own HTML">🌐</span>}
+                    {p.roles && <span className="navlock" title="Restricted page">🔒</span>}
+                    {list.length > 1 && (
+                      <span className="navmove">
+                        <button disabled={i === 0} title="Move up" aria-label={`Move ${p.name} up`} onClick={(e) => { e.stopPropagation(); edit((ps) => movePage(ps, p.id, -1)) }}>↑</button>
+                        <button disabled={i === list.length - 1} title="Move down" aria-label={`Move ${p.name} down`} onClick={(e) => { e.stopPropagation(); edit((ps) => movePage(ps, p.id, 1)) }}>↓</button>
+                      </span>
+                    )}
+                    {app.layout.pages.length > 1 && (
+                      <button className="navdel" title="Delete page" onClick={(e) => { e.stopPropagation(); deletePage(p) }}>✕</button>
+                    )}
+                  </div>
+                )
+                if (it.kind === 'page') {
+                  const top = all.filter((x) => x.kind === 'page').map((x) => (x as { page: Page }).page)
+                  return row(it.page, top.indexOf(it.page), top)
+                }
+                return (
+                  <NavGroup key={'g:' + it.name.toLowerCase()} name={it.name} count={it.pages.length} folded={isFolded(it.name)} onToggle={() => toggleFold(it.name)}
+                    tools={(
+                      <span className="navmove">
+                        <button title="Rename this section" aria-label={`Rename section ${it.name}`} onClick={async (e) => {
+                          e.stopPropagation()
+                          const to = await askText('New name for this section (empty takes its pages out of it):', it.name, { title: 'Rename section', ok: 'Rename' })
+                          if (to !== undefined) edit((ps) => renameGroup(ps, it.name, to))
+                        }}>✎</button>
+                        <button disabled={idx === 0} title="Move section up" aria-label={`Move section ${it.name} up`} onClick={(e) => { e.stopPropagation(); edit((ps) => moveGroup(ps, it.name, -1)) }}>↑</button>
+                        <button disabled={idx === all.length - 1} title="Move section down" aria-label={`Move section ${it.name} down`} onClick={(e) => { e.stopPropagation(); edit((ps) => moveGroup(ps, it.name, 1)) }}>↓</button>
+                      </span>
+                    )}>
+                    {it.pages.map((p, i) => row(p, i, it.pages))}
+                  </NavGroup>
+                )
+              })}
+              <TemplateMenu tables={tables} onPick={addPage} />
+            </div>
+            <div className="nav-foot">
+              <h2>Saved popup views</h2>
+              {popupViews.length === 0 && <small className="hint">None yet. In a block's “Record popup layout”, choose “Save as reusable view”.</small>}
+              {popupViews.map((v) => <div key={v.id} className="viewchip">{v.name}</div>)}
+            </div>
+          </nav>
+
+          <main className="frame-main" onClick={() => setSelId(undefined)}>
+            <header className="page-head">
+              <input className="pagetitle" value={page.name} aria-label="Page name"
+                onChange={(e) => edit((ps) => ps.map((x) => (x.id === page.id ? { ...x, name: e.target.value } : x)))} />
+              <SectionField value={page.group} names={groupNames(app.layout.pages)} onCommit={(name) => edit((ps) => setGroup(ps, page.id, name))} />
+              <AccessMenu roles={page.roles} onChange={(roles) => edit((ps) => ps.map((x) => (x.id === page.id ? { ...x, roles } : x)))} />
+            </header>
+            {page.portal ? (
+              <div className="portal-canvas">
+                <PortalFrame appId={app.rowId} page={page} draft reloadKey={reloadKey} onBlocked={(p) => setBlocked((l) => (l.includes(p) ? l : [...l, p]))} />
+              </div>
+            ) : (
+              <>
+              <div className="view-canvas editing">
+                {page.blocks.length === 0 && <div className="empty big">This page is empty.<br />Use “+ Add element” at the bottom left to start.</div>}
+                {page.blocks.map((b) => (
+                  <LiveBlock key={b.id} block={b} pageName={page.name} popupViews={popupViews} onRows={onRows} getRows={getRows}
+                    edit={{
+                      selected: b.id === selId,
+                      onSelect: () => setSelId(b.id),
+                      onMove: (d) => move(b.id, d),
+                      onDragStart: () => setDragId(b.id),
+                      onDropOn: () => {
+                        if (!dragId || dragId === b.id) return
+                        editBlocks((bs) => {
+                          const from = bs.findIndex((x) => x.id === dragId), to = bs.findIndex((x) => x.id === b.id)
+                          const n = [...bs]; const [m] = n.splice(from, 1); n.splice(to, 0, m); return n
+                        })
+                        setDragId(undefined)
+                      },
+                      onDelete: () => { editBlocks((bs) => bs.filter((x) => x.id !== b.id)); setSelId(undefined) },
+                    }} />
+                ))}
+              </div>
+              <ElementMenu onPick={add} />
+              </>
+            )}
+          </main>
+
+          <aside className="props">
+            {page.portal
+              ? <PortalInspector portal={page.portal} pageName={page.name} dirty={dirty} blocked={blocked}
+                  onChange={(portal) => edit((ps) => ps.map((x) => (x.id === page.id ? { ...x, portal } : x)))}
+                  onReload={() => setReloadKey((k) => k + 1)} onForget={(p) => setBlocked((l) => l.filter((x) => x !== p))} />
+              : sel
+              ? <Inspector block={sel} tables={tables} columns={selCols} views={selViews} siblings={page.blocks}
+                  popupViews={popupViews} onViewsChange={setViews}
+                  onChange={(nb) => editBlocks((bs) => bs.map((b) => (b.id === nb.id ? nb : b)))} />
+              : (
+                <div className="props-empty">
+                  <h3>Properties</h3>
+                  <p className="hint">Select an element on the page to change its table, fields, filters and look.</p>
+                  <p className="hint">Drag an element by its handle to reorder it. Use <b>Preview</b> to see it as your team will.</p>
+                </div>
+              )}
+          </aside>
+        </div>
+      )}
+      <Toasts />
+    </div>
+  )
+}
+
+/** The page's side bar heading. Typed freely (spaces and all) and applied when you leave the box or press Enter; picking an existing heading joins it. */
+function SectionField({ value, names, onCommit }: { value?: string; names: string[]; onCommit: (name: string) => void }) {
+  const [text, setText] = useState(value ?? '')
+  useEffect(() => { setText(value ?? '') }, [value])
+  const id = 'sections-list'
+  return (
+    <label className="sectionfield" title="The heading this page sits under in the side bar. Pages with the same heading are shown together, and the heading folds them away.">
+      <span>Section</span>
+      <input list={id} value={text} placeholder="None" maxLength={40} aria-label="Side bar section"
+        onChange={(e) => setText(e.target.value)}
+        onBlur={() => { if ((cleanGroup(text) ?? '') !== (cleanGroup(value) ?? '')) onCommit(text) }}
+        onKeyDown={(e) => { if (e.key === 'Enter') (e.target as HTMLInputElement).blur() }} />
+      <datalist id={id}>{names.map((n) => <option key={n} value={n} />)}</datalist>
+    </label>
+  )
+}

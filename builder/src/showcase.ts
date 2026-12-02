@@ -1,0 +1,362 @@
+import { CAL_PALETTE, newSource } from './calendar'
+import { uid } from './data'
+import { LAYOUT_VERSION } from './portable'
+import { DEMO } from './demo'
+import { newBlock } from './elements'
+import { fiveBadges, newReviewSource } from './review-core'
+import { newFormField } from './form-core'
+import type { ActionButton, AppLayout, BarFilter, Block, BlockConfig, BlockType, CalSource, ColumnMeta, Filter, FormField, Page, RecordItem, ReviewBadge, ReviewSource, SSFigure, SuperSumConfig } from './types'
+
+/**
+ * A ready-made "Feature demos" app: one page per feature, each with a short "try this" note,
+ * built from whichever table you pick (fields are chosen from its columns).
+ */
+export function buildShowcase(tableId: string, tableName: string, cols: ColumnMeta[]): AppLayout {
+  const plain = cols.filter((c) => !c.pk)
+  const by = (uidt: string[]) => plain.filter((c) => uidt.includes(c.uidt))
+  const text = by(['SingleLineText', 'LongText', 'Email', 'URL', 'PhoneNumber'])
+  const title = (text[0] ?? plain[0])?.title ?? ''
+  const selects = by(['SingleSelect'])
+  const select = selects[0]
+  const multi = by(['MultiSelect'])[0]
+  const nums = by(['Number', 'Decimal', 'Currency', 'Percent'])
+  const date = by(['Date', 'DateTime'])[0]
+  const image = by(['Attachment'])[0]
+  const who = text.find((c) => c.title !== title)?.title
+
+  const hook = '/webhook/demo-test'
+  const sendBtn: ActionButton = { id: uid(), label: 'Send to n8n', webhook: hook, color: '#2f9e44', inGrid: true, inRecord: true }
+  const confirmBtn: ActionButton = { id: uid(), label: 'Mark as done', webhook: hook, color: '#166ee1', confirm: 'Send this record to n8n?', inGrid: true, inRecord: true }
+
+  // A button that changes the record itself (no n8n): sets the dropdown to its last choice, so pressing it visibly does something.
+  const lastChoice = select?.options?.[select.options.length - 1]
+  const updateBtn: ActionButton | undefined = select && lastChoice
+    ? { id: uid(), kind: 'update', label: `Set ${select.title} to ${lastChoice}`, webhook: '', set: [{ field: select.title, value: lastChoice }], roles: ['supervisor', 'floor'], color: '#7048e8', inGrid: true, inRecord: true }
+    : undefined
+  const withUpdate = (...list: ActionButton[]) => (updateBtn ? [updateBtn, ...list] : list)
+
+  const mk = (type: BlockType, t: string, span: number, config: BlockConfig = {}): Block => ({ ...newBlock(type, tableId), title: t, span, config })
+  const note = (body: string): Block => ({ ...newBlock('text'), config: { text: body } })
+  const page = (name: string, ...blocks: Block[]): Page => ({ id: uid(), name, blocks })
+  const missing = (what: string) => note(`This table has no ${what}, so this page is limited. Try the demo with a table that has one.`)
+
+  // ---- a popup layout that uses every kind of element ----
+  const popup = (withHistory = false): RecordItem[] => {
+    const items: RecordItem[] = []
+    let y = 0
+    const add = (it: Omit<RecordItem, 'id' | 'x' | 'y'> & { x?: number }) => { items.push({ id: uid(), x: 0, y, ...it }); y += it.h }
+    add({ kind: 'text', text: title ? `{${title}}` : 'Record', size: 'title', w: 12, h: 1 })
+    if (who) add({ kind: 'text', text: `Belongs to {${who}}`, size: 'normal', color: '#667085', w: 12, h: 1 })
+    const top = y
+    if (image) { items.push({ id: uid(), kind: 'field', field: image.title, imageMode: 'carousel', x: 0, y: top, w: 6, h: 4 }); }
+    let fy = top
+    for (const c of [select, nums[0], date].filter(Boolean) as ColumnMeta[]) {
+      items.push({ id: uid(), kind: 'field', field: c.title, x: image ? 6 : 0, y: fy, w: image ? 6 : 12, h: 1 }); fy++
+    }
+    items.push({ id: uid(), kind: 'divider', x: image ? 6 : 0, y: fy, w: image ? 6 : 12, h: 1 }); fy++
+    items.push({ id: uid(), kind: 'button', buttonId: sendBtn.id, x: image ? 6 : 0, y: fy, w: 6, h: 1 })
+    if (updateBtn) { fy++; items.push({ id: uid(), kind: 'button', buttonId: updateBtn.id, x: image ? 6 : 0, y: fy, w: 6, h: 1 }) }
+    y = Math.max(y, image ? top + 4 : fy + 1, fy + 1)
+    items.push({ id: uid(), kind: 'text', text: 'Edit this layout in the block\'s “Record popup layout” → Edit layout.', size: 'small', color: '#667085', w: 12, x: 0, y, h: 1 })
+    if (withHistory) items.push({ id: uid(), kind: 'history', x: 0, y: y + 1, w: 12, h: 6 })
+    return items
+  }
+
+  // ---- filters that cover each field type that exists ----
+  const filters = (): BarFilter[] => {
+    const f: BarFilter[] = []
+    if (select) f.push({ id: uid(), field: select.title, op: select.options?.length ? 'anyof' : 'is' })
+    if (multi) f.push({ id: uid(), field: multi.title, op: 'hasany' })
+    if (nums[0]) f.push({ id: uid(), field: nums[0].title, op: 'gte' })
+    if (date) f.push({ id: uid(), field: date.title, op: 'within', value: '', label: `${date.title} (within…)` })
+    if (title) f.push({ id: uid(), field: title, op: 'contains', label: 'Search in', changeField: true }) // people can switch which field it searches
+    if (image) f.push({ id: uid(), field: image.title, op: 'nempty', label: 'Has pictures' })
+    return f
+  }
+
+  const pages: Page[] = []
+
+  // 1. Start here
+  pages.push(page('Start here',
+    note(`Feature demos built from the “${tableName}” table. Each page on the left shows one feature, with a note on what to try. Switch to Edit (top right) to see how any block is set up, and tell me what to change.`),
+    note('Pages: Grid · Kanban · Gallery · Dashboard · Filters · Record popup · Buttons · Calendar · Styling. The little green dot on a block means it is checking for live updates.'),
+  ))
+
+  // 2. Grid
+  const gridCols = plain.slice(0, 8).map((c) => ({
+    field: c.title,
+    ...(c.uidt === 'SingleSelect' ? { format: 'badge' as const } : {}),
+    ...(['Number', 'Decimal', 'Currency', 'Percent'].includes(c.uidt) ? { align: 'right' as const, format: 'number' as const, decimals: 0 } : {}),
+    ...(c.uidt === 'Attachment' ? { imgSize: 'medium' as const } : {}),
+    ...(c.title === title ? { bold: true } : {}),
+  }))
+  pages.push(page('Grid',
+    note('Try: type in the search box · click a row to open its record · change page with the arrows · look at the coloured highlight rule and (if the table has pictures) the photo thumbnails, then click one for the full-size viewer.'),
+    mk('grid', 'Styled grid', 12, {
+      columns: gridCols,
+      style: { search: true, pageSize: 8, striped: true, density: 'comfortable', showRowNumbers: true, headerBg: '#eef2f7' },
+      rules: select?.options?.length ? [{ field: select.title, op: 'eq', value: select.options[1] ?? select.options[0], bg: '#fff3bf', wholeRow: true }] : [],
+      actions: withUpdate(sendBtn), actionsPos: 'last',
+    }),
+  ))
+
+  // 3. Kanban
+  pages.push(page('Kanban',
+    note('Try: cards are grouped by a single-select field · cards show a cover picture when the table has one · click a card to open its popup · use the card button.'),
+    select
+      ? mk('kanban', 'Board', 12, { groupBy: select.title, titleField: title, subtitleFields: [nums[0]?.title, who].filter(Boolean) as string[], imageField: image?.title, record: { titleField: title, items: popup() }, actions: withUpdate(sendBtn) })
+      : missing('single-select field to group by'),
+  ))
+
+  // 4. Gallery
+  pages.push(page('Gallery',
+    note('Try: the number badge on a card shows how many pictures it has · cards without a picture show a blank frame · the button on each card sends that record to n8n · click a card for the popup with the picture carousel.'),
+    image
+      ? mk('gallery', 'Photo gallery', 12, { imageField: image.title, titleField: title, subtitleFields: [select?.title, who].filter(Boolean) as string[], record: { titleField: title, items: popup() }, actions: [sendBtn, confirmBtn] })
+      : missing('picture (Attachment) field'),
+  ))
+
+  // 5. Dashboard
+  const dash: Block[] = [note('Try: the numbers and chart update when the data changes (leave this page open and edit a record in NocoDB).')]
+  dash.push(mk('number', 'Total records', 3, { agg: 'count' }))
+  if (nums[0]) {
+    dash.push(mk('number', `Total ${nums[0].title}`, 3, { agg: 'sum', field: nums[0].title }))
+    dash.push(mk('number', `Average ${nums[0].title}`, 3, { agg: 'avg', field: nums[0].title }))
+    dash.push(mk('number', `Largest ${nums[0].title}`, 3, { agg: 'max', field: nums[0].title }))
+  }
+  if (select) dash.push(mk('bar', `Records by ${select.title}`, 6, { groupBy: select.title, agg: 'count' }))
+  if (select && nums[0]) dash.push(mk('bar', `${nums[0].title} by ${select.title}`, 6, { groupBy: select.title, agg: 'sum', field: nums[0].title }))
+  pages.push(page('Dashboard', ...dash))
+
+  // 6. Filters
+  pages.push(page('Filters',
+    note('Try: change the operator on each filter (is any of, ≥, is within…) · pick values · press “+ Filter” to add your own condition on any field · Reset clears everything. Operators change with the field type, like Airtable. The “Search in” filter lets people switch the field it works on, not just the operator.'),
+    mk('grid', 'Filterable grid', 12, {
+      filterBar: filters(), allowFilters: true,
+      style: { pageSize: 10, density: 'comfortable' },
+      columns: plain.slice(0, 8).map((c) => ({ field: c.title, ...(c.uidt === 'Attachment' ? { imgSize: 'small' as const } : {}) })),
+    }),
+  ))
+
+  // 7. Record popup
+  pages.push(page('Record popup',
+    note('Try: click any row. The popup has a heading with a merged value, a picture carousel, fields, a divider, a button and small text. In Edit, open “Record popup layout” → “Edit layout” and drag things around, add a Heading, Text, Divider or Picture.'),
+    mk('grid', 'Click a row', 12, {
+      columns: plain.slice(0, 6).map((c) => ({ field: c.title })),
+      style: { pageSize: 8 },
+      record: { titleField: undefined, items: popup() }, actions: withUpdate(sendBtn),
+    }),
+  ))
+
+  // 7b. Editing
+  pages.push(page('Editing',
+    note('Try: columns marked ✎ can be edited (you choose which ones in the block’s “Editing” section; here Item, Status and Total in the table, and only Status in the popup). Double-click a value to change it (Enter saves, Esc cancels). A dotted outline and a pencil show what is editable. Double-click also works inside the record popup, which ends with an Edit history panel: change a Status there and it appears as a message. Checkboxes, dropdowns and dates get the right kind of editor. In Edit, the “Editing” section also sets who may edit. Real databases also need “Allow editing” switched on for the connection in Settings.'),
+    mk('grid', 'Editable records', 12, {
+      columns: plain.slice(0, 7).map((c) => ({ field: c.title, ...(c.uidt === 'SingleSelect' ? { format: 'badge' as const } : {}), ...(c.uidt === 'Attachment' ? { imgSize: 'small' as const } : {}) })),
+      style: { pageSize: 8, search: true },
+      editable: true, editRoles: ['supervisor', 'floor'],
+      // You choose exactly which fields are editable: here the table allows several, the record popup only the status.
+      editFields: [title, select?.title, nums[0]?.title].filter(Boolean) as string[],
+      popupEditFields: [select?.title].filter(Boolean) as string[],
+      record: { titleField: title, items: popup(true) }, // this popup ends with an Edit history (chat) element
+    }),
+  ))
+
+  // 8. Buttons (change the record, or send it to n8n)
+  const gridBlock = mk('grid', 'Rows (with a button on every row)', 12, {
+    columns: plain.slice(0, 5).map((c) => ({ field: c.title })),
+    style: { pageSize: 6 }, actions: withUpdate(sendBtn, confirmBtn), actionsPos: 'first',
+  })
+  const pageButton = { ...newBlock('button'), title: 'Page button', span: 4, config: { button: { id: uid(), label: 'Send all rows above to n8n', webhook: hook, color: '#e8590c' }, sendFrom: gridBlock.id, align: 'left' as const } }
+  pages.push(page('Buttons',
+    note(`Try: ${updateBtn ? `the purple button changes the record right here, with no workflow (it sets ${select?.title} to “${lastChoice}”; open Edit → Buttons to see how it is made) · ` : ''}press a green or blue row button (“Mark as done” asks first) to send the row to n8n · press the orange page button to send every row currently shown in the grid. In this demo the n8n buttons send nothing. To use real automations, open the block in Edit and paste your n8n webhook URL in a Buttons → n8n button.`),
+    gridBlock, pageButton,
+  ))
+
+  // 9. Calendar: several tables on one calendar, colour coded
+  if (date) {
+    const statuses = select?.options ?? []
+    const sources: CalSource[] = [
+      newSource(0, {
+        label: tableName, tableId, startField: date.title, titleTemplate: title ? `{${title}}${who ? ` · {${who}}` : ''}` : undefined,
+        fill: select ? { mode: 'option', field: select.title, map: Object.fromEntries(statuses.map((s, i) => [s, CAL_PALETTE[i % CAL_PALETTE.length]])) } : { mode: 'fixed', color: '#2563eb' },
+        fillStyle: 'soft', border: { mode: 'same' }, borderStyle: 'dashed', borderWidth: 2,
+        detailFields: [select?.title, ...(nums[0] ? [nums[0].title] : [])].filter(Boolean) as string[],
+      }),
+    ]
+    if (DEMO && tableId === 'orders') {
+      sources[0].startField = 'Collect by'
+      sources[0].label = 'Orders to collect'
+      sources.push(newSource(1, {
+        label: 'Classes', tableId: 'classes', startField: 'Starts', endField: 'Ends', titleTemplate: '{Class}', detailFields: ['Teacher', 'Room', 'Type'],
+        fill: { mode: 'field', field: 'Colour' }, fillStyle: 'solid', border: { mode: 'field', field: 'Border colour' }, borderWidth: 3, borderSide: 'all',
+        rules: [{ field: 'Teacher', op: 'blank', fill: '#6b7280', border: '#111827' }],
+      }))
+    }
+    pages.push(page('Calendar',
+      note(DEMO && tableId === 'orders'
+        ? 'Try: two tables on one calendar. “Orders to collect” are coloured by Status (soft fill, dashed border). “Classes” take their own fill and border colour from fields on each row. Switch Month / Week / Agenda, click a legend entry to hide a table, click an entry to open it, and look at the multi-day Raku weekend. In Edit, open the block to see every colour option.'
+        : 'Try: Month / Week / Agenda, click an entry to open it. In Edit, select the block to add another table and change fill, border and text colours.'),
+      { ...newBlock('calendar'), title: 'Combined calendar', config: { calendar: { sources, view: 'month', weekStart: 1, legend: true } } },
+    ))
+  }
+
+  // 9a. Record review: records from several tables in a list, the chosen one on the right, five badges per record
+  {
+    const badge = (icon: string, label: string, color: string, when: Filter[], match: 'all' | 'any' = 'all', emoji?: string): ReviewBadge => ({ id: uid(), icon, label, color, match, when, emoji })
+    const item = (p: Partial<RecordItem> & Pick<RecordItem, 'kind' | 'x' | 'y' | 'w' | 'h'>): RecordItem => ({ id: uid(), ...p })
+    const slots = (list: ReviewBadge[]) => fiveBadges(list)
+    let sources: ReviewSource[]
+    if (DEMO && tableId === 'orders') {
+      sources = [
+        newReviewSource(0, {
+          label: 'Orders', tableId: 'orders', titleTemplate: '{Item} · {Customer}', subtitleFields: ['Status', 'Collect by'], imageField: 'Photo', sort: { field: 'Collect by', dir: 'asc' },
+          editable: true, editRoles: ['supervisor'], editFields: ['Status', 'Total', 'Customer', 'Collect by'], editStyle: 'box',
+          // a designed record view for the panel on the right (made with the same drag-and-drop editor as the record popup)
+          record: { items: [
+            item({ kind: 'text', text: '{Item} for {Customer}', size: 'title', x: 0, y: 0, w: 12, h: 1 }),
+            item({ kind: 'field', field: 'Status', x: 0, y: 1, w: 4, h: 1 }),
+            item({ kind: 'field', field: 'Total', x: 4, y: 1, w: 4, h: 1 }),
+            item({ kind: 'field', field: 'Collect by', x: 8, y: 1, w: 4, h: 1 }),
+            item({ kind: 'field', field: 'Photo', label: 'Photos', imageMode: 'hero', x: 0, y: 2, w: 12, h: 5 }),
+          ] },
+          badges: slots([
+            badge('check', 'Ready', '#16a34a', [{ field: 'Status', op: 'eq', value: 'Ready' }], 'all', '✅'),
+            badge('flame', 'In the kiln', '#ea580c', [{ field: 'Status', op: 'eq', value: 'Firing' }], 'all', '🔥'),
+            badge('camera', 'Has a photo', '#2563eb', [{ field: 'Photo', op: 'notblank' }]),
+            badge('dollar', 'Over 30', '#ca8a04', [{ field: 'Total', op: 'gte', value: '30' }]),
+            badge('clock', 'Overdue', '#dc2626', [{ field: 'Collect by', op: 'lt', value: 'today' }, { field: 'Status', op: 'neq', value: 'Collected' }], 'all', '⏰'),
+          ]),
+        }),
+        newReviewSource(1, {
+          label: 'Classes', tableId: 'classes', titleField: 'Class', subtitleFields: ['Teacher', 'Room'], sort: { field: 'Starts', dir: 'asc' },
+          badges: slots([
+            badge('user', 'Has a teacher', '#16a34a', [{ field: 'Teacher', op: 'notblank' }]),
+            badge('star', 'Workshop', '#9333ea', [{ field: 'Type', op: 'eq', value: 'Workshop' }]),
+            badge('calendar', 'Runs over several days', '#2563eb', [{ field: 'Ends', op: 'notblank' }]),
+            badge('flag', 'Outdoors', '#ea580c', [{ field: 'Room', op: 'eq', value: 'Yard' }]),
+            badge('clock', 'Already happened', '#6b7280', [{ field: 'Starts', op: 'lt', value: 'today' }]),
+          ]),
+        }),
+        newReviewSource(2, {
+          label: 'Members', tableId: 'members', titleField: 'Name', subtitleFields: ['Plan'], imageField: 'Photo',
+          badges: slots([
+            badge('star', 'Annual plan', '#ca8a04', [{ field: 'Plan', op: 'eq', value: 'Annual' }]),
+            badge('camera', 'Has a photo', '#2563eb', [{ field: 'Photo', op: 'notblank' }]),
+          ]),
+        }),
+      ]
+    } else {
+      const opts = select?.options ?? []
+      const when = (icon: string, label: string, color: string, f?: Filter) => (f ? badge(icon, label, color, [f]) : undefined)
+      const list = [
+        opts[0] && select ? when('check', opts[0], '#16a34a', { field: select.title, op: 'eq', value: opts[0] }) : undefined,
+        opts[1] && select ? when('flag', opts[1], '#ea580c', { field: select.title, op: 'eq', value: opts[1] }) : undefined,
+        image ? when('camera', 'Has a picture', '#2563eb', { field: image.title, op: 'notblank' }) : undefined,
+        nums[0] ? when('dollar', `Has ${nums[0].title}`, '#ca8a04', { field: nums[0].title, op: 'notblank' }) : undefined,
+        date ? when('clock', 'In the past', '#dc2626', { field: date.title, op: 'lt', value: 'today' }) : undefined,
+      ].filter((b): b is ReviewBadge => !!b)
+      sources = [newReviewSource(0, {
+        label: tableName, tableId, titleField: title || undefined, subtitleFields: [select?.title, who].filter(Boolean) as string[], imageField: image?.title,
+        badges: slots(list),
+      })]
+    }
+    pages.push(page('Record review',
+      note(DEMO && tableId === 'orders'
+        ? 'Try: records from three tables in one list. Click a record to see it in full on the right, then use the ‹ › buttons or the ↑ ↓ keys to step through them. The five round badges under each record are filled in (coloured) when its data matches and hollow when it does not: “Overdue” is lit when the collect-by date has passed and the order is not collected. Search across every table, and click a table chip to hide it. Orders has its own designed record view (drag and drop, like the record popup) and uses emoji badges, which are greyed out when they do not apply. Orders can also be edited: its editable values look like text boxes, so click Status, Total or Collect by in the record panel and watch the badges change as you save. In Edit, select the block: each table has a record view to design and five badge slots, each with a picture or your own emoji, a colour and conditions.'
+        : 'Try: click a record, then step through with ‹ › or ↑ ↓. The round badges under each record are filled in when its data matches. In Edit, select the block to add more tables and set the conditions for each of the five badges.'),
+      { ...newBlock('review'), title: 'Record review', config: { history: true, review: { sources, height: 600, listWidth: 340 } } },
+    ))
+  }
+
+  // 9a2. Form: people add records to the table
+  {
+    const fields: FormField[] = []
+    const add = (name: string | undefined, extra: Partial<FormField> = {}) => {
+      const col = plain.find((c) => c.title === name)
+      if (col) fields.push({ ...newFormField(col), ...extra })
+    }
+    if (DEMO && tableId === 'orders') {
+      add('Customer', { required: true, help: 'Who is the order for?', placeholder: 'e.g. Aoife' })
+      add('Item', { required: true })
+      add('Total', { help: 'In euro' })
+      add('Ordered', { default: 'today' })
+      add('Collect by')
+      add('Status', { hidden: true, default: 'To make' })
+    } else {
+      add(title, { required: true })
+      if (who) add(who)
+      if (select) add(select.title)
+      if (nums[0]) add(nums[0].title)
+      if (date) add(date.title, { default: 'today' })
+    }
+    pages.push(page('Form',
+      note(DEMO && tableId === 'orders'
+        ? 'Try: leave Customer empty and press “Add order” to see the checks, then fill it in and add an order. A green message confirms it and the form clears, ready for the next one. Status is a hidden field: every new order is saved as “To make” without anyone choosing it. Then open the Grid page to find your new order. In Edit, select the form to choose its fields, make them required, hide or pre-fill them, and say who may add records.'
+        : 'Try: fill in the fields and press the button. In Edit, select the form to choose its fields, make them required, hide or pre-fill them, and say who may add records.'),
+      { ...newBlock('form', tableId), title: DEMO && tableId === 'orders' ? 'New order' : 'Add a record', span: 8, config: { form: { fields, roles: ['supervisor'], columns: 2, submitLabel: DEMO && tableId === 'orders' ? 'Add order' : 'Add record', successMessage: 'Saved. Add the next one whenever you are ready.', intro: 'Fields marked * are required.' } } },
+    ))
+  }
+
+  // 9b. Super sum: KPIs worked out from figures (even from different tables)
+  {
+    const fig = (name: string, extra: Partial<SSFigure>): SSFigure => ({ id: uid(), name, tableId, agg: 'count', ...extra })
+    const ss = (t: string, config: SuperSumConfig, span = 3): Block => ({ ...newBlock('supersum'), title: t, span, config: { supersum: config } })
+    const blocks: Block[] = [note('Try: each number is worked out from “figures” (one number from a table, such as a sum or a count) combined by a formula. In Edit, select one to see the figures and the point-and-click formula builder, then press “Edit as code →” to see the same formula as text. Figures can come from different tables, use point-and-click filters or filter code, and the formula can use functions like div(), pct() and if(). Dividing by zero shows a dash, never a wrong number.')]
+    const n0 = nums[0]?.title
+    if (n0) {
+      blocks.push(ss('Average value', {
+        figures: [fig('total', { agg: 'sum', field: n0, label: `Total ${n0}` }), fig('rows', { label: 'Records' })],
+        mode: 'builder', terms: [{ node: { k: 'fig', name: 'total' } }, { op: '/', node: { k: 'fig', name: 'rows' } }],
+        format: 'currency', caption: `Average ${n0} per record`, showWorkings: true,
+      }))
+    }
+    if (select?.options && select.options.length > 1) {
+      const [o1, o2] = select.options
+      blocks.push(ss('Share done', {
+        figures: [
+          fig('done', { where: `((${select.title},eq,${o1})~or(${select.title},eq,${o2}))`, label: `${o1} or ${o2}` }),
+          fig('everything', { label: 'All records' }),
+        ],
+        mode: 'code', code: 'pct(done, everything)', format: 'percent', decimals: 1, caption: `${o1} or ${o2}, as a share of all`,
+        colors: [{ op: 'lt', value: 40, color: '#dc2626' }, { op: 'gte', value: 70, color: '#16a34a' }], showWorkings: true,
+      }))
+    }
+    if (n0) {
+      blocks.push(ss('Total incl. VAT', {
+        figures: [fig('gross', { agg: 'sum', rowExpr: `[${n0}] * 1.23`, label: `${n0} × 1.23` })],
+        mode: 'code', code: 'gross', format: 'currency', caption: 'A formula worked out for every row, then added up',
+      }))
+    }
+    if (DEMO && tableId === 'orders') {
+      blocks.push(ss('Orders per class', {
+        figures: [
+          fig('orders', { label: 'Orders' }),
+          fig('classes', { tableId: 'classes', where: '(Type,in,Wheel,Glaze)', label: 'Wheel and glaze classes' }),
+        ],
+        mode: 'code', code: 'div(orders, classes, 0)', decimals: 1, caption: 'Two tables in one formula', showWorkings: true,
+      }, 6))
+    }
+    pages.push(page('Super sum', ...blocks))
+  }
+
+  // 10. Styling
+  pages.push(page('Styling',
+    note('Try: in Edit, select any block and open “Custom CSS”. This page uses it to give blocks a tint, rounded corners and a bigger heading. Text and Divider elements are on the “+ Add element” menu.'),
+    { ...newBlock('text'), config: { text: 'A heading made with a Text element', css: 'font-size: 28px; font-weight: 700; .text-block { font-size: 28px; font-weight: 700; }' } },
+    { ...newBlock('divider'), config: {} },
+    mk('grid', 'Tinted grid', 6, { columns: plain.slice(0, 4).map((c) => ({ field: c.title })), style: { pageSize: 5, headerBg: '#ffe8cc', headerFg: '#7c2d12' }, css: 'background: #fff7ed; border-radius: 20px; border-color: #fdba74;' }),
+    mk('number', 'Big number', 3, { agg: 'count', css: 'background: #166ee1; color: #fff; .stat-l { color: #dbeafe; } .stat-v { font-size: 56px; }' }),
+    mk('number', 'Another', 3, { agg: 'count', css: 'background: #2f9e44; color: #fff; .stat-l { color: #d3f9d8; }' }),
+  ))
+
+  // Side bar headings: the pages are grouped so the list stays short (click a heading to fold it).
+  const sections: Record<string, string> = {
+    Grid: 'Ways to show data', Kanban: 'Ways to show data', Gallery: 'Ways to show data', Calendar: 'Ways to show data', 'Record review': 'Ways to show data',
+    'Record popup': 'Working with records', Editing: 'Working with records', Buttons: 'Working with records', Form: 'Working with records',
+    Dashboard: 'Numbers and filters', 'Super sum': 'Numbers and filters', Filters: 'Numbers and filters',
+  }
+  for (const p of pages) if (sections[p.name]) p.group = sections[p.name]
+
+  return { version: LAYOUT_VERSION, name: 'Feature demos', color: '#7048e8', icon: '🧪', pages }
+}

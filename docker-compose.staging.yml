@@ -1,0 +1,14 @@
+# A second copy of the app with its OWN data, for trying new designs and new versions of the builder before touching the real one.
+#
+#   docker compose -p appbuilder-staging -f docker-compose.yml -f docker-compose.staging.yml up -d --build
+#
+# Open it at http://127.0.0.1:8788 (use 127.0.0.1 here and localhost for the real one, so the two logins don't fight over a cookie).
+# It has its own appdata volume (named after the project), so nothing you do there changes the real app. To try a design:
+# Export it on the real app, Import it on staging. When you are happy, Export from staging and Import on the real one.
+# Remove it with:  docker compose -p appbuilder-staging down -v     (that only deletes the staging volume)
+services:
+  app-builder:
+    ports: !override
+      - "${BIND:-127.0.0.1}:8788:8787"
+    environment:
+      SESSION_SECRET: ""   # staging makes its own, so its logins are separate from the real app's

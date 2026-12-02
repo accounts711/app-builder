@@ -1,0 +1,1725 @@
+{
+ "format": "app-builder-export",
+ "formatVersion": 1,
+ "exportedAt": "2026-11-16T20:40:41.535483Z",
+ "generator": {
+  "name": "nocodb-app-builder",
+  "layoutVersion": 2
+ },
+ "apps": [
+  {
+   "name": "Pottery studio demo",
+   "published": true,
+   "layout": {
+    "version": 2,
+    "name": "Pottery studio demo",
+    "color": "#7048e8",
+    "icon": "\ud83e\uddea",
+    "pages": [
+     {
+      "id": "wqhbiaj",
+      "name": "Start here",
+      "blocks": [
+       {
+        "id": "ile6t4d",
+        "type": "text",
+        "title": "Text",
+        "config": {
+         "text": "Feature demos built from the \u201cOrders\u201d table. Each page on the left shows one feature, with a note on what to try. Switch to Edit (top right) to see how any block is set up, and tell me what to change."
+        },
+        "span": 12
+       },
+       {
+        "id": "w3i8n4o",
+        "type": "text",
+        "title": "Text",
+        "config": {
+         "text": "Pages: Grid \u00b7 Kanban \u00b7 Gallery \u00b7 Dashboard \u00b7 Filters \u00b7 Record popup \u00b7 Buttons \u00b7 Calendar \u00b7 Styling. The little green dot on a block means it is checking for live updates."
+        },
+        "span": 12
+       }
+      ]
+     },
+     {
+      "id": "pc1r577",
+      "name": "Grid",
+      "blocks": [
+       {
+        "id": "3umgrls",
+        "type": "text",
+        "title": "Text",
+        "config": {
+         "text": "Try: type in the search box \u00b7 click a row to open its record \u00b7 change page with the arrows \u00b7 look at the coloured highlight rule and (if the table has pictures) the photo thumbnails, then click one for the full-size viewer."
+        },
+        "span": 12
+       },
+       {
+        "id": "i988t5l",
+        "type": "grid",
+        "title": "Styled grid",
+        "config": {
+         "columns": [
+          {
+           "field": "Item",
+           "bold": true
+          },
+          {
+           "field": "Status",
+           "format": "badge"
+          },
+          {
+           "field": "Total",
+           "align": "right",
+           "format": "number",
+           "decimals": 0
+          },
+          {
+           "field": "Customer"
+          },
+          {
+           "field": "Photo",
+           "imgSize": "medium"
+          },
+          {
+           "field": "Ordered"
+          },
+          {
+           "field": "Collect by"
+          }
+         ],
+         "style": {
+          "search": true,
+          "pageSize": 8,
+          "striped": true,
+          "density": "comfortable",
+          "showRowNumbers": true,
+          "headerBg": "#eef2f7"
+         },
+         "rules": [
+          {
+           "field": "Status",
+           "op": "eq",
+           "value": "Firing",
+           "bg": "#fff3bf",
+           "wholeRow": true
+          }
+         ],
+         "actions": [
+          {
+           "id": "t4red7m",
+           "kind": "update",
+           "label": "Set Status to Collected",
+           "webhook": "",
+           "set": [
+            {
+             "field": "Status",
+             "value": "Collected"
+            }
+           ],
+           "roles": [
+            "supervisor",
+            "floor"
+           ],
+           "color": "#7048e8",
+           "inGrid": true,
+           "inRecord": true
+          }
+         ],
+         "actionsPos": "last"
+        },
+        "span": 12,
+        "tableId": "orders"
+       }
+      ],
+      "group": "Ways to show data"
+     },
+     {
+      "id": "6jqd568",
+      "name": "Kanban",
+      "blocks": [
+       {
+        "id": "kfxbohn",
+        "type": "text",
+        "title": "Text",
+        "config": {
+         "text": "Try: cards are grouped by a single-select field \u00b7 cards show a cover picture when the table has one \u00b7 click a card to open its popup \u00b7 use the card button."
+        },
+        "span": 12
+       },
+       {
+        "id": "1327w16",
+        "type": "kanban",
+        "title": "Board",
+        "config": {
+         "groupBy": "Status",
+         "titleField": "Item",
+         "subtitleFields": [
+          "Total",
+          "Customer"
+         ],
+         "imageField": "Photo",
+         "record": {
+          "titleField": "Item",
+          "items": [
+           {
+            "id": "qe6mo5r",
+            "x": 0,
+            "y": 0,
+            "kind": "text",
+            "text": "{Item}",
+            "size": "title",
+            "w": 12,
+            "h": 1
+           },
+           {
+            "id": "y45dmq5",
+            "x": 0,
+            "y": 1,
+            "kind": "text",
+            "text": "Belongs to {Customer}",
+            "size": "normal",
+            "color": "#667085",
+            "w": 12,
+            "h": 1
+           },
+           {
+            "id": "x2k2g96",
+            "kind": "field",
+            "field": "Photo",
+            "imageMode": "carousel",
+            "x": 0,
+            "y": 2,
+            "w": 6,
+            "h": 4
+           },
+           {
+            "id": "yllao9t",
+            "kind": "field",
+            "field": "Status",
+            "x": 6,
+            "y": 2,
+            "w": 6,
+            "h": 1
+           },
+           {
+            "id": "5puifpl",
+            "kind": "field",
+            "field": "Total",
+            "x": 6,
+            "y": 3,
+            "w": 6,
+            "h": 1
+           },
+           {
+            "id": "yui7bac",
+            "kind": "field",
+            "field": "Ordered",
+            "x": 6,
+            "y": 4,
+            "w": 6,
+            "h": 1
+           },
+           {
+            "id": "16ygezl",
+            "kind": "divider",
+            "x": 6,
+            "y": 5,
+            "w": 6,
+            "h": 1
+           },
+           {
+            "id": "r9tn6oj",
+            "kind": "button",
+            "buttonId": "t4red7m",
+            "x": 6,
+            "y": 7,
+            "w": 6,
+            "h": 1
+           },
+           {
+            "id": "nm6oryt",
+            "kind": "text",
+            "text": "Edit this layout in the block's \u201cRecord popup layout\u201d \u2192 Edit layout.",
+            "size": "small",
+            "color": "#667085",
+            "w": 12,
+            "x": 0,
+            "y": 8,
+            "h": 1
+           }
+          ]
+         },
+         "actions": [
+          {
+           "id": "t4red7m",
+           "kind": "update",
+           "label": "Set Status to Collected",
+           "webhook": "",
+           "set": [
+            {
+             "field": "Status",
+             "value": "Collected"
+            }
+           ],
+           "roles": [
+            "supervisor",
+            "floor"
+           ],
+           "color": "#7048e8",
+           "inGrid": true,
+           "inRecord": true
+          }
+         ]
+        },
+        "span": 12,
+        "tableId": "orders"
+       }
+      ],
+      "group": "Ways to show data"
+     },
+     {
+      "id": "pqjw9c9",
+      "name": "Gallery",
+      "blocks": [
+       {
+        "id": "6g3jcu3",
+        "type": "text",
+        "title": "Text",
+        "config": {
+         "text": "Try: the number badge on a card shows how many pictures it has \u00b7 cards without a picture show a blank frame\u00b7 click a card for the popup with the picture carousel."
+        },
+        "span": 12
+       },
+       {
+        "id": "5dd7ron",
+        "type": "gallery",
+        "title": "Photo gallery",
+        "config": {
+         "imageField": "Photo",
+         "titleField": "Item",
+         "subtitleFields": [
+          "Status",
+          "Customer"
+         ],
+         "record": {
+          "titleField": "Item",
+          "items": [
+           {
+            "id": "57ojye2",
+            "x": 0,
+            "y": 0,
+            "kind": "text",
+            "text": "{Item}",
+            "size": "title",
+            "w": 12,
+            "h": 1
+           },
+           {
+            "id": "ff8ptq3",
+            "x": 0,
+            "y": 1,
+            "kind": "text",
+            "text": "Belongs to {Customer}",
+            "size": "normal",
+            "color": "#667085",
+            "w": 12,
+            "h": 1
+           },
+           {
+            "id": "cnbqu2z",
+            "kind": "field",
+            "field": "Photo",
+            "imageMode": "carousel",
+            "x": 0,
+            "y": 2,
+            "w": 6,
+            "h": 4
+           },
+           {
+            "id": "3ynxfdu",
+            "kind": "field",
+            "field": "Status",
+            "x": 6,
+            "y": 2,
+            "w": 6,
+            "h": 1
+           },
+           {
+            "id": "nbccpnv",
+            "kind": "field",
+            "field": "Total",
+            "x": 6,
+            "y": 3,
+            "w": 6,
+            "h": 1
+           },
+           {
+            "id": "d2rxmac",
+            "kind": "field",
+            "field": "Ordered",
+            "x": 6,
+            "y": 4,
+            "w": 6,
+            "h": 1
+           },
+           {
+            "id": "szojads",
+            "kind": "divider",
+            "x": 6,
+            "y": 5,
+            "w": 6,
+            "h": 1
+           },
+           {
+            "id": "heboc52",
+            "kind": "button",
+            "buttonId": "t4red7m",
+            "x": 6,
+            "y": 7,
+            "w": 6,
+            "h": 1
+           },
+           {
+            "id": "8u2h488",
+            "kind": "text",
+            "text": "Edit this layout in the block's \u201cRecord popup layout\u201d \u2192 Edit layout.",
+            "size": "small",
+            "color": "#667085",
+            "w": 12,
+            "x": 0,
+            "y": 8,
+            "h": 1
+           }
+          ]
+         },
+         "actions": []
+        },
+        "span": 12,
+        "tableId": "orders"
+       }
+      ],
+      "group": "Ways to show data"
+     },
+     {
+      "id": "8eklx5a",
+      "name": "Dashboard",
+      "blocks": [
+       {
+        "id": "5puell0",
+        "type": "text",
+        "title": "Text",
+        "config": {
+         "text": "Try: the numbers and chart update when the data changes (leave this page open and edit a record in NocoDB)."
+        },
+        "span": 12
+       },
+       {
+        "id": "sq5rjxf",
+        "type": "number",
+        "title": "Total records",
+        "config": {
+         "agg": "count"
+        },
+        "span": 3,
+        "tableId": "orders"
+       },
+       {
+        "id": "1z1mdp6",
+        "type": "number",
+        "title": "Total Total",
+        "config": {
+         "agg": "sum",
+         "field": "Total"
+        },
+        "span": 3,
+        "tableId": "orders"
+       },
+       {
+        "id": "t7f3y6u",
+        "type": "number",
+        "title": "Average Total",
+        "config": {
+         "agg": "avg",
+         "field": "Total"
+        },
+        "span": 3,
+        "tableId": "orders"
+       },
+       {
+        "id": "h3in66e",
+        "type": "number",
+        "title": "Largest Total",
+        "config": {
+         "agg": "max",
+         "field": "Total"
+        },
+        "span": 3,
+        "tableId": "orders"
+       },
+       {
+        "id": "6ejo3xr",
+        "type": "bar",
+        "title": "Records by Status",
+        "config": {
+         "groupBy": "Status",
+         "agg": "count"
+        },
+        "span": 6,
+        "tableId": "orders"
+       },
+       {
+        "id": "ykik45f",
+        "type": "bar",
+        "title": "Total by Status",
+        "config": {
+         "groupBy": "Status",
+         "agg": "sum",
+         "field": "Total"
+        },
+        "span": 6,
+        "tableId": "orders"
+       }
+      ],
+      "group": "Numbers and filters"
+     },
+     {
+      "id": "jnkcr6a",
+      "name": "Filters",
+      "blocks": [
+       {
+        "id": "cju9t0i",
+        "type": "text",
+        "title": "Text",
+        "config": {
+         "text": "Try: change the operator on each filter (is any of, \u2265, is within\u2026) \u00b7 pick values \u00b7 press \u201c+ Filter\u201d to add your own condition on any field \u00b7 Reset clears everything. Operators change with the field type, like Airtable. The \u201cSearch in\u201d filter lets people switch the field it works on, not just the operator."
+        },
+        "span": 12
+       },
+       {
+        "id": "4anlpac",
+        "type": "grid",
+        "title": "Filterable grid",
+        "config": {
+         "filterBar": [
+          {
+           "id": "cerpc9m",
+           "field": "Status",
+           "op": "anyof"
+          },
+          {
+           "id": "k7w104x",
+           "field": "Total",
+           "op": "gte"
+          },
+          {
+           "id": "1ptalqd",
+           "field": "Ordered",
+           "op": "within",
+           "value": "",
+           "label": "Ordered (within\u2026)"
+          },
+          {
+           "id": "mvxaft5",
+           "field": "Item",
+           "op": "contains",
+           "label": "Search in",
+           "changeField": true
+          },
+          {
+           "id": "bw9ukk4",
+           "field": "Photo",
+           "op": "nempty",
+           "label": "Has pictures"
+          }
+         ],
+         "allowFilters": true,
+         "style": {
+          "pageSize": 10,
+          "density": "comfortable"
+         },
+         "columns": [
+          {
+           "field": "Item"
+          },
+          {
+           "field": "Status"
+          },
+          {
+           "field": "Total"
+          },
+          {
+           "field": "Customer"
+          },
+          {
+           "field": "Photo",
+           "imgSize": "small"
+          },
+          {
+           "field": "Ordered"
+          },
+          {
+           "field": "Collect by"
+          }
+         ]
+        },
+        "span": 12,
+        "tableId": "orders"
+       }
+      ],
+      "group": "Numbers and filters"
+     },
+     {
+      "id": "fucjsqs",
+      "name": "Record popup",
+      "blocks": [
+       {
+        "id": "lw9fdsr",
+        "type": "text",
+        "title": "Text",
+        "config": {
+         "text": "Try: click any row. The popup has a heading with a merged value, a picture carousel, fields, a divider, a button and small text. In Edit, open \u201cRecord popup layout\u201d \u2192 \u201cEdit layout\u201d and drag things around, add a Heading, Text, Divider or Picture."
+        },
+        "span": 12
+       },
+       {
+        "id": "0yz1fz3",
+        "type": "grid",
+        "title": "Click a row",
+        "config": {
+         "columns": [
+          {
+           "field": "Item"
+          },
+          {
+           "field": "Status"
+          },
+          {
+           "field": "Total"
+          },
+          {
+           "field": "Customer"
+          },
+          {
+           "field": "Photo"
+          },
+          {
+           "field": "Ordered"
+          }
+         ],
+         "style": {
+          "pageSize": 8
+         },
+         "record": {
+          "items": [
+           {
+            "id": "dnj3t4e",
+            "x": 0,
+            "y": 0,
+            "kind": "text",
+            "text": "{Item}",
+            "size": "title",
+            "w": 12,
+            "h": 1
+           },
+           {
+            "id": "yyeqiti",
+            "x": 0,
+            "y": 1,
+            "kind": "text",
+            "text": "Belongs to {Customer}",
+            "size": "normal",
+            "color": "#667085",
+            "w": 12,
+            "h": 1
+           },
+           {
+            "id": "yra5b53",
+            "kind": "field",
+            "field": "Photo",
+            "imageMode": "carousel",
+            "x": 0,
+            "y": 2,
+            "w": 6,
+            "h": 4
+           },
+           {
+            "id": "n6h5ae8",
+            "kind": "field",
+            "field": "Status",
+            "x": 6,
+            "y": 2,
+            "w": 6,
+            "h": 1
+           },
+           {
+            "id": "1yt8qsr",
+            "kind": "field",
+            "field": "Total",
+            "x": 6,
+            "y": 3,
+            "w": 6,
+            "h": 1
+           },
+           {
+            "id": "u9zqff5",
+            "kind": "field",
+            "field": "Ordered",
+            "x": 6,
+            "y": 4,
+            "w": 6,
+            "h": 1
+           },
+           {
+            "id": "10uxj9e",
+            "kind": "divider",
+            "x": 6,
+            "y": 5,
+            "w": 6,
+            "h": 1
+           },
+           {
+            "id": "5josfgo",
+            "kind": "button",
+            "buttonId": "t4red7m",
+            "x": 6,
+            "y": 7,
+            "w": 6,
+            "h": 1
+           },
+           {
+            "id": "vjduygp",
+            "kind": "text",
+            "text": "Edit this layout in the block's \u201cRecord popup layout\u201d \u2192 Edit layout.",
+            "size": "small",
+            "color": "#667085",
+            "w": 12,
+            "x": 0,
+            "y": 8,
+            "h": 1
+           }
+          ]
+         },
+         "actions": [
+          {
+           "id": "t4red7m",
+           "kind": "update",
+           "label": "Set Status to Collected",
+           "webhook": "",
+           "set": [
+            {
+             "field": "Status",
+             "value": "Collected"
+            }
+           ],
+           "roles": [
+            "supervisor",
+            "floor"
+           ],
+           "color": "#7048e8",
+           "inGrid": true,
+           "inRecord": true
+          }
+         ]
+        },
+        "span": 12,
+        "tableId": "orders"
+       }
+      ],
+      "group": "Working with records"
+     },
+     {
+      "id": "hkkj5mq",
+      "name": "Editing",
+      "blocks": [
+       {
+        "id": "1wloaaw",
+        "type": "text",
+        "title": "Text",
+        "config": {
+         "text": "Try: columns marked \u270e can be edited (you choose which ones in the block\u2019s \u201cEditing\u201d section; here Item, Status and Total in the table, and only Status in the popup). Double-click a value to change it (Enter saves, Esc cancels). A dotted outline and a pencil show what is editable. Double-click also works inside the record popup, which ends with an Edit history panel: change a Status there and it appears as a message. Checkboxes, dropdowns and dates get the right kind of editor. In Edit, the \u201cEditing\u201d section also sets who may edit. Real databases also need \u201cAllow editing\u201d switched on for the connection in Settings."
+        },
+        "span": 12
+       },
+       {
+        "id": "4u1sbxi",
+        "type": "grid",
+        "title": "Editable records",
+        "config": {
+         "columns": [
+          {
+           "field": "Item"
+          },
+          {
+           "field": "Status",
+           "format": "badge"
+          },
+          {
+           "field": "Total"
+          },
+          {
+           "field": "Customer"
+          },
+          {
+           "field": "Photo",
+           "imgSize": "small"
+          },
+          {
+           "field": "Ordered"
+          },
+          {
+           "field": "Collect by"
+          }
+         ],
+         "style": {
+          "pageSize": 8,
+          "search": true
+         },
+         "editable": true,
+         "editRoles": [
+          "supervisor",
+          "floor"
+         ],
+         "editFields": [
+          "Item",
+          "Status",
+          "Total"
+         ],
+         "popupEditFields": [
+          "Status"
+         ],
+         "record": {
+          "titleField": "Item",
+          "items": [
+           {
+            "id": "3tmosod",
+            "x": 0,
+            "y": 0,
+            "kind": "text",
+            "text": "{Item}",
+            "size": "title",
+            "w": 12,
+            "h": 1
+           },
+           {
+            "id": "88vow87",
+            "x": 0,
+            "y": 1,
+            "kind": "text",
+            "text": "Belongs to {Customer}",
+            "size": "normal",
+            "color": "#667085",
+            "w": 12,
+            "h": 1
+           },
+           {
+            "id": "yr72m3x",
+            "kind": "field",
+            "field": "Photo",
+            "imageMode": "carousel",
+            "x": 0,
+            "y": 2,
+            "w": 6,
+            "h": 4
+           },
+           {
+            "id": "1n125af",
+            "kind": "field",
+            "field": "Status",
+            "x": 6,
+            "y": 2,
+            "w": 6,
+            "h": 1
+           },
+           {
+            "id": "k1vmjhs",
+            "kind": "field",
+            "field": "Total",
+            "x": 6,
+            "y": 3,
+            "w": 6,
+            "h": 1
+           },
+           {
+            "id": "u1nbdsj",
+            "kind": "field",
+            "field": "Ordered",
+            "x": 6,
+            "y": 4,
+            "w": 6,
+            "h": 1
+           },
+           {
+            "id": "3gg2tx7",
+            "kind": "divider",
+            "x": 6,
+            "y": 5,
+            "w": 6,
+            "h": 1
+           },
+           {
+            "id": "v7aaacl",
+            "kind": "button",
+            "buttonId": "t4red7m",
+            "x": 6,
+            "y": 7,
+            "w": 6,
+            "h": 1
+           },
+           {
+            "id": "hkcsvmi",
+            "kind": "text",
+            "text": "Edit this layout in the block's \u201cRecord popup layout\u201d \u2192 Edit layout.",
+            "size": "small",
+            "color": "#667085",
+            "w": 12,
+            "x": 0,
+            "y": 8,
+            "h": 1
+           },
+           {
+            "id": "woqn0yg",
+            "kind": "history",
+            "x": 0,
+            "y": 9,
+            "w": 12,
+            "h": 6
+           }
+          ]
+         }
+        },
+        "span": 12,
+        "tableId": "orders"
+       }
+      ],
+      "group": "Working with records"
+     },
+     {
+      "id": "slo7i05",
+      "name": "Buttons",
+      "blocks": [
+       {
+        "id": "3catdlu",
+        "type": "text",
+        "title": "Text",
+        "config": {
+         "text": "Try: the purple button changes the record right here, with no workflow (it sets Status to Collected). Supervisors and floor staff can press it; it is saved straight to the database and noted in the activity log and the record history."
+        },
+        "span": 12
+       },
+       {
+        "id": "ssdp9o8",
+        "type": "grid",
+        "title": "Rows (with a button on every row)",
+        "config": {
+         "columns": [
+          {
+           "field": "Item"
+          },
+          {
+           "field": "Status"
+          },
+          {
+           "field": "Total"
+          },
+          {
+           "field": "Customer"
+          },
+          {
+           "field": "Photo"
+          }
+         ],
+         "style": {
+          "pageSize": 6
+         },
+         "actions": [
+          {
+           "id": "t4red7m",
+           "kind": "update",
+           "label": "Set Status to Collected",
+           "webhook": "",
+           "set": [
+            {
+             "field": "Status",
+             "value": "Collected"
+            }
+           ],
+           "roles": [
+            "supervisor",
+            "floor"
+           ],
+           "color": "#7048e8",
+           "inGrid": true,
+           "inRecord": true
+          }
+         ],
+         "actionsPos": "first"
+        },
+        "span": 12,
+        "tableId": "orders"
+       }
+      ],
+      "group": "Working with records"
+     },
+     {
+      "id": "gdfqb3d",
+      "name": "Calendar",
+      "blocks": [
+       {
+        "id": "g2kwlrj",
+        "type": "text",
+        "title": "Text",
+        "config": {
+         "text": "Try: two tables on one calendar. \u201cOrders to collect\u201d are coloured by Status (soft fill, dashed border). \u201cClasses\u201d take their own fill and border colour from fields on each row. Switch Month / Week / Agenda, click a legend entry to hide a table, click an entry to open it, and look at the multi-day Raku weekend. In Edit, open the block to see every colour option."
+        },
+        "span": 12
+       },
+       {
+        "id": "a9n3ixr",
+        "type": "calendar",
+        "title": "Combined calendar",
+        "config": {
+         "calendar": {
+          "sources": [
+           {
+            "id": "zerfxab",
+            "label": "Orders to collect",
+            "fill": {
+             "mode": "option",
+             "field": "Status",
+             "map": {
+              "To make": "#2563eb",
+              "Firing": "#16a34a",
+              "Ready": "#ea580c",
+              "Collected": "#9333ea"
+             }
+            },
+            "fillStyle": "soft",
+            "border": {
+             "mode": "same"
+            },
+            "text": {
+             "mode": "auto"
+            },
+            "tableId": "orders",
+            "startField": "Collect by",
+            "titleTemplate": "{Item} \u00b7 {Customer}",
+            "borderStyle": "dashed",
+            "borderWidth": 2,
+            "detailFields": [
+             "Status",
+             "Total"
+            ]
+           },
+           {
+            "id": "74cuqle",
+            "label": "Classes",
+            "fill": {
+             "mode": "field",
+             "field": "Colour"
+            },
+            "fillStyle": "solid",
+            "border": {
+             "mode": "field",
+             "field": "Border colour"
+            },
+            "text": {
+             "mode": "auto"
+            },
+            "tableId": "classes",
+            "startField": "Starts",
+            "endField": "Ends",
+            "titleTemplate": "{Class}",
+            "detailFields": [
+             "Teacher",
+             "Room",
+             "Type"
+            ],
+            "borderWidth": 3,
+            "borderSide": "all",
+            "rules": [
+             {
+              "field": "Teacher",
+              "op": "blank",
+              "fill": "#6b7280",
+              "border": "#111827"
+             }
+            ]
+           }
+          ],
+          "view": "month",
+          "weekStart": 1,
+          "legend": true
+         }
+        },
+        "span": 12
+       }
+      ],
+      "group": "Ways to show data"
+     },
+     {
+      "id": "9gybw6r",
+      "name": "Record review",
+      "blocks": [
+       {
+        "id": "iwmchg8",
+        "type": "text",
+        "title": "Text",
+        "config": {
+         "text": "Try: records from three tables in one list. Click a record to see it in full on the right, then use the \u2039 \u203a buttons or the \u2191 \u2193 keys to step through them. The five round badges under each record are filled in (coloured) when its data matches and hollow when it does not: \u201cOverdue\u201d is lit when the collect-by date has passed and the order is not collected. Search across every table, and click a table chip to hide it. Orders has its own designed record view (drag and drop, like the record popup) and uses emoji badges, which are greyed out when they do not apply. Orders can also be edited: its editable values look like text boxes, so click Status, Total or Collect by in the record panel and watch the badges change as you save. In Edit, select the block: each table has a record view to design and five badge slots, each with a picture or your own emoji, a colour and conditions."
+        },
+        "span": 12
+       },
+       {
+        "id": "rzx41wx",
+        "type": "review",
+        "title": "Record review",
+        "config": {
+         "history": true,
+         "review": {
+          "sources": [
+           {
+            "id": "g5uzmgb",
+            "label": "Orders",
+            "color": "#2563eb",
+            "badges": [
+             {
+              "id": "w41vyin",
+              "icon": "check",
+              "label": "Ready",
+              "color": "#16a34a",
+              "match": "all",
+              "when": [
+               {
+                "field": "Status",
+                "op": "eq",
+                "value": "Ready"
+               }
+              ],
+              "emoji": "\u2705"
+             },
+             {
+              "id": "wc2tg18",
+              "icon": "flame",
+              "label": "In the kiln",
+              "color": "#ea580c",
+              "match": "all",
+              "when": [
+               {
+                "field": "Status",
+                "op": "eq",
+                "value": "Firing"
+               }
+              ],
+              "emoji": "\ud83d\udd25"
+             },
+             {
+              "id": "efvb8l4",
+              "icon": "camera",
+              "label": "Has a photo",
+              "color": "#2563eb",
+              "match": "all",
+              "when": [
+               {
+                "field": "Photo",
+                "op": "notblank"
+               }
+              ]
+             },
+             {
+              "id": "xfzp7jo",
+              "icon": "dollar",
+              "label": "Over 30",
+              "color": "#ca8a04",
+              "match": "all",
+              "when": [
+               {
+                "field": "Total",
+                "op": "gte",
+                "value": "30"
+               }
+              ]
+             },
+             {
+              "id": "oafodkt",
+              "icon": "clock",
+              "label": "Overdue",
+              "color": "#dc2626",
+              "match": "all",
+              "when": [
+               {
+                "field": "Collect by",
+                "op": "lt",
+                "value": "today"
+               },
+               {
+                "field": "Status",
+                "op": "neq",
+                "value": "Collected"
+               }
+              ],
+              "emoji": "\u23f0"
+             }
+            ],
+            "tableId": "orders",
+            "titleTemplate": "{Item} \u00b7 {Customer}",
+            "subtitleFields": [
+             "Status",
+             "Collect by"
+            ],
+            "imageField": "Photo",
+            "sort": {
+             "field": "Collect by",
+             "dir": "asc"
+            },
+            "editable": true,
+            "editRoles": [
+             "supervisor"
+            ],
+            "editFields": [
+             "Status",
+             "Total",
+             "Customer",
+             "Collect by"
+            ],
+            "editStyle": "box",
+            "record": {
+             "items": [
+              {
+               "id": "80gyuo2",
+               "kind": "text",
+               "text": "{Item} for {Customer}",
+               "size": "title",
+               "x": 0,
+               "y": 0,
+               "w": 12,
+               "h": 1
+              },
+              {
+               "id": "9tvkaz1",
+               "kind": "field",
+               "field": "Status",
+               "x": 0,
+               "y": 1,
+               "w": 4,
+               "h": 1
+              },
+              {
+               "id": "7b0z53x",
+               "kind": "field",
+               "field": "Total",
+               "x": 4,
+               "y": 1,
+               "w": 4,
+               "h": 1
+              },
+              {
+               "id": "lut7r5o",
+               "kind": "field",
+               "field": "Collect by",
+               "x": 8,
+               "y": 1,
+               "w": 4,
+               "h": 1
+              },
+              {
+               "id": "8r99kk3",
+               "kind": "field",
+               "field": "Photo",
+               "label": "Photos",
+               "imageMode": "hero",
+               "x": 0,
+               "y": 2,
+               "w": 12,
+               "h": 5
+              }
+             ]
+            }
+           },
+           {
+            "id": "mtvav7h",
+            "label": "Classes",
+            "color": "#16a34a",
+            "badges": [
+             {
+              "id": "ymjytqe",
+              "icon": "user",
+              "label": "Has a teacher",
+              "color": "#16a34a",
+              "match": "all",
+              "when": [
+               {
+                "field": "Teacher",
+                "op": "notblank"
+               }
+              ]
+             },
+             {
+              "id": "vf9cbqt",
+              "icon": "star",
+              "label": "Workshop",
+              "color": "#9333ea",
+              "match": "all",
+              "when": [
+               {
+                "field": "Type",
+                "op": "eq",
+                "value": "Workshop"
+               }
+              ]
+             },
+             {
+              "id": "eivpstb",
+              "icon": "calendar",
+              "label": "Runs over several days",
+              "color": "#2563eb",
+              "match": "all",
+              "when": [
+               {
+                "field": "Ends",
+                "op": "notblank"
+               }
+              ]
+             },
+             {
+              "id": "2czie6k",
+              "icon": "flag",
+              "label": "Outdoors",
+              "color": "#ea580c",
+              "match": "all",
+              "when": [
+               {
+                "field": "Room",
+                "op": "eq",
+                "value": "Yard"
+               }
+              ]
+             },
+             {
+              "id": "kxrqxjp",
+              "icon": "clock",
+              "label": "Already happened",
+              "color": "#6b7280",
+              "match": "all",
+              "when": [
+               {
+                "field": "Starts",
+                "op": "lt",
+                "value": "today"
+               }
+              ]
+             }
+            ],
+            "tableId": "classes",
+            "titleField": "Class",
+            "subtitleFields": [
+             "Teacher",
+             "Room"
+            ],
+            "sort": {
+             "field": "Starts",
+             "dir": "asc"
+            }
+           },
+           {
+            "id": "6ij5hp9",
+            "label": "Members",
+            "color": "#ea580c",
+            "badges": [
+             {
+              "id": "4omsglo",
+              "icon": "star",
+              "label": "Annual plan",
+              "color": "#ca8a04",
+              "match": "all",
+              "when": [
+               {
+                "field": "Plan",
+                "op": "eq",
+                "value": "Annual"
+               }
+              ]
+             },
+             {
+              "id": "ojz7ni8",
+              "icon": "camera",
+              "label": "Has a photo",
+              "color": "#2563eb",
+              "match": "all",
+              "when": [
+               {
+                "field": "Photo",
+                "op": "notblank"
+               }
+              ]
+             },
+             {
+              "id": "ri4ua04",
+              "icon": "clock",
+              "label": "Badge 3",
+              "color": "#2563eb",
+              "match": "all",
+              "when": []
+             },
+             {
+              "id": "f0j6hox",
+              "icon": "dollar",
+              "label": "Badge 4",
+              "color": "#ca8a04",
+              "match": "all",
+              "when": []
+             },
+             {
+              "id": "hjqivlb",
+              "icon": "box",
+              "label": "Badge 5",
+              "color": "#dc2626",
+              "match": "all",
+              "when": []
+             }
+            ],
+            "tableId": "members",
+            "titleField": "Name",
+            "subtitleFields": [
+             "Plan"
+            ],
+            "imageField": "Photo"
+           }
+          ],
+          "height": 600,
+          "listWidth": 340
+         }
+        },
+        "span": 12
+       }
+      ],
+      "group": "Ways to show data"
+     },
+     {
+      "id": "pynxngv",
+      "name": "Form",
+      "blocks": [
+       {
+        "id": "rudx2gq",
+        "type": "text",
+        "title": "Text",
+        "config": {
+         "text": "Try: leave Customer empty and press \u201cAdd order\u201d to see the checks, then fill it in and add an order. A green message confirms it and the form clears, ready for the next one. Status is a hidden field: every new order is saved as \u201cTo make\u201d without anyone choosing it. Then open the Grid page to find your new order. In Edit, select the form to choose its fields, make them required, hide or pre-fill them, and say who may add records."
+        },
+        "span": 12
+       },
+       {
+        "id": "92fj06z",
+        "type": "form",
+        "title": "New order",
+        "config": {
+         "form": {
+          "fields": [
+           {
+            "id": "978jzqt",
+            "field": "Customer",
+            "required": true,
+            "help": "Who is the order for?",
+            "placeholder": "e.g. Aoife"
+           },
+           {
+            "id": "xgi73nr",
+            "field": "Item",
+            "required": true
+           },
+           {
+            "id": "qwad0ji",
+            "field": "Total",
+            "help": "In euro"
+           },
+           {
+            "id": "3wi78vu",
+            "field": "Ordered",
+            "default": "today"
+           },
+           {
+            "id": "ocptyc2",
+            "field": "Collect by"
+           },
+           {
+            "id": "v77x7ln",
+            "field": "Status",
+            "hidden": true,
+            "default": "To make"
+           }
+          ],
+          "roles": [
+           "supervisor"
+          ],
+          "columns": 2,
+          "submitLabel": "Add order",
+          "successMessage": "Saved. Add the next one whenever you are ready.",
+          "intro": "Fields marked * are required."
+         }
+        },
+        "span": 8,
+        "tableId": "orders"
+       }
+      ],
+      "group": "Working with records"
+     },
+     {
+      "id": "bzt5re8",
+      "name": "Super sum",
+      "blocks": [
+       {
+        "id": "7lmhh8z",
+        "type": "text",
+        "title": "Text",
+        "config": {
+         "text": "Try: each number is worked out from \u201cfigures\u201d (one number from a table, such as a sum or a count) combined by a formula. In Edit, select one to see the figures and the point-and-click formula builder, then press \u201cEdit as code \u2192\u201d to see the same formula as text. Figures can come from different tables, use point-and-click filters or filter code, and the formula can use functions like div(), pct() and if(). Dividing by zero shows a dash, never a wrong number."
+        },
+        "span": 12
+       },
+       {
+        "id": "9xfy6xd",
+        "type": "supersum",
+        "title": "Average value",
+        "config": {
+         "supersum": {
+          "figures": [
+           {
+            "id": "mk14epv",
+            "name": "total",
+            "tableId": "orders",
+            "agg": "sum",
+            "field": "Total",
+            "label": "Total Total"
+           },
+           {
+            "id": "3dp7lnw",
+            "name": "rows",
+            "tableId": "orders",
+            "agg": "count",
+            "label": "Records"
+           }
+          ],
+          "mode": "builder",
+          "terms": [
+           {
+            "node": {
+             "k": "fig",
+             "name": "total"
+            }
+           },
+           {
+            "op": "/",
+            "node": {
+             "k": "fig",
+             "name": "rows"
+            }
+           }
+          ],
+          "format": "currency",
+          "caption": "Average Total per record",
+          "showWorkings": true
+         }
+        },
+        "span": 3
+       },
+       {
+        "id": "7grhw3c",
+        "type": "supersum",
+        "title": "Share done",
+        "config": {
+         "supersum": {
+          "figures": [
+           {
+            "id": "z0wftcb",
+            "name": "done",
+            "tableId": "orders",
+            "agg": "count",
+            "where": "((Status,eq,To make)~or(Status,eq,Firing))",
+            "label": "To make or Firing"
+           },
+           {
+            "id": "3fhdexp",
+            "name": "everything",
+            "tableId": "orders",
+            "agg": "count",
+            "label": "All records"
+           }
+          ],
+          "mode": "code",
+          "code": "pct(done, everything)",
+          "format": "percent",
+          "decimals": 1,
+          "caption": "To make or Firing, as a share of all",
+          "colors": [
+           {
+            "op": "lt",
+            "value": 40,
+            "color": "#dc2626"
+           },
+           {
+            "op": "gte",
+            "value": 70,
+            "color": "#16a34a"
+           }
+          ],
+          "showWorkings": true
+         }
+        },
+        "span": 3
+       },
+       {
+        "id": "fbmxl40",
+        "type": "supersum",
+        "title": "Total incl. VAT",
+        "config": {
+         "supersum": {
+          "figures": [
+           {
+            "id": "jbdf075",
+            "name": "gross",
+            "tableId": "orders",
+            "agg": "sum",
+            "rowExpr": "[Total] * 1.23",
+            "label": "Total \u00d7 1.23"
+           }
+          ],
+          "mode": "code",
+          "code": "gross",
+          "format": "currency",
+          "caption": "A formula worked out for every row, then added up"
+         }
+        },
+        "span": 3
+       },
+       {
+        "id": "o1sjb6c",
+        "type": "supersum",
+        "title": "Orders per class",
+        "config": {
+         "supersum": {
+          "figures": [
+           {
+            "id": "xnmhaxs",
+            "name": "orders",
+            "tableId": "orders",
+            "agg": "count",
+            "label": "Orders"
+           },
+           {
+            "id": "ab6ekra",
+            "name": "classes",
+            "tableId": "classes",
+            "agg": "count",
+            "where": "(Type,in,Wheel,Glaze)",
+            "label": "Wheel and glaze classes"
+           }
+          ],
+          "mode": "code",
+          "code": "div(orders, classes, 0)",
+          "decimals": 1,
+          "caption": "Two tables in one formula",
+          "showWorkings": true
+         }
+        },
+        "span": 6
+       }
+      ],
+      "group": "Numbers and filters"
+     },
+     {
+      "id": "1b8rwif",
+      "name": "Styling",
+      "blocks": [
+       {
+        "id": "hmdzm5h",
+        "type": "text",
+        "title": "Text",
+        "config": {
+         "text": "Try: in Edit, select any block and open \u201cCustom CSS\u201d. This page uses it to give blocks a tint, rounded corners and a bigger heading. Text and Divider elements are on the \u201c+ Add element\u201d menu."
+        },
+        "span": 12
+       },
+       {
+        "id": "9xs3ehp",
+        "type": "text",
+        "title": "Text",
+        "config": {
+         "text": "A heading made with a Text element",
+         "css": "font-size: 28px; font-weight: 700; .text-block { font-size: 28px; font-weight: 700; }"
+        },
+        "span": 12
+       },
+       {
+        "id": "le15o0g",
+        "type": "divider",
+        "title": "Divider",
+        "config": {},
+        "span": 12
+       },
+       {
+        "id": "xym0bh8",
+        "type": "grid",
+        "title": "Tinted grid",
+        "config": {
+         "columns": [
+          {
+           "field": "Item"
+          },
+          {
+           "field": "Status"
+          },
+          {
+           "field": "Total"
+          },
+          {
+           "field": "Customer"
+          }
+         ],
+         "style": {
+          "pageSize": 5,
+          "headerBg": "#ffe8cc",
+          "headerFg": "#7c2d12"
+         },
+         "css": "background: #fff7ed; border-radius: 20px; border-color: #fdba74;"
+        },
+        "span": 6,
+        "tableId": "orders"
+       },
+       {
+        "id": "0lmktb9",
+        "type": "number",
+        "title": "Big number",
+        "config": {
+         "agg": "count",
+         "css": "background: #166ee1; color: #fff; .stat-l { color: #dbeafe; } .stat-v { font-size: 56px; }"
+        },
+        "span": 3,
+        "tableId": "orders"
+       },
+       {
+        "id": "1k3huvs",
+        "type": "number",
+        "title": "Another",
+        "config": {
+         "agg": "count",
+         "css": "background: #2f9e44; color: #fff; .stat-l { color: #d3f9d8; }"
+        },
+        "span": 3,
+        "tableId": "orders"
+       }
+      ]
+     }
+    ]
+   },
+   "refs": {
+    "connections": [],
+    "tables": [
+     {
+      "id": "orders",
+      "title": "orders"
+     }
+    ],
+    "views": []
+   }
+  }
+ ]
+}

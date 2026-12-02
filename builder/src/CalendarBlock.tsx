@@ -1,0 +1,236 @@
+import { useCallback, useEffect, useMemo, useState } from 'react'
+import type { CSSProperties } from 'react'
+import { ConnContext } from './attachments'
+import { addDays, buildEntries, CAL_PALETTE, cleanColor, dayKey, groupByDay, startOfDay, timeLabel } from './calendar'
+import type { Entry } from './calendar'
+import { cellText } from './data'
+import { startLive } from './live'
+import { getColumns, getRecords, getSignature } from './nocodb'
+import { RecordView, resolveRecord } from './RecordView'
+import type { Block, CalSource, ColumnMeta, NcRecord, PopupView } from './types'
+
+type View = 'month' | 'week' | 'agenda'
+interface Loaded { rows: NcRecord[]; cols: ColumnMeta[]; err?: string }
+
+const usable = (s: CalSource) => !!(s.tableId && s.startField)
+
+function RecordModal({ entry, views, onClose }: { entry: Entry; views: PopupView[]; onClose: () => void }) {
+  const s = entry.src
+  const pseudo: Block = { id: `cal-${s.id}`, type: 'grid', title: s.label, span: 12, tableId: s.tableId, connectionId: s.connectionId, config: { recordViewId: s.recordViewId } }
+  const r = resolveRecord(pseudo, views)
+  return (
+    <div className="modal-bg" onClick={(e) => { e.stopPropagation(); onClose() }}>
+      <div className="modal" onClick={(e) => e.stopPropagation()}>
+        <header><b>{s.label}</b><button onClick={onClose}>✕</button></header>
+        <ConnContext.Provider value={s.connectionId}>
+          <RecordView row={entry.row} cols={entry.cols} layout={r.layout} block={r.block} />
+        </ConnContext.Provider>
+      </div>
+    </div>
+  )
+}
+
+/** One calendar showing the rows of several tables, each coloured by its own rules. */
+export function CalendarBlock({ block, popupViews }: { block: Block; popupViews: PopupView[] }) {
+  const cfg = block.config.calendar
+  const sources = useMemo(() => (cfg?.sources ?? []).filter(usable), [cfg?.sources])
+  const [data, setData] = useState<Record<string, Loaded>>({})
+  const [hidden, setHidden] = useState<Set<string>>(new Set())
+  const [view, setView] = useState<View>(cfg?.view ?? 'month')
+  const [cursor, setCursor] = useState(() => startOfDay(new Date()))
+  const [open, setOpen] = useState<Entry>()
+  const [moreDay, setMoreDay] = useState<string>()
+  const [synced, setSynced] = useState<Date>()
+  const sec = block.config.refreshSec
+  const weekStart = cfg?.weekStart ?? 1
+  const weekends = cfg?.showWeekends ?? true
+  const maxPerDay = cfg?.maxPerDay ?? 4
+  const showTime = cfg?.showTime ?? true
+
+  useEffect(() => { setView(cfg?.view ?? 'month') }, [cfg?.view])
+
+  // What identifies each source's query, so a changed setting reloads only what it must.
+  const keys = sources.map((s) => JSON.stringify([s.id, s.connectionId, s.tableId, s.viewId, s.filters, s.startField, s.limit]))
+  const keyAll = keys.join('|')
+
+  const loadOne = useCallback(async (s: CalSource) => {
+    try {
+      const [cols, rows] = await Promise.all([
+        getColumns(s.tableId!, s.connectionId),
+        // newest first, so a busy table keeps the entries around today and later
+        getRecords(s.tableId!, Math.min(s.limit ?? 500, 1000), { viewId: s.viewId, filters: s.filters, sort: { field: s.startField!, dir: 'desc' }, conn: s.connectionId }),
+      ])
+      setData((d) => ({ ...d, [s.id]: { rows, cols } }))
+    } catch (e) {
+      setData((d) => ({ ...d, [s.id]: { rows: [], cols: [], err: String((e as Error).message ?? e) } }))
+    }
+    setSynced(new Date())
+  }, [])
+
+  useEffect(() => { sources.forEach((s) => { void loadOne(s) }) },
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [keyAll, loadOne])
+
+  // Live updates: the server tells us when a table changes (or we check every `refreshSec` seconds); only that table is reloaded.
+  useEffect(() => startLive(
+    sources.filter((s) => s.tableId).map((s) => ({
+      id: s.id, tableId: s.tableId!, conn: s.connectionId, reload: () => { void loadOne(s) },
+      signature: () => getSignature(s.tableId!, { viewId: s.viewId, filters: s.filters, conn: s.connectionId }),
+    })), sec),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [keyAll, sec, loadOne])
+
+  const entries = useMemo(
+    () => sources.flatMap((s, i) => (hidden.has(s.id) ? [] : buildEntries(s, i, data[s.id]?.rows ?? [], data[s.id]?.cols ?? [], cfg?.radius))),
+    [sources, data, hidden, cfg?.radius],
+  )
+  const counts = useMemo(() => {
+    const m: Record<string, number> = {}
+    sources.forEach((s, i) => { m[s.id] = buildEntries(s, i, data[s.id]?.rows ?? [], data[s.id]?.cols ?? []).length })
+    return m
+  }, [sources, data])
+  const errors = sources.filter((s) => data[s.id]?.err)
+
+  // ---- date range being shown ----
+  const monthStart = new Date(cursor.getFullYear(), cursor.getMonth(), 1)
+  const gridStart = (d: Date) => addDays(d, -((d.getDay() - weekStart + 7) % 7))
+  const range = useMemo(() => {
+    if (view === 'week') { const a = gridStart(cursor); return { from: a, to: addDays(a, 6) } }
+    if (view === 'agenda') return { from: monthStart, to: new Date(cursor.getFullYear(), cursor.getMonth() + 1, 0) }
+    const a = gridStart(monthStart)
+    const last = new Date(cursor.getFullYear(), cursor.getMonth() + 1, 0)
+    const weeks = Math.ceil((((+gridStart(last) - +a) / 86400000) + 7) / 7)
+    return { from: a, to: addDays(a, weeks * 7 - 1) }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [view, cursor, weekStart])
+  const byDay = useMemo(() => groupByDay(entries, range.from, range.to), [entries, range])
+
+  const step = (n: number) => setCursor((c) => view === 'week' ? addDays(c, 7 * n) : new Date(c.getFullYear(), c.getMonth() + n, 1))
+  const today = startOfDay(new Date())
+  const title = view === 'week'
+    ? `${range.from.toLocaleDateString(undefined, { month: 'short', day: 'numeric' })} – ${range.to.toLocaleDateString(undefined, { month: 'short', day: 'numeric', year: 'numeric' })}`
+    : cursor.toLocaleDateString(undefined, { month: 'long', year: 'numeric' })
+
+  if (!sources.length) return <div className="empty">Add a table to this calendar in the inspector →</div>
+
+  const days: Date[] = []
+  for (let d = range.from; d <= range.to; d = addDays(d, 1)) if (weekends || (d.getDay() !== 0 && d.getDay() !== 6)) days.push(d)
+  const cols = weekends ? 7 : 5
+  const weekdayNames = days.slice(0, cols).map((d) => d.toLocaleDateString(undefined, { weekday: 'short' }))
+
+  const chip = (e: Entry, day: Date, compact = false) => {
+    const contL = +e.firstDay < +day, contR = +e.lastDay > +day
+    const detail = (e.src.detailFields ?? []).map((f) => `${f}: ${cellText(e.row[f])}`).filter((x) => !x.endsWith(': '))
+    return (
+      <button key={e.key + dayKey(day)} className={'cal-chip' + (contL ? ' cl' : '') + (contR ? ' cr' : '')} style={e.style}
+        title={[e.title, e.src.label, ...detail].join('\n')} onClick={(ev) => { ev.stopPropagation(); setOpen(e) }}>
+        {contL && <span className="cal-arr">◂</span>}
+        {showTime && !contL && e.hasTime && <span className="cal-time">{timeLabel(e)}</span>}
+        <span className="cal-t">{e.title}</span>
+        {!compact && contR && <span className="cal-arr">▸</span>}
+      </button>
+    )
+  }
+
+  const dayCell = (d: Date) => {
+    const k = dayKey(d), list = byDay.get(k) ?? []
+    const expanded = moreDay === k
+    const shown = expanded ? list : list.slice(0, maxPerDay)
+    const other = view === 'month' && d.getMonth() !== cursor.getMonth()
+    return (
+      <div key={k} className={'cal-day' + (other ? ' other' : '') + (+d === +today ? ' today' : '') + (view === 'week' ? ' tall' : '')}>
+        <div className="cal-num">{view === 'week' ? d.toLocaleDateString(undefined, { weekday: 'short', day: 'numeric' }) : d.getDate()}</div>
+        {shown.map((e) => chip(e, d))}
+        {!expanded && list.length > shown.length && <button className="cal-more" onClick={() => setMoreDay(k)}>+{list.length - shown.length} more</button>}
+        {expanded && list.length > maxPerDay && <button className="cal-more" onClick={() => setMoreDay(undefined)}>show less</button>}
+      </div>
+    )
+  }
+
+  const agendaDays = [...byDay.keys()].sort()
+
+  return (
+    <div className="cal" onClick={(e) => e.stopPropagation()}>
+      <div className="cal-bar">
+        <div className="cal-nav">
+          <button onClick={() => step(-1)} aria-label="Previous">‹</button>
+          <button onClick={() => setCursor(startOfDay(new Date()))}>Today</button>
+          <button onClick={() => step(1)} aria-label="Next">›</button>
+        </div>
+        <b className="cal-title">{title}</b>
+        {sec !== 0 && errors.length === 0 && <span className="live" title={`Live: ${sec === undefined ? 'updates as soon as the database changes' : `checks every ${sec}s`}${synced ? ` · last loaded ${synced.toLocaleTimeString()}` : ''}`}>●</span>}
+        <div className="cal-views">
+          {(['month', 'week', 'agenda'] as View[]).map((v) => (
+            <button key={v} className={view === v ? 'on' : ''} onClick={() => setView(v)}>{v[0].toUpperCase() + v.slice(1)}</button>
+          ))}
+        </div>
+      </div>
+
+      {cfg?.legend !== false && (
+        <div className="cal-legend">
+          {sources.map((s, i) => {
+            const swatch = swatchOf(s, i)
+            const off = hidden.has(s.id)
+            const canHide = cfg?.allowHide !== false
+            return (
+              <button key={s.id} className={'cal-key' + (off ? ' off' : '')} disabled={!canHide}
+                onClick={() => setHidden((h) => { const n = new Set(h); if (n.has(s.id)) n.delete(s.id); else n.add(s.id); return n })}
+                title={canHide ? (off ? 'Show on the calendar' : 'Hide from the calendar') : undefined}>
+                <span className="cal-sw" style={swatch} />{s.label}<small>{counts[s.id] ?? 0}</small>
+              </button>
+            )
+          })}
+        </div>
+      )}
+      {errors.map((s) => <div key={s.id} className="empty err">{s.label}: {data[s.id].err}</div>)}
+
+      {view === 'agenda' ? (
+        <div className="cal-agenda">
+          {agendaDays.length === 0 && <div className="empty">Nothing on the calendar this month.</div>}
+          {agendaDays.map((k) => {
+            const d = new Date(+k.slice(0, 4), +k.slice(5, 7) - 1, +k.slice(8, 10))
+            return (
+              <div key={k} className={'cal-arow' + (+d === +today ? ' today' : '')}>
+                <div className="cal-adate"><b>{d.getDate()}</b><small>{d.toLocaleDateString(undefined, { weekday: 'short' })}</small></div>
+                <div className="cal-alist">
+                  {byDay.get(k)!.map((e) => (
+                    <button key={e.key} className="cal-aitem" onClick={() => setOpen(e)}>
+                      <span className="cal-bar-mark" style={{ background: e.accent, ...(e.style.border ? { outline: String(e.style.border) } : {}) }} />
+                      <span className="cal-atext">
+                        <b>{e.title}</b>
+                        <small>{[e.src.label, timeLabel(e), ...(e.src.detailFields ?? []).map((f) => cellText(e.row[f]))].filter(Boolean).join(' · ')}</small>
+                      </span>
+                    </button>
+                  ))}
+                </div>
+              </div>
+            )
+          })}
+        </div>
+      ) : (
+        <div className="cal-grid" style={{ gridTemplateColumns: `repeat(${cols}, minmax(0, 1fr))` }}>
+          {weekdayNames.map((n, i) => <div key={i} className="cal-wd">{n}</div>)}
+          {days.map(dayCell)}
+        </div>
+      )}
+      {open && <RecordModal entry={open} views={popupViews} onClose={() => setOpen(undefined)} />}
+    </div>
+  )
+}
+
+/** A small sample of how this table's entries look, for the legend (own-colour tables show a colour wheel). */
+function swatchOf(s: CalSource, i: number): CSSProperties {
+  const base = CAL_PALETTE[i % CAL_PALETTE.length]
+  const f = s.fill
+  let first = base
+  let bg = base
+  if (f.mode === 'fixed') { first = bg = cleanColor(f.color) ?? base }
+  else if (f.mode === 'option') {
+    const cs = Object.values(f.map ?? {}).map(cleanColor).filter((x): x is string => !!x)
+    if (cs.length) { first = cs[0]; bg = cs.length > 1 ? `conic-gradient(${[...cs, cs[0]].join(',')})` : cs[0] }
+  } else { bg = 'conic-gradient(#ef4444,#f59e0b,#22c55e,#3b82f6,#a855f7,#ef4444)' }
+  const line = s.border.mode === 'fixed' ? cleanColor(s.border.color) : s.border.mode === 'same' ? first : undefined
+  const st: CSSProperties = (s.fillStyle ?? 'solid') === 'solid' ? { background: bg } : { background: 'var(--panel)', border: `2px solid ${first}` }
+  if (line && (s.fillStyle ?? 'solid') === 'solid') st.border = `2px ${s.borderStyle ?? 'solid'} ${line}`
+  return st
+}

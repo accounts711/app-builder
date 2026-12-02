@@ -1,0 +1,580 @@
+# NocoDB App Builder
+
+Build Airtable-Interface-style apps on top of your self-hosted NocoDB, then use them in the browser. React only.
+
+- **Edit mode** (`/edit/:app`): the builder. Editors only.
+- **App mode** (`/app/:app/:page`): the live app your team uses. Editors and viewers.
+- **Home** (`/`): list of apps.
+
+Everything runs as one small server (`server/index.mjs`, no dependencies) that serves the React app, keeps your
+NocoDB token and n8n header off the browser, stores app layouts in NocoDB, and handles login.
+
+## Run it locally
+
+```bash
+cd app-builder
+cp .env.example .env.local      # optional: set EDITOR_PASSWORD etc. (see below)
+npm run install:all             # installs the builder and the server (the server's only package is `pg`, for Postgres)
+npm run dev                     # app on http://localhost:5190, API server on :8787
+```
+
+Open the app, then **⚙ Settings** to connect your NocoDB (and n8n). No NocoDB yet? Open
+`http://localhost:5190/?demo` for fake data. Demo mode needs no server and saves apps only in your browser.
+
+## Settings: connections to your other apps
+
+On the home screen, **⚙ Settings** (editors only) manages connections:
+
+- **Databases:** NocoDB or Postgres. One is the **default**; a block can use any of them ("Database connection" in its
+  properties), so one app can show data from several databases.
+  - **NocoDB:** name, address, API token, base. "Test and load bases" checks the token and lists your bases to pick from.
+  - **Postgres:** host, port, database, user, password, schema (default `public`), **Secure connection** and, if you like,
+    NocoDB-style column names (see *Moving between NocoDB and Postgres*). Tables and views in that schema become tables in
+    the builder. Column types are mapped for you: `enum` becomes a select (with its choices),
+    `numeric`/`integer` numbers, `boolean` checkboxes, `date`/`timestamp` dates, `text[]` multi-select, and `jsonb` holding
+    a list of `{url, title}` objects works as pictures. A column named `updated_at` helps live updates, but is not required.
+  - **Secure connection:** *Off* (only on a private network or the same machine), *Encrypted, certificate not checked*, or
+    *Encrypted and verified*. **Use "verified" for any database reached over the internet**: it checks the database's
+    certificate (and that the host name matches it), so nothing can sit in between. If your provider's certificate is not from a
+    public authority, paste its CA certificate into the box that appears. A failed check says so in plain words.
+  - **Reading is always read-only** (every read runs in a read-only transaction with a 15 second timeout; table and column
+    names are checked against the catalog and values are always bound as parameters). **Writing** only happens when you turn on
+    "Allow editing data through this app" for the connection, and then only through the rules in *Editing records*, forms and
+    record buttons. Use a read-only database user unless you want writing; a read-only user makes that a hard guarantee.
+    Postgres has no saved "views" like NocoDB, so the "Source view" picker is empty.
+  - Filters, sorting, search and the viewer filter bar work the same on both. At most 1000 rows are fetched per block.
+- **Automation (n8n):** name, address and an optional header (for Header Auth webhooks). Each n8n button can use the
+  default instance or a specific one ("n8n instance" on the button).
+- Tokens and header values are saved on the server, **encrypted**, and are never sent back to the browser (edit forms
+  show "Saved. Leave blank to keep it"). Anything set in `.env` (`NOCODB_URL`, `N8N_URL`, …) still works and appears as a
+  read-only "server settings" connection.
+- Saved connections live in `DATA_DIR` (default `./data`, `/app/data` in Docker, which `docker-compose.yml` keeps on a
+  volume). The encryption key comes from `SETTINGS_KEY` or `SESSION_SECRET`, else a random `data/.key` file. If you
+  change that secret, re-enter your tokens.
+
+## People: supervisors and floor staff
+
+In **⚙ Settings → People** (admins only) add each person with a username, a password you type, a **role** (Supervisor or
+Floor staff) and the **apps** they can open (all apps, or a chosen list). You manage passwords; people can't change them.
+You can disable or remove someone at any time, and changing a password signs them out everywhere straight away.
+
+- **Page access:** in the builder, the 👁 button next to a page's title picks who sees that page: Supervisors, Floor staff,
+  both, or neither ("Admins only", handy for pages you're still building). Restricted pages show a 🔒 in the builder nav.
+- **Admins** (the shared `EDITOR_PASSWORD`, "Admin? Use the admin password" on the sign-in screen) build apps and always
+  see everything. Keep that password to yourself.
+- **The server enforces it**, not just the screen: people only receive the apps and pages they're allowed, and can only
+  read the NocoDB tables used on those pages. Roles don't change what n8n buttons do (they work for everyone who can see them); a button that changes the record has its own list of who may press it (see *Buttons that change a record*).
+- `VIEWER_PASSWORD` (a shared password that sees every app) still works for older setups. Once you've added people you can remove it.
+- Passwords are stored hashed (scrypt) in `users.json` in the data folder, next to your saved connections, so keep that
+  folder on a persistent volume. Add `EDITOR_PASSWORD` before adding people so you can't lock yourself out.
+
+## Activity log (who did what)
+
+**Settings → Activity log** shows what has happened, newest first. Filter by *Record changes*, *Sign-ins*, *Admin changes*, *Automation* or *Problems and refusals*, search for a person or any text, page back with **Show older**, and **Download CSV** for a spreadsheet (up to the latest 5,000 matching rows). Only admins can open it; the server refuses everyone else.
+
+| What | What is written |
+| --- | --- |
+| Record changes (grid, record review, form) | who, which app and element, table, record, and the before and after of every field (a new record: everything saved) |
+| Sign-ins and sign-outs | who, role, the address they came from |
+| Failed sign-ins | the reason and the address. The name is written **only if it is a real account**: a mistyped name could really be someone's password, so it is left out |
+| Sign-ins paused (10 wrong tries) | once a minute at most, so an attack cannot flood the log |
+| Admin changes | people added, changed (role, apps, disabled, *that* a password changed, never the password) or removed; connections added, changed (including the Allow editing switch), made default or removed; where apps are saved; apps published, saved as draft, discarded or deleted |
+| Refused attempts | someone tried to change or add a record they are not allowed to (who, which element, what they tried) |
+| Automation | n8n workflows run from buttons and portal pages: who, which workflow path, the result. Not the contents |
+| Downloads | when the log itself is downloaded |
+
+Things to know:
+
+- **Passwords, tokens and secrets are never written.** Anything with a name like that is replaced by `[hidden]`, long text is cut at 500 characters, and an entry that is still too big (over 16 KB) loses its before and after values and is marked as trimmed. Values people typed into *records* are kept, because that is the point of the log.
+- **The shared admin password shows as "admin".** Everyone who signs in with it looks the same, so if several people share it you cannot tell them apart. Give each person who needs the builder their own account if that matters to you (people accounts are supervisors and floor staff; the builder itself is admin-only).
+- **It is kept for a limited time.** Files are rotated at 10 MB and the oldest of 5 is deleted, so busy servers keep weeks, quiet ones years. If you need to keep it for longer (or have to delete someone's entries), download the CSV before the oldest file goes, or raise `AUDIT_KEEP_FILES`. The log holds names and IP addresses, which are personal data: tell your staff it exists.
+- It is a plain file, `audit.log` (and `audit.log.1` … `.4`) in the data folder, one JSON entry per line, so `grep` and backups work too. It lives on the same volume as your apps and is covered by the same backups.
+- Writing the log never stops anyone working: if the disk is full the action still goes through.
+
+## Moving between NocoDB and Postgres (and between development and live)
+
+An app refers to **connections**, **tables** and **fields**. Moving it between machines or between NocoDB and Postgres means
+making those three line up. This is what is handled and how:
+
+| | What to do |
+| --- | --- |
+| **Development ↔ live** (same kind of database) | **Export** on one, **Import** on the other. Connections and tables are matched by id, then by name; you can change any match in the dialog. Using the same `env-` connections (above) makes them match by themselves. Nothing goes live until you publish. |
+| **NocoDB → Postgres** | Export, import, and in the dialog point the NocoDB connection at the Postgres one. Tables are matched by name, ignoring capitals, spaces and underscores (“Pottery Classes” finds `pottery_classes`). |
+| **Postgres → NocoDB** | The same, the other way round. |
+| **Field names** | NocoDB calls a column “Item Name”; Postgres calls it `item_name`. Turn on **Show column names like NocoDB does** on the Postgres connection and the same field names work on both. They are then also matched without caring about capitals, spaces or underscores (`item name`, `ITEM_NAME`). If you only ever use Postgres and want the exact database names, leave it off. |
+| **Things that differ** | Postgres has no saved NocoDB views (the “Source view” picker is empty) and no NocoDB record history (the history panel shows what was changed through this app). Filter operators `allof`/`anyof` (multi-select) are NocoDB only. Pictures need a `jsonb` list of `{url, title}` on Postgres. Everything else (grids, kanban, cards, forms, record review, editing, buttons that change records, n8n buttons, the activity log) behaves the same on both. |
+
+The Postgres checks run against a real database in the tests: see `server/test/pg.test.mjs` for how to run them
+(a throwaway Postgres in Docker, one command).
+
+## Deploy
+
+```bash
+cd app-builder
+cp .env.example .env.local      # set EDITOR_PASSWORD, SESSION_SECRET, SETTINGS_KEY (see below)
+docker compose up -d --build    # http://localhost:8787 (this machine only)
+```
+
+Or without Docker: `npm run build` then `npm start` (Node 20.12+).
+
+### On a domain with HTTPS
+
+1. Point a DNS name (e.g. `apps.example.com`) at the server and open ports 80 and 443.
+2. In `.env.local` add `DOMAIN=apps.example.com`, `TRUST_PROXY=1` and `SECURE_COOKIES=1`.
+3. `docker compose -f docker-compose.yml -f docker-compose.https.yml up -d --build`
+
+Caddy fetches and renews the certificate itself and is the only thing exposed; the app is not published directly.
+Using your own proxy (Nginx, Traefik, Cloudflare Tunnel) instead: forward to port 8787, send `X-Forwarded-Proto` and
+`X-Forwarded-For`, and set `TRUST_PROXY=1`. Run **one** copy of the container (apps are saved in a file by default).
+
+#### Postgres and your domain
+
+Only the app **server** ever talks to Postgres, never visitors' browsers. So a "trusted" setup has three separate parts:
+
+1. **Your domain and HTTPS** (above) protect the *people* using the app: sign-in cookies are Secure and the page is encrypted.
+   A domain name does **not** change what address the database sees.
+2. **The database allows the server.** Postgres hosts (and `pg_hba.conf`) allow connections by the **server's outgoing
+   IP address**, not by your domain. Find it by running `curl -s https://ifconfig.me` **on the server that runs the
+   container**, and add that address to the database's allow-list / trusted sources. Give the server a fixed (static) address,
+   otherwise the list stops matching when it changes. Behind Cloudflare Tunnel or a load balancer, the database still sees
+   the server's own address, not Cloudflare's. If you cannot reach the database from the internet at all, put the app server
+   on the same private network (or VPN) as the database and use its private address as the host.
+3. **The connection is encrypted and verified.** In the connection (Settings) choose *Encrypted and verified*. The host
+   name you type must be the one on the database's certificate.
+
+The test button in Settings tells you which of these is missing (refused by the access list, certificate not trusted,
+wrong password, host not found, timeout).
+
+#### Same connection in development and live
+
+Connections saved in Settings live in each machine's own data folder, so a development copy and the live copy each have
+their own, with different ids. To make them the **same connection with the same id** on every machine, set it in the
+environment instead (it then shows in Settings as "server settings" and cannot be edited there):
+
+```
+PG_HOST=db.example.com
+PG_DATABASE=studio
+PG_USER=app_user
+PG_PASSWORD=...
+# optional: PG_PORT=5432  PG_SCHEMA=public  PG_SSL=verify  PG_SSL_CA="-----BEGIN CERTIFICATE-----\n...\n-----END CERTIFICATE-----"
+# optional: PG_WRITABLE=1 (allow editing)  PG_FRIENDLY_NAMES=1 (NocoDB-style column names)  PG_NAME="Studio database"
+```
+
+The same goes for NocoDB (`NOCODB_URL`, `NOCODB_TOKEN`, `NOCODB_BASE_ID`). An app exported from your development copy then
+opens on the live one with its connection already matched (the ids are the same), and the only thing that differs between
+the two machines is the values in `.env.local`. Use different values (a test database, a test token) in development and the
+real ones when live.
+
+### Production checklist
+
+- [ ] `EDITOR_PASSWORD` is long and unique. `SESSION_SECRET` and `SETTINGS_KEY` are random (`openssl rand -hex 32`) and **backed up somewhere safe**: lose `SETTINGS_KEY` and saved connection passwords cannot be decrypted.
+- [ ] HTTPS in front, `TRUST_PROXY=1`, `SECURE_COOKIES=1`.
+- [ ] The `appdata` volume is backed up: `sh scripts/backup.sh` (cron it nightly and copy the files off the machine).
+- [ ] NocoDB token and Postgres user are scoped to just the data the apps need (read-only unless editing is wanted).
+- [ ] `docker compose ps` shows **healthy**, and `curl https://your-domain/readyz` returns `{"ok":true}`.
+- [ ] `npm run check` passes after any change (typecheck plus about 185 tests: login, roles, drafts, editing, forms, record buttons, live updates, history, Postgres, throttling, restart, shutdown). The Postgres tests run when `PG_TEST_PORT` points at a test database (see `server/test/pg.test.mjs`).
+- [ ] `APP_URL=https://your-domain sh scripts/check-deploy.sh` shows no FAIL. To add a person from the command line: `APP_URL=https://your-domain sh scripts/add-user.sh <username> <supervisor|floor> [all|ids]`.
+
+### What the server does for you
+
+Security headers (CSP, no framing, nosniff, HSTS over HTTPS), login limits per address **and** per account, signed
+HttpOnly cookies, an Origin check on every write, a read-only data proxy, no internal error details sent to browsers,
+JSON request logs (`docker compose logs -f app-builder`; no passwords or tokens are ever logged), gzip, graceful
+shutdown on stop/restart, a rolling backup of `apps.json` before every save (newest 50 in `data/backups`), an audit log
+of everything people do (the activity log, see below), and a read-only container filesystem running as a non-root user.
+
+### Updating to a new version
+
+`git pull` (or copy the new files) then `docker compose up -d --build`. Your apps, connections and people stay in the
+volume, so there is nothing to re-enter. Changing a layout in the builder never needs this: it goes live on **Publish**.
+
+### Settings
+
+| Setting | Purpose |
+| --- | --- |
+| `EDITOR_PASSWORD` | Admin password: builds apps, manages Settings and people. |
+| `SESSION_SECRET` | Signs login cookies. If unset, one is generated and kept in the data folder. |
+| `SETTINGS_KEY` | Encrypts saved connection secrets (defaults to `SESSION_SECRET`). |
+| `TRUST_PROXY` | `1` when behind a proxy: use `X-Forwarded-For/Host` for login limits and the origin check. |
+| `AUDIT_MAX_MB`, `AUDIT_KEEP_FILES` | Activity log: size of each file (default 10) and how many older files are kept (default 4, so about 50 MB in all). |
+| `SECURE_COOKIES` | `1` forces Secure cookies (automatic when the proxy sends `X-Forwarded-Proto: https`). |
+| `DOMAIN` | Public domain for `docker-compose.https.yml`. |
+| `BIND` | Address Docker publishes on (default `127.0.0.1`). |
+| `NOCODB_URL`, `NOCODB_TOKEN`, `NOCODB_BASE_ID` | Optional: a built-in NocoDB connection (otherwise add it in Settings). |
+| `N8N_URL` (+ optional `N8N_HEADER_NAME/VALUE`) | Optional: a built-in n8n connection. Only `/webhook/…` and `/healthz` are reachable. |
+| `NOCODB_WRITABLE` | `1` lets the built-in NocoDB connection be edited through apps (see Editing records). |
+| `PG_HOST`, `PG_DATABASE`, `PG_USER`, `PG_PASSWORD` (+ `PG_PORT`, `PG_SCHEMA`, `PG_SSL`, `PG_SSL_CA`, `PG_WRITABLE`, `PG_FRIENDLY_NAMES`, `PG_NAME`) | Optional: a built-in Postgres connection with the fixed id `env-postgres`. `PG_SSL` is `off`, `require` or `verify`. |
+| `HISTORY_CACHE_SECONDS` | How long a record's history answer is remembered (default 15; 0 = always look it up). |
+| `NOCODB_POLL_SECONDS`, `PG_POLL_SECONDS` | How often the server checks the built-in connection for changes (default 5; 0 = not at all). Saved connections have this setting in Settings. |
+| `PG_POOL_MAX` | Most simultaneous connections per Postgres database (default 5). |
+| `PORTAL_TIMEOUT_MS`, `PORTAL_MAX_MB` | How long a portal page's call to n8n may take (default 115000 ms) and the largest upload it may send (default 25 MB). |
+| `VIEWER_PASSWORD` | Optional older shared read-only password. Prefer adding people in Settings. |
+| `DATA_DIR`, `PORT` | Where data is kept (default `./data`) and the port (default 8787). |
+
+With no passwords set there is **no login**. That is fine on your own machine. In production the server refuses to
+start without `EDITOR_PASSWORD` unless you set `ALLOW_OPEN=1`.
+
+### Security model
+
+- The browser never sees the NocoDB token, Postgres password or n8n header.
+- `/nocodb/*` is **read-only** (GET). Layout writes go through `/api/apps`, which only admins may call; data edits only through `/api/records`, which re-checks connection, block, role and field on every change.
+- `/n8n/*` only forwards webhook calls, not the rest of your n8n.
+- Supervisors and floor staff can only read tables used by pages they can see, and only published apps.
+
+## Editing records
+
+Off by default, and deliberately hard to switch on by accident. Editing needs **all four** of these:
+
+1. **The database connection allows it.** Settings → the connection → **Allow editing data through this app**. (Connections
+   from `.env` need `NOCODB_WRITABLE=1`.) Postgres users and NocoDB tokens need write access too.
+2. **The block has editing on.** In the builder, select a Grid, Kanban or Gallery block, open **Editing** and tick
+   "Let people edit records".
+3. **The person's role is allowed.** Tick Supervisors and/or Floor staff there. Admins can always edit.
+4. **The field is one you ticked.** In the same Editing section you choose exactly which fields can be edited: a checklist
+   for the table, and optionally a **different checklist for the record popup** (for example, let people change the status
+   in the popup but not the price). Text, numbers, checkboxes, dates and single-select dropdowns can be ticked. IDs,
+   pictures, lists, formulas and timestamps are always read only. Turning editing on ticks every eligible field to start
+   with, so untick what should stay locked. Fields added to the table later start unticked.
+
+**How it looks and works:** an "✎ Editable" chip on the block, a ✎ in the header of editable columns, and a dotted outline
+with a pencil when you hover a value. **Double-click** a value to edit it (a single click still opens the record).
+Enter or clicking away saves, Esc cancels. Dropdowns, checkboxes and date pickers get the right kind of editor, and the
+same double-click works inside the record popup. The value flashes green when saved. The builder canvas never edits (so you
+can't change data while designing); Preview and the real app do.
+
+**Safety:** edits are saved straight to the database (not as drafts). The server checks everything again on every change
+(it never trusts the browser), refuses bad values (“abc” in a number, a choice that doesn't exist, a wrong date format), and
+needs a single-column primary key to find the record. Every change is appended to `audit.log` in the data folder, with who,
+when, which table and record, and the before and after value of each field.
+
+Not included yet: adding and deleting records, and editing linked records, multi-selects and timestamps.
+
+### Buttons that change a record (no n8n needed)
+
+For a simple change like "Mark as paid" you don't need a workflow. In a block's **Buttons** section choose
+**+ Button that changes the record**, then:
+
+- **Fields to change:** pick a field and the value it should get when the button is pressed (a dropdown choice, ticked or
+  not, a number, text, or **Today's date** for a date field; leave a value empty to clear the field). Several fields can change at once.
+- **Only when (optional):** for example *Status is New*. On other records the button is greyed out, and the server refuses it too,
+  so a double click or a stale screen can't apply it twice.
+- **Who may press it:** Supervisors and/or Floor staff (admins always can). People who aren't ticked don't see the button.
+- Like n8n buttons it can sit on table rows / cards, in the record popup, or as an element in the record layout, and in a
+  record review's record panel. An optional "Ask before changing" question adds a confirm step.
+
+**Safety:** the browser only says *which button* and *which record*. The server looks the button up in the saved, published
+app and applies **its** fields and values, so nothing in the page can change other fields or other values. The button is its own
+permission: it works even if "Let people edit records" is off for the block (so you can offer "Mark as paid" without letting
+anyone type in the Status cell). It still needs the connection's **Allow editing**, a single-column primary key, and fields of an
+editable kind (never the ID, pictures, lists, formulas or timestamps). Each press is saved straight to the database, appears in the
+record's history ("Who changed what") and in the activity log as *Changed a record with the "…" button*, and a refused attempt is
+logged as *Refused*. If the record already has the values, nothing is written.
+
+## Calendar (several tables on one calendar)
+
+**+ Add element → Calendar.** Click **+ Add a table** for each table you want, then for each one pick:
+
+- the **date field** (and an optional **end date** for multi-day entries), the **title** (a field, or a template such as `{Customer} · {Item}`), extra **details** for the tooltip and Agenda view, an optional **source view** and **extra filters**;
+- its **colours**:
+  - **Fill:** one colour, **each entry's own colour** (a field on the row holding `#e03131`, `rgb(...)` or a name like `tomato`), or **a colour per choice** (e.g. per Status). Style: solid, soft tint, or outline only.
+  - **Border:** none, same as fill, one colour, the entry's own border colour from a field, or per choice. Thickness 1–6px, solid / dashed / dotted / double, all round or a bar down the left edge.
+  - **Text:** automatic (black or white for contrast), one colour, from a field, or per choice. Optional bold titles.
+  - **Colour rules:** "when Status is Late, border red", which override the above (later rules win).
+
+People using the app get **Month / Week / Agenda**, a legend (click a table to hide or show it), "+N more" on busy days, multi-day entries that span their days, and a click on any entry opens that record. It live-updates like other blocks (each table is watched separately).
+
+Notes: rows are loaded newest first by their start date (up to 500 per table, set per table, max 1000), so very old entries in a huge table may not appear. Entries are read only for now (no dragging to reschedule). Staff accounts can read every table a calendar uses, the same as for any block. Colour values are checked, so a bad value in a field is ignored instead of breaking the page.
+
+## Record review (records from several tables, with status badges)
+
+**+ Add element → Record review.** A list of records on the left and the chosen record in full on the right, like Airtable's record review. Click **+ Add a table** for each table you want in the list. For each one you pick:
+
+- **Title** (a field, or a template such as `{Item} · {Customer}`), **small lines** under it, an optional **thumbnail** picture, and the **order** of its records.
+- **Five badges.** Under every record in the list sit up to five round badges. A badge is **filled in with its colour** when the record matches its conditions and **hollow** when it does not. Each badge has a name, a picture (tick, star, flag, clock, money, parcel, camera, fire and more) **or your own emoji**, a colour, and one or more conditions, joined with *all of these* or *any one of these*. A badge with no condition is not used and is hidden.
+- **A record view** for the panel on the right, designed with the same drag-and-drop editor as the record popup (fields, headings, text, pictures, n8n buttons), or one of your saved popup layouts. Each table has its own, so Orders and Classes can look different. Without one, every field is listed under the record's title.
+- **Extra filters** and a **source view**, like any other element.
+
+Conditions work like the colour rules on the calendar, with a few extras:
+
+| You want | Condition |
+|---|---|
+| A choice field equals something | `Status` **is** `Ready` (choice fields give you a drop-down of their options) |
+| A tick box | `Paid` **is ticked** / **is not ticked** (accepts true, 1, “yes”) |
+| Something is filled in | `Photo` **is not empty** |
+| A number | `Total` **is at least** `30` |
+| Overdue | `Collect by` **is less than** `today` (dates can be compared with `today`; the time of day is ignored; an empty date is never overdue) |
+
+An emoji badge follows the same rule: in full colour with a ring in the badge colour when filled in, greyed out when not. Paste or type one emoji; if you paste several, the first is kept.
+
+The list and the record always sit side by side (stacked, list above record, when the element is narrow). Tick **Fill the screen height** for a full-page record review.
+
+Things people can do: search across every table, click a table chip to hide or show it, click a record, step with **‹ ›** or the **↑ ↓** keys (or **j / k**) when the list has focus. The list reloads by itself when a table changes, like the other elements.
+
+**Editing in the record panel.** Each table has its own **Editing** section in the inspector: switch it on, choose who may edit (admins always can; supervisors and floor staff only if ticked) and tick exactly which fields may be changed. Nothing is editable until fields are ticked. In the finished app and Preview, double-click a value in the record panel (an **✎ Editable** tag shows when you can), change it, press Enter or click away. It saves straight to the database, the badges and the list update at once, and the change is recorded in the audit log under the review's name and the table. Like every other element, the server checks the rules again on every save, so a table that is not switched on, a field that is not ticked, or a role that is not allowed is refused even if someone tries to bypass the page. IDs, pictures, lists, formulas and timestamps are never editable, and the database connection must have "Allow editing" on in Settings.
+
+**Text-box look.** In the same Editing section, tick **Editable values look like text boxes (click once to edit)**. Editable values then show as bordered boxes, like a form, and open with a single click (or Enter when focused) instead of a double-click. Values that cannot be edited stay plain, so you can see at a glance what is a form field. The same tick is in the Editing section of grids, kanban and gallery elements, where it styles their record popup.
+
+Notes: each table loads up to 300 records by default (set per table, max 1000). Staff accounts can read every table a review uses, the same as for any element. Older builders that have not heard of this element keep it untouched and show a placeholder (see the safety section below), so there is no layout version change.
+
+**Edit history on the side (like a chat).** In the block's options, tick **Show each record's edit history on the side**. A **🕘 History** button then appears in the record panel and opens a side panel for the chosen record: one message per save, oldest at the top and newest at the bottom, with the person's initials, their name, the time, and each changed field with the old value struck through and the new one highlighted. Several saves by the same person a few minutes apart are folded under one name, and each day gets a heading. It updates as soon as you save, and the panel remembers on that device whether it was open. On a narrow screen it sits below the record instead of beside it.
+
+- **Only the last month is loaded, older changes on request.** The panel opens with the last 30 days. If there is more, a **Show older changes** button at the top adds the next 50 above (and again for more), keeping your place. This keeps a record with years of history quick, and keeps the server from reading more of its log than it has to. The history is not a live feed: the same record's history is looked up at most every few seconds however often the record changes, a change saved in this app shows in it immediately, and answers are remembered for 15 seconds (`HISTORY_CACHE_SECONDS`, 0 = never).
+- **As a layout element.** In the popup layout designer (the drag-and-drop one, for grid, kanban, gallery and each record review table) there is a **+ Edit history (chat)** button under *Design*. Place it where you like and make it tall enough for a few messages (6 rows is a good start); it shows that record's history inside the popup or record view. Putting it in a layout switches the history on for the blocks (or review tables) that use that layout, including shared popup layouts. Only one per layout. In the designer and in previews it shows example messages; real history shows in the finished app and Preview. It is not available in calendar popups yet.
+- **Also showing NocoDB's own history (optional).** Tick **Also show changes made in NocoDB itself** (on the side panel's options, or on the History element in the layout designer) and the panel also shows what NocoDB has recorded for that record, tagged **via NocoDB** and merged in time order. That includes changes made directly in NocoDB. Changes this app made are not shown twice: NocoDB records them under the connection's API token, so its copy is hidden and yours (with the real person's name) is kept. Things to know:
+  - It uses an **internal NocoDB call** (`recordAuditList`) that NocoDB does not document as a public API, so it can change between NocoDB versions. If it is not available, the panel keeps working with this app's own history and says why at the bottom.
+  - **Settings → Test record history** (on each NocoDB connection) tries it once and says in plain words whether your NocoDB version and token allow it.
+  - NocoDB names people by **email address**, so everyone who can see the history would see those emails. That is why it is off unless you tick it.
+  - NocoDB connections only (Postgres has no NocoDB history), NocoDB's own retention limits apply, pictures show as a count ("2 pictures") not links, and only data changes are shown (not comments or schema changes). Up to the latest 100 NocoDB entries per record are read.
+- **Without that option, the history is this app's own.** It does not read from NocoDB's history, so edits made directly in NocoDB do not show here. Postgres connections have no NocoDB history at all.
+- It reads the [activity log](#activity-log-who-did-what), so it holds changes made **through this app** (record panel, grid, popup and forms), only back as far as the log is kept, and **not** edits made directly in NocoDB or Postgres. The panel says so at the bottom.
+- It is **off unless you switch it on**, because it shows names and before/after values: everyone who can see that element can read the history of its records. The server checks the switch and who may see the element on every request; it sends only when, who and what changed (never addresses or roles).
+- On the builder canvas it shows a note; it fills with real history in Preview and the finished app.
+
+## Form (let your team add records)
+
+**+ Add element → Form.** Pick a **table**, then add the **fields** people should fill in (use **Add all** for every field). For each field you can set:
+
+- a **label**, **help text** (small text under it) and a **placeholder**;
+- **Required** (a tick box can be required to be ticked);
+- **Starts as**: a starting value. For a date field, *Today's date* fills in the day the form is opened;
+- **Don't show it**: a hidden field is never shown, and every new record gets its **fixed value** (for example Status = "To make", or Created by = the date). The server applies it, so people cannot change it;
+- **Width** (half or full) when the form has two columns.
+
+Use **↑ ↓** to reorder the fields. Under **Form options** you can set one or two columns, text above the fields, the button label and the message shown after saving.
+
+**Who can add records:** admins always can; tick **Supervisors** and/or **Floor staff** for the rest. The database connection must also have "Allow editing" on in Settings.
+
+How it behaves: the form checks required fields, numbers (whole numbers where the column is a whole number), dates, email addresses and drop-down choices before it sends anything, and shows plain-English messages next to the fields. On success a green message appears and the form clears back to its starting values, ready for the next record. The record is saved straight to the database (the layout is not involved) and noted in the audit log with who added it and exactly what was saved.
+
+Safety: the **server** decides, not the page. It only accepts the fields the form lists (a page that tries to send another field, an id, or a different value for a hidden field is refused), re-checks required fields and types, and re-checks who is signed in. On the builder canvas the button is switched off; use **Preview** or **Open app** to submit.
+
+Good to know: forms can fill in text, long text, email, link, phone, numbers, money, percent, rating, year, tick boxes, dates and drop-down (single choice) fields. Pictures, multiple choice, date-times, links to other tables, formulas and the id cannot be filled in from a form yet.
+
+## Super sum (a KPI worked out from several tables)
+
+**+ Add element → Super sum** gives you a number (a KPI) calculated from **figures**. A figure is one number taken from a table: a count, a sum, an average, the smallest or largest value, or how many different values there are. The **formula** combines figures, and the figures can come from different tables (or different database connections).
+
+1. **Figures.** For each one pick the table, an optional source view, what to work out and which field. Name it (`income`, `costs`, or the default `a`, `b`) so the formula can use it. "Shown as" is only a friendlier name for the workings. Renaming a figure updates the formula for you.
+   - *Per-row formula:* instead of a field you can type a formula worked out for every row first, for example `[Quantity] * [Price]`, and the block adds those up.
+   - *Filters:* point-and-click filters (as on other blocks), and/or **filter code**. Both are combined.
+2. **Formula.** Either **point and click** (steps of figure / number / bracketed group joined by + − × ÷, with the code shown underneath) or **code**. "Edit as code →" turns the point-and-click formula into text.
+3. **How it looks.** Number, money, percent or short (12.5K); decimals; text before/after; a line under the number; a fallback shown when it can't be worked out (such as dividing by zero); the number's colour, or **colour by value** (below 20 red, at least 50 green…); and "Show the workings" lists each figure's value.
+
+### The formula language
+Figure names, numbers, `+ - * / % ^`, brackets, comparisons (`< > <= >= == !=`) and `and` / `or` / `not`. Names with spaces go in square brackets: `[Total income]`. Functions:
+`if(test, then, else)`, `div(a, b, fallback)`, `pct(a, b)` (a as a % of b), `coalesce(a, b, …)`, `round(x, places)`, `min`, `max`, `abs`, `floor`, `ceil`, `sqrt`, `pow`, `sign`, `clamp(x, lo, hi)`.
+Examples: `(income - costs) / income * 100`, `pct(collected, orders)`, `div(income, classes, 0)`, `if(margin < 20, 0, margin)`.
+It is a small, safe calculator, not JavaScript: nothing you type can run code. Dividing by zero or using a figure with no value gives "no value" (shown as the fallback, `—` by default), never `Infinity` or a wrong number.
+
+### Filter code
+The same filter language NocoDB uses, so you can paste filters you already have: `(Field,operator,value)` joined with `~and` / `~or`, `~not(...)` to negate, and brackets to group.
+`((Status,eq,Ready)~or(Status,eq,Firing))~and(Total,gt,0)`, `(Item,in,Mug,Bowl)`, `(Total,btw,10,50)`, `(Due,lt,today)`, `(Due,gte,daysAgo,30)`, `(Notes,is,blank)`.
+- Operators: `eq neq gt ge lt le like nlike is isnot in btw nbtw` (and `allof anyof nallof nanyof` on NocoDB). `is` takes `blank notblank null notnull true false`.
+- Dates take `today yesterday tomorrow oneWeekAgo oneWeekFromNow oneMonthAgo oneMonthFromNow daysAgo,N daysFromNow,N exactDate,YYYY-MM-DD`.
+- When you mix `~and` with `~or`, put brackets round each group. The block refuses to guess the order, and says so.
+- It is checked as you type (including field names), and works the same on NocoDB, on Postgres connections and in demo mode. On Postgres, `allof`/`anyof` are not available.
+
+### Good to know
+- Totals are worked out in the browser from the rows read. Each figure reads up to **1000 rows** (raise "Most rows read" up to 5000). If a table has more, the block shows a warning rather than a silently wrong total. For millions of rows, use a source view or filters so the figure only reads what it needs.
+- Figures are kept up to date with the same live checking as other blocks (one tiny request per table per interval, nothing while the tab is hidden).
+- Staff only get the tables used by blocks on published pages they can see. That includes every table a Super sum uses.
+
+## Portal pages (your own HTML, served by n8n)
+
+For pages you already have as HTML (an n8n webhook that responds with a web page), use **+ Add page → Portal**. The page opens inside the app, behind your login, and every call it makes to n8n goes through the app with credentials the visitor never sees. Select a Portal page in Edit to see its settings.
+
+1. **Where the page comes from.** *From n8n*: choose the **n8n credentials for this page** (or **+ New credentials…**: your n8n address, a header name and a secret) and the page's webhook path (for example `portal-for-managers`). The app reads `<n8n>/webhook/<path>` each time the page opens. *Paste HTML*: paste the page in instead (no n8n needed to show it). Each page picks its own credentials, so different pages can use different n8n instances or secrets. They are the same connections as in Settings (stored encrypted, never shown again).
+2. **Check the page and find its workflows** loads the page the way the app will and lists the workflows it seems to call, with **Allow** buttons.
+3. **Workflows this page may call.** A page can only call what is listed here (`sling-employees`, or a prefix like `sling-*`). Anything else is refused before it reaches n8n. In the builder's preview, a refused call shows up as **Blocked just now: Allow**, so you can build the list just by using the page.
+4. **Who is asking.** On by default: each call carries `x-app-user`, `x-app-role`, `x-app-time` and `x-app-signature` (an HMAC-SHA256 of those three, made with the secret above). A Code node in n8n can check the signature to be sure the call came from the app, and who started it. The settings panel has a ready-made snippet.
+5. **Outside scripts.** Pages may load scripts only from the hosts listed (default `cdnjs.cloudflare.com`, `cdn.jsdelivr.net`, `unpkg.com`). The IE contract builder's PDF/Excel/ZIP libraries come from cdnjs, so it works as is.
+
+### Securing the n8n side
+1. On each Webhook node, set **Authentication → Header Auth** and create one credential with the *same header name and secret* you gave the app.
+2. Now a request without that header gets a 403 from n8n, so the links that were open to the internet stop working for anyone but the app. Your pages keep working because the app adds the header.
+3. Because n8n only needs to be reachable by the app, you can also restrict it to the app server's address in your cloud firewall.
+4. Optional: in workflows that care who is calling, check the signed headers (see the snippet in the page settings).
+
+### How a portal page is kept apart from the app
+The page runs in a browser sandbox (a `Content-Security-Policy: sandbox` header): it has no access to your login, the app's data or other pages, cannot make its own network requests, and cannot submit forms to other sites. It does have: scripts, `alert`/`confirm`, pop-ups, file downloads (the IE contract builder's PDF/Excel/ZIP), and a working `fetch('/webhook/...')`. The app adds a small script to the page that sends those calls through to the server, whatever address the page builds in front of `/webhook/` (including `location.origin`). `localStorage` and `sessionStorage` keep working while the page is open, but are forgotten when it closes (a sandboxed page is not allowed to keep them).
+Links and frames to `/webhook/<path>` open the portal page of the same app that has that path. The finance launcher's tool frames and the "contract builder" links work this way, provided you add those pages to the app. If a link points at a page that is not in the app, the visitor sees "This page is not in the app (yet)". Links that open in a new tab open the page inside the app.
+Anyone who may see the page can use it, so use **page access** (the 🔒 menu) to limit portal pages to the roles that need them, like any other page.
+
+### What to expect
+- The page is fetched from n8n each time it is opened. If n8n is down or answers 403 the visitor sees a clear message, not a blank page.
+- A portal page shows your **saved draft** in the builder (press Save draft, then **Reload the page**). Published pages are what staff see.
+- Calls that change things (anything but GET) are written to the activity log: who, which page, which workflow, the result. Not the contents.
+- Pages that reload the whole page with a classic form submit will not work (forms are switched off in the sandbox); pages that use `fetch` work as they are. All six pages checked here use `fetch` only.
+- Server-sent events, WebSockets and calls to anything but your n8n webhooks are not available to a portal page.
+
+## Feature demos
+
+On the home screen, **🧪 Demo app** builds a "Feature demos" app from any table you pick: one page per feature (Grid,
+Kanban, Gallery, Dashboard, Filters, Record popup, Buttons, Styling), each with a "try this" note. It chooses fields from
+the table's columns, so pages that need a picture or select field say so if the table has none. In `?demo` mode the app
+is created for you on first visit. Demo buttons use a placeholder webhook; in demo mode nothing is sent.
+
+## Keeping your designs safe, and moving them between versions
+
+### Where your designs live
+- **Docker:** in the `appdata` volume (apps, connections, people, audit log). It survives `docker compose up -d --build`, restarts and reboots. It is only removed by `docker compose down -v` or by deleting the volume, so **never use `-v` on the real app**.
+- **`npm run dev`:** in `app-builder/data/` (a separate copy). Pick one as your real one; the other is for trying things.
+- **Keep a copy of `.env.local`** somewhere safe (a password manager). Connection secrets are encrypted with the key in it, so a restored backup without that key has your apps but cannot read the connection secrets.
+
+### Export and import (the safe way to move a design)
+On the apps screen: **Export** on an app card (one app), **⬇ Export all** (everything in one file), **⬆ Import**.
+- The file holds the designs only: no passwords, tokens or user accounts. It is plain JSON you can keep in git.
+- **Import never overwrites.** Every app arrives as a new, unpublished app, so nothing goes live until you publish it.
+- Table, view and connection ids only mean something on one server, so the file also records their names. On import they are **matched by name** (the same id is kept when it is the same server), you can change any match in the dialog, and anything left unmatched keeps its old id and shows an error in the app until you pick one, rather than being lost.
+- The import dialog also opens a single layout, or the server's own `apps.json` from a backup (names are not in those, so ids are matched as they are).
+- Portal pages keep their page address, allowed workflows and the n8n credentials they used, as *references*: choose which credentials on the new server to use, and enter the secret there.
+
+### Versions of the builder
+Every saved design carries a **layout version** (currently 2). When a design is opened:
+- **Older designs** are brought up to date automatically (and repaired if an old save left something broken, such as two elements with the same id). A note at the top says what was tidied. Nothing changes on the server until you save.
+- **Designs from a newer builder** open without loss: elements this version does not know are shown as placeholders and are kept exactly as they are when you save, and the version number is never lowered. A banner suggests editing them in the newer version.
+- **Rules for adding features** (also at the top of `builder/src/portable.ts`): new settings are always optional with a default, so older designs simply don't have them; anything renamed or reshaped needs a step in `MIGRATIONS`, a bump of `LAYOUT_VERSION`, and a sample layout in `builder/test/fixtures/`. The tests open every sample layout, check that opening is repeatable and loses nothing, and check export, import and id matching.
+
+### A staging copy for redesigns
+```bash
+docker compose -p appbuilder-staging -f docker-compose.yml -f docker-compose.staging.yml up -d --build
+```
+Open it at `http://127.0.0.1:8788` (use `127.0.0.1` for staging and `localhost` for the real one so the two logins don't share a cookie). It has its own volume, so nothing you do there touches the real app. Export a design from the real app, Import it into staging, rework it, then Export from staging and Import into the real one. Remove it with `docker compose -p appbuilder-staging down -v` (this only deletes the staging volume).
+
+## Drafts and publishing
+
+Admins always work on a **draft**, so a half-finished edit never reaches the people using the app.
+
+- **Save draft** keeps your changes for admins only. Everyone else keeps seeing the last published version.
+- **Publish** (with a confirmation) makes the current version live straight away and clears the draft.
+- **Discard draft** throws your saved draft away and goes back to the published version.
+- The status chip in the builder's top bar shows **Published**, **Unpublished changes** or **Not published** (an app that
+  has never been published is visible to admins only). On the home screen admins see "Draft changes" or "Not published" badges.
+- **Open app** shows the published version. If a draft exists, the nav footer has "Show unpublished draft" so you can
+  look at it as people would, without publishing.
+- Drafts are enforced on the server: people only receive the published version, and can only read the NocoDB tables used
+  on published pages. A new table you add in a draft stays locked to them until you publish.
+- Leaving the builder with unsaved changes offers "Save draft and leave".
+
+## Where apps are saved
+
+Settings → **Where apps are saved**. The layouts you build (not your data) can live in:
+
+- **On this server** (default): a file, `apps.json`, in the data folder. Your apps keep working even if NocoDB or Postgres is
+  down, and no database permission is needed. Back up the data folder.
+- **In the default database**: a small `app_builder_layouts` table, created automatically in NocoDB or Postgres (the
+  database user then needs permission to create and write it).
+
+Switching doesn't move apps by itself: use "Copy apps" afterwards. **Nothing in the app depends on NocoDB being set up**:
+your data can come from NocoDB, Postgres or both, and you can run with apps stored on the server.
+
+## Where apps are stored (database option)
+
+In a NocoDB table `app_builder_layouts` (`name`, `layout` JSON), created automatically in your base on first use. The row
+holds the published version, with any saved draft nested inside it. (Same shape in Postgres and in `apps.json`.)
+The server reads and writes it, so back it up like any other table.
+
+## Building apps
+
+Layout schema v1: `{version, name, pages:[{id,name,blocks:[…]}], popupViews}`. Fields are referenced by column title.
+
+**Designer (Airtable-style):**
+- Top bar with an **Edit / Preview** toggle. Preview shows the app exactly as your team will see it, using the unsaved draft.
+- Left nav: click the icon tile to pick the interface's **colour and icon**, rename it, switch pages, and **+ Add page**
+  to start from a layout (Blank, List, Kanban, Gallery, Dashboard) pre-filled from a table you choose.
+- Click the page title to rename the page. Select an element to edit it in the **Properties** panel on the right.
+- **Side bar headings (sections):** type a name in the **Section** box next to the page title (or pick one already in use) and
+  the page moves under that heading in the side bar. Pages with the same section sit together under one heading that people
+  can **click to fold away** (the choice is remembered on their device, and the heading of the page they open unfolds by
+  itself). Pages with no section stay at the top level. In the builder, hover a page or heading for **↑ ↓** to reorder it,
+  and **✎** on a heading to rename the whole section. A section is only a heading: it has no settings of its own, and it
+  disappears for anyone who can't see any of its pages (page access is still set per page). On a phone the headings become
+  small labels in the scrolling row of pages.
+- **+ Add element** (bottom left) opens a grouped menu. Drag an element by its handle to reorder it.
+
+**Elements:** Data: Grid, Kanban, Gallery, Number, Bar chart. Design: Text, Divider, Button (n8n).
+
+**Data source:** choose a table, optionally a NocoDB **view** (it keeps its filters and sort), plus extra filters
+written in plain English ("is", "contains", "is greater than", "is empty"…) and a sort.
+
+**Filters people can change** (modelled on Airtable): in "Filters people can change", pick a field, a label, a starting
+operator and value, and whether people may change the operator. The operators depend on the field type:
+
+| Field type | Operators |
+| --- | --- |
+| Text | contains, does not contain, is, is not, is empty, is not empty |
+| Number | =, ≠, >, ≥, <, ≤, is empty, is not empty |
+| Single select | is, is not, is any of, is none of, is empty, is not empty |
+| Multiple select | has any of, has all of, has none of, is empty, is not empty |
+| Date | is, is before, is after, is on or before, is on or after, is within (today, past week/month/year, next week/month/year, this month…), is empty, is not empty |
+| Checkbox | is checked, is not checked |
+| Pictures / files | is empty, is not empty |
+
+Select choices come from the field's own options in NocoDB. "Let people add their own filters" gives viewers a **+ Filter**
+button (field, operator, value), optionally limited to chosen fields. Filters apply to the rows the block has loaded
+(its row limit, default 200), so raise the limit on big tables.
+
+**Grid customisation:** per-column label, format (number, currency, percent, date, badge, checkbox), alignment, width,
+prefix/suffix; density, borders, stripes, header colours, row numbers, search, pagination; conditional highlight rules.
+
+**Custom CSS:** every block has a "Custom CSS" box. Plain declarations style the block, nested rules style inside it:
+
+```css
+background: #fff7ed;
+border-radius: 16px;
+.grid th { text-transform: uppercase; }
+```
+
+**Pictures (Attachment fields):** shown as thumbnails in grid cells (small/medium/large per column), as cover pictures on
+Kanban cards, as the picture in Gallery cards (with a count when there are several), and in record popups as
+**thumbnails, carousel or hero**, like Airtable. Clicking any picture opens a full-size viewer with arrows. Pictures are
+served through the app server so your NocoDB token stays private. (Uploading new pictures needs record editing, which isn't built yet.)
+
+**Record popup:** drag and resize fields and buttons on a 12-column grid like Airtable. Add **Heading, Text, Divider and
+Picture** elements too. Text can include `{Field name}` to insert a value (e.g. `Order for {Customer}`). Save a layout as a
+**reusable popup view** and pick it from any block (editing it updates every block that uses it; "Detach copy" makes a
+private copy). Views are per-schema: fields missing from another table show as blank.
+
+**n8n buttons:** paste a webhook URL, name the button, done. Buttons can be a column in a grid (first or last), live in
+record popups, or on **Kanban / Gallery cards**, or be a **Button block** you drag anywhere on the page. A page button can send the rows currently shown
+in another block. Payload: `{source, test, button, block, tableId, viewId, record, triggeredAt}` (+ `page`, `rows`).
+
+### Timing out a screen that is left alone
+
+A screen with **no clicks, keys, touches, scrolling or mouse movement for 5 minutes** stops checking for updates, closes its live connection, asks the database nothing, and covers the page with **"This page has timed out. Click anywhere to bring it back up to date."** Clicking it (or pressing a key) reconnects and reads everything again. This is what keeps a lot of forgotten browser tabs from using up live connections and database questions. Typing or moving around counts as using it, so nobody is timed out while working. Admins can change it per app: the app's icon at the top of the side bar → **When nobody is using it**: 5 minutes (default), 15 minutes, 1 hour, or **Never** (for a wall display that should always stay live). Preview and the builder never time out.
+
+### Live updates (near real time)
+
+Every block that shows data keeps itself up to date, and by default it is **instant**:
+
+- **The server watches, once.** For each table that anyone has open, the server asks the database "has anything changed?"
+  once per interval and tells every open screen through a single event stream (`/api/live`). A hundred people watching the
+  same table cost the database exactly the same as one. The screens never poll the database themselves.
+- **The polling rate is a setting of each database connection** (Settings → the connection → *How often to check for
+  changes*, in seconds). Default **5**; use **1–2** for a live board, **30+** for a very big table or a slow database;
+  **0** stops asking the database (changes made *through this app* still show instantly, changes made elsewhere only on
+  reload). `NOCODB_POLL_SECONDS` and `PG_POLL_SECONDS` set it for the built-in connections.
+- **Changes made in this app are announced at once**, to everyone: editing a cell, a form, or a button that changes a record
+  does not wait for the next check.
+- **What counts as a change:** on Postgres the row count, the newest `updated_at` and Postgres's own insert/update/delete
+  counter for the table, so edits that leave `updated_at` alone (a script, a manual fix) and deletes are noticed too; on
+  NocoDB the row count and the newest `UpdatedAt` (tables without one are compared by their first 500 rows). Measured
+  against a real Postgres with a 1 second rate, a change typed straight into the database appeared on screen about a second later.
+- **Gentle on the database:** a slow answer makes the server ask less often (never more often than four times its own answer
+  time), a failing database is retried with growing gaps and a warning in the log, and nothing is asked when nobody is looking.
+- **Each block can override this** (*Live updates* in its settings): *Instant* (the default), a fixed *check every 10 / 30 /
+  60 seconds* on that screen, or *Off*. Hidden tabs pause and catch up when shown again. If the event stream is blocked or
+  drops, blocks quietly check every 10 seconds until it is back, and read everything again when it returns.
+- **Behind a proxy:** the stream is plain HTTP (server-sent events). Caddy (the bundled setup) needs nothing; for Nginx add
+  `proxy_buffering off;` and a long `proxy_read_timeout` for `/api/live` (the server sends a heartbeat every 20 seconds).
+
+Browsers never connect to the database; they only talk to this app.
+
+## Not built yet
+
+- Adding and deleting records (editing existing ones is done).
+- Sidebar sections, rename/reorder/hide pages, page-to-page links (planned next; the app sidebar is a flat list).
+- Calendar, timeline and form elements.
+- Password changes by people themselves, and "current user" filters.
+- GUI options for kanban/gallery/charts beyond the basics; free x/y positioning of blocks on a page.
+- The old Flutter runtime was removed.

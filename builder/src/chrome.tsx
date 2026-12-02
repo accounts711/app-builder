@@ -1,0 +1,141 @@
+import { useEffect, useRef, useState } from 'react'
+import type { ReactNode } from 'react'
+import { COLORS, ELEMENT_GROUPS, ICONS, TEMPLATES, buildTemplate } from './elements'
+import { getColumns } from './nocodb'
+import { BLOCK_LABELS } from './types'
+import type { Block, BlockType, PageRole, PortalConfig, TableMeta } from './types'
+
+function useOutside(onClose: () => void) {
+  const ref = useRef<HTMLDivElement>(null)
+  useEffect(() => {
+    const down = (e: MouseEvent) => { if (ref.current && !ref.current.contains(e.target as Node)) onClose() }
+    const key = (e: KeyboardEvent) => { if (e.key === 'Escape') onClose() }
+    document.addEventListener('mousedown', down)
+    document.addEventListener('keydown', key)
+    return () => { document.removeEventListener('mousedown', down); document.removeEventListener('keydown', key) }
+  }, [onClose])
+  return ref
+}
+
+export function Popover({ onClose, className, children }: { onClose: () => void; className?: string; children: ReactNode }) {
+  const ref = useOutside(onClose)
+  return <div ref={ref} className={'popover ' + (className ?? '')} onClick={(e) => e.stopPropagation()}>{children}</div>
+}
+
+/** Floating "+ Add element" button with Airtable-style grouped menu. */
+export function ElementMenu({ onPick }: { onPick: (t: BlockType) => void }) {
+  const [open, setOpen] = useState(false)
+  return (
+    <div className="add-float" onClick={(e) => e.stopPropagation()}>
+      {open && (
+        <Popover onClose={() => setOpen(false)} className="up">
+          {ELEMENT_GROUPS.map((g) => (
+            <div key={g.title}>
+              <div className="pop-title">{g.title}</div>
+              {g.items.map((it) => (
+                <button key={it.type} className="pop-item" onClick={() => { onPick(it.type); setOpen(false) }}>
+                  <span className="glyph">{it.glyph}</span>
+                  <span><b>{BLOCK_LABELS[it.type]}</b><small>{it.desc}</small></span>
+                </button>
+              ))}
+            </div>
+          ))}
+        </Popover>
+      )}
+      <button className="primary fab" onClick={() => setOpen(!open)}>+ Add element</button>
+    </div>
+  )
+}
+
+/** "+ Add page" with layout choices that prefill the page from a table. */
+export function TemplateMenu({ tables, onPick }: { tables: TableMeta[]; onPick: (name: string, blocks: Block[], portal?: PortalConfig) => void }) {
+  const [open, setOpen] = useState(false)
+  const [tableId, setTableId] = useState<string>()
+  const tid = tableId ?? tables[0]?.id
+  return (
+    <div className="rel">
+      <button className="addpage" onClick={() => setOpen(!open)}>+ Add page</button>
+      {open && (
+        <Popover onClose={() => setOpen(false)} className="down">
+          <div className="pop-title">Choose a layout</div>
+          {tables.length > 0 && (
+            <label className="pop-field">Table
+              <select value={tid} onChange={(e) => setTableId(e.target.value)}>
+                {tables.map((t) => <option key={t.id} value={t.id}>{t.title}</option>)}
+              </select>
+            </label>
+          )}
+          {TEMPLATES.map((t) => (
+            <button key={t.id} className="pop-item" onClick={async () => {
+              setOpen(false)
+              const cols = tid && t.id !== 'blank' ? await getColumns(tid).catch(() => []) : []
+              onPick(t.id === 'blank' ? 'New page' : t.label, buildTemplate(t.id, tid, cols))
+            }}>
+              <span className="glyph">{t.glyph}</span>
+              <span><b>{t.label}</b><small>{t.desc}</small></span>
+            </button>
+          ))}
+          <div className="pop-title">Or your own page</div>
+          <button className="pop-item" onClick={() => { setOpen(false); onPick('Portal', [], { source: 'n8n', calls: [] }) }}>
+            <span className="glyph">🌐</span>
+            <span><b>Portal</b><small>Your own HTML page, from n8n or pasted in</small></span>
+          </button>
+        </Popover>
+      )}
+    </div>
+  )
+}
+
+/** Icon tile that opens a small colour + icon chooser. */
+export function IdentityPicker({ color, icon, idleMinutes, onChange }: { color: string; icon: string; idleMinutes?: number; onChange: (p: { color?: string; icon?: string; idleMinutes?: number }) => void }) {
+  const [open, setOpen] = useState(false)
+  return (
+    <div className="rel">
+      <button className="iface-icon big" style={{ background: color }} title="Change colour and icon" onClick={() => setOpen(!open)}>{icon}</button>
+      {open && (
+        <Popover onClose={() => setOpen(false)} className="down">
+          <div className="pop-title">Colour</div>
+          <div className="swatches">
+            {COLORS.map((c) => <button key={c} className={'swatch' + (c === color ? ' on' : '')} style={{ background: c }} onClick={() => onChange({ color: c })} aria-label={c} />)}
+          </div>
+          <div className="pop-title">Icon</div>
+          <div className="swatches">
+            {ICONS.map((i) => <button key={i} className={'emoji' + (i === icon ? ' on' : '')} onClick={() => onChange({ icon: i })}>{i}</button>)}
+          </div>
+          <div className="pop-title">When nobody is using it</div>
+          <select className="idle-select" value={idleMinutes ?? 5} aria-label="Time out after" onChange={(e) => onChange({ idleMinutes: +e.target.value === 5 ? undefined : +e.target.value })}>
+            <option value={5}>Time out after 5 minutes (recommended)</option>
+            <option value={15}>Time out after 15 minutes</option>
+            <option value={60}>Time out after 1 hour</option>
+            <option value={0}>Never (a wall display)</option>
+          </select>
+          <small className="hint pad-s">A screen left alone stops checking for updates and shows “click to bring it back”, which saves your database and server.</small>
+        </Popover>
+      )}
+    </div>
+  )
+}
+
+/** "Who can see this page" control shown next to the page title in the builder. */
+export function AccessMenu({ roles, onChange }: { roles?: PageRole[]; onChange: (r?: PageRole[]) => void }) {
+  const [open, setOpen] = useState(false)
+  const has = (r: PageRole) => !roles || roles.includes(r)
+  const toggle = (r: PageRole, on: boolean) => {
+    const next = (['supervisor', 'floor'] as PageRole[]).filter((x) => (x === r ? on : has(x)))
+    onChange(next.length === 2 ? undefined : next)
+  }
+  const label = !roles ? '👁 Everyone' : roles.length === 0 ? '🔒 Admins only' : roles.includes('supervisor') ? '🔒 Supervisors' : '🔒 Floor staff'
+  return (
+    <div className="rel">
+      <button className="accessbtn" onClick={(e) => { e.stopPropagation(); setOpen(!open) }} title="Who can see this page">{label}</button>
+      {open && (
+        <Popover onClose={() => setOpen(false)} className="down right">
+          <div className="pop-title">Who can see this page</div>
+          <label className="check pop-check"><input type="checkbox" checked={has('supervisor')} onChange={(e) => toggle('supervisor', e.target.checked)} />Supervisors</label>
+          <label className="check pop-check"><input type="checkbox" checked={has('floor')} onChange={(e) => toggle('floor', e.target.checked)} />Floor staff</label>
+          <small className="hint pad-s">Admins always see every page. Which <b>apps</b> each person can open is set in Settings → People.</small>
+        </Popover>
+      )}
+    </div>
+  )
+}

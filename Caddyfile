@@ -1,0 +1,7 @@
+{$DOMAIN} {
+	encode gzip zstd
+	reverse_proxy app-builder:8787 {
+		# lets the app see the real visitor address (login throttling) and that the connection is HTTPS
+		header_up X-Forwarded-Proto {scheme}
+	}
+}

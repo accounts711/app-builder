@@ -1,0 +1,10 @@
+{
+  "name": "app-builder-server",
+  "private": true,
+  "version": "0.3.0",
+  "type": "module",
+  "description": "API + file server. Only needs `pg` when you connect a Postgres database.",
+  "dependencies": {
+    "pg": "^8.13.0"
+  }
+}

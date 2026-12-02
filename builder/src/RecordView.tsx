@@ -1,0 +1,224 @@
+import { useEffect, useState } from 'react'
+import { ActionBtn } from './Actions'
+import { askConfirm, askText } from './dialogs'
+import { CellEditor } from './editing'
+import type { EditApi } from './editing'
+import { notify } from './n8n'
+import { RecordHistory } from './RecordHistory'
+import type { HistoryCtx } from './RecordHistory'
+import { AttachmentView, ConnContext, isAttachmentValue } from './attachments'
+import { cellText, fillTemplate } from './data'
+import { GAP, LayoutEditor, ROW_H, defaultItems } from './LayoutEditor'
+import { uid } from './data'
+import type { ActionButton, Block, BlockConfig, ColumnMeta, NcRecord, PopupView, RecordField, RecordItem, RecordLayout } from './types'
+
+export function recordFields(layout: RecordLayout | undefined, cols: ColumnMeta[], row: NcRecord): RecordField[] {
+  if (layout?.fields?.length) return layout.fields.filter((f) => !f.hidden)
+  return (cols.length ? cols.map((c) => c.title) : Object.keys(row)).map((field) => ({ field }))
+}
+
+const TEXT_SIZE = { small: 12, normal: 14, large: 18, title: 24 }
+
+/** Text, divider and picture elements: same rendering in the editor, the preview and the live popup. */
+export function PlainItem({ it, row }: { it: RecordItem; row: NcRecord }) {
+  if (it.kind === 'divider') return <hr className="divider" />
+  if (it.kind === 'image') return it.url ? <img className="rec-img" src={it.url} alt="" /> : <div className="rec-img-empty">Picture address needed</div>
+  const size = it.size ?? 'normal'
+  return (
+    <div className="rec-text" style={{ fontSize: TEXT_SIZE[size], fontWeight: it.bold || size === 'title' ? 700 : 400, textAlign: it.align, color: it.color }}>
+      {fillTemplate(it.text ?? '', row) || <span className="hint">Empty text</span>}
+    </div>
+  )
+}
+
+/** Value of a field: pictures for attachment fields, text for the rest. */
+export function FieldValue({ v, col, mode }: { v: unknown; col?: ColumnMeta; mode?: RecordItem['imageMode'] }) {
+  if (col?.uidt === 'Attachment' || isAttachmentValue(v)) return <AttachmentView value={v} mode={mode} />
+  return <>{cellText(v) || '—'}</>
+}
+
+/** A field value in the popup. When editing is on, double-click it to change it. */
+function PopupValue({ row, field, col, mode, editing }: { row: NcRecord; field: string; col?: ColumnMeta; mode?: RecordItem['imageMode']; editing?: EditApi }) {
+  const [ed, setEd] = useState(false)
+  const [flash, setFlash] = useState(false)
+  const view = <FieldValue v={row[field]} col={col} mode={mode} />
+  if (!editing?.can(field) || !col) return view
+  if (ed) {
+    return (
+      <CellEditor col={col} value={row[field]} onCancel={() => setEd(false)} onCommit={async (v) => {
+        setEd(false)
+        try { await editing.save(row, field, v); setFlash(true); window.setTimeout(() => setFlash(false), 1200) } catch (e) { notify((e as Error).message, 'error') }
+      }} />
+    )
+  }
+  if (editing.box) {
+    return (
+      <span className={'ed-val box' + (flash ? ' flash' : '')} role="textbox" tabIndex={0} title="Click to edit" onClick={() => setEd(true)}
+        onKeyDown={(e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); setEd(true) } }}>{view}</span>
+    )
+  }
+  return <span className={'ed-val' + (flash ? ' flash' : '')} title="Double-click to edit" onDoubleClick={() => setEd(true)}>{view}</span>
+}
+
+/** Shared by the popup and the live preview. `block` enables the n8n buttons; `preview` renders them inert. */
+export function RecordView(props: {
+  row: NcRecord; cols: ColumnMeta[]; layout?: RecordLayout; block?: Block; preview?: boolean; editing?: EditApi
+  history?: HistoryCtx   // where to find this record's edit history (for a History element in the layout)
+}) {
+  return <ConnContext.Provider value={props.block?.connectionId}><RecordViewInner {...props} /></ConnContext.Provider>
+}
+
+function RecordViewInner({ row, cols, layout, block, preview, editing, history }: {
+  row: NcRecord; cols: ColumnMeta[]; layout?: RecordLayout; block?: Block; preview?: boolean; editing?: EditApi; history?: HistoryCtx
+}) {
+  const title = layout?.titleField ? cellText(row[layout.titleField]) : ''
+  const buttons = (block?.config.actions ?? []).filter((a) => a.inRecord !== false)
+  const header = title && <h3 className="rec-title">{title}</h3>
+
+  if (layout?.items?.length) {
+    return (
+      <>
+        {header}
+        <div className="rec-canvas" style={{ gridAutoRows: ROW_H, gap: GAP }}>
+          {layout.items.map((it) => {
+            const pos = { gridColumn: `${it.x + 1} / span ${it.w}`, gridRow: `${it.y + 1} / span ${it.h}` }
+            if (it.kind === 'button') {
+              const b = block?.config.actions?.find((a) => a.id === it.buttonId)
+              if (!b) return null
+              return <div key={it.id} style={pos} className="rec-item btn">{block ? <ActionBtn button={b} block={block} row={row} disabled={preview} /> : null}</div>
+            }
+            if (it.kind === 'history') {
+              // Real history where the app knows which record this is; example messages in previews and in places that cannot load it.
+              return <div key={it.id} style={pos} className="rec-item hist">{history && !preview ? <RecordHistory ctx={{ ...history, from: 'layout' }} inline /> : block ? <RecordHistory ctx={{ appId: null, block, recordKey: undefined, version: '' }} inline sample /> : null}</div>
+            }
+            if (it.kind === 'text' || it.kind === 'divider' || it.kind === 'image') {
+              return <div key={it.id} style={pos} className="rec-item plain"><PlainItem it={it} row={row} /></div>
+            }
+            const col = cols.find((c) => c.title === it.field)
+            const pics = col?.uidt === 'Attachment' || isAttachmentValue(row[it.field ?? ''])
+            return (
+              <div key={it.id} style={pos} className={'rec-item' + (pics ? ' pics' : '')}>
+                {!it.hideLabel && <dt>{it.label || it.field}</dt>}
+                <dd><PopupValue row={row} field={it.field ?? ''} col={col} mode={it.imageMode} editing={editing} /></dd>
+              </div>
+            )
+          })}
+        </div>
+      </>
+    )
+  }
+
+  // Legacy simple list.
+  const n = layout?.columns ?? 1
+  const fields = recordFields(layout, cols, row).filter((f) => layout?.showEmpty !== false || cellText(row[f.field]) !== '' || isAttachmentValue(row[f.field]))
+  return (
+    <>
+      {header}
+      <dl className="rec-grid" style={{ gridTemplateColumns: `repeat(${n}, 1fr)` }}>
+        {fields.map((f) => (
+          <div key={f.field} style={{ gridColumn: n === 2 && f.span === 2 ? '1 / -1' : undefined }}>
+            <dt>{f.label || f.field}</dt>
+            <dd><PopupValue row={row} field={f.field} col={cols.find((c) => c.title === f.field)} editing={editing} /></dd>
+          </div>
+        ))}
+      </dl>
+      {block && buttons.length > 0 && (
+        <div className="rec-actions">{buttons.map((a) => <ActionBtn key={a.id} button={a} block={block} row={row} disabled={preview} />)}</div>
+      )}
+    </>
+  )
+}
+
+/** Layout + block to render for a record popup: a linked saved view wins over the block's own layout. */
+export function resolveRecord(block: Block, views?: PopupView[]): { layout?: RecordLayout; block: Block } {
+  const v = block.config.recordViewId ? views?.find((x) => x.id === block.config.recordViewId) : undefined
+  if (!v) return { layout: block.config.record, block }
+  const have = new Set((v.actions ?? []).map((a) => a.id))
+  const actions = [...(v.actions ?? []), ...(block.config.actions ?? []).filter((a) => !have.has(a.id))]
+  return { layout: v.layout, block: { ...block, config: { ...block.config, actions } } }
+}
+
+export function RecordInspector({ block, columns, sample, popupViews, onViewsChange, onChange }: {
+  block: Block; columns: ColumnMeta[]; sample?: NcRecord
+  popupViews: PopupView[]; onViewsChange: (v: PopupView[]) => void; onChange: (b: Block) => void
+}) {
+  const c = block.config
+  const linked = c.recordViewId ? popupViews.find((v) => v.id === c.recordViewId) : undefined
+  const layout: RecordLayout = (linked ? linked.layout : c.record) ?? {}
+  const [editing, setEditing] = useState(false)
+  useEffect(() => setEditing(false), [block.id])
+
+  const setL = (p: Partial<RecordLayout>) => {
+    const next = { ...layout, ...p }
+    if (linked) onViewsChange(popupViews.map((v) => (v.id === linked.id ? { ...v, layout: next } : v)))
+    else onChange({ ...block, config: { ...c, record: next } as BlockConfig })
+  }
+  /** Buttons a layout places, snapshotted so the view still works in blocks that don't define them. */
+  const usedActions = (items?: RecordLayout['items']): ActionButton[] => {
+    const ids = new Set((items ?? []).filter((i) => i.kind === 'button').map((i) => i.buttonId))
+    return (c.actions ?? []).filter((a) => ids.has(a.id))
+  }
+  const effBlock = resolveRecord(block, popupViews).block
+
+  const saveAsView = async () => {
+    const name = await askText('Name this popup layout (e.g. “Order details”)', '', { title: 'Save as reusable view', ok: 'Save' })
+    if (!name) return
+    const v: PopupView = { id: uid(), name, layout: { ...layout }, actions: usedActions(layout.items) }
+    onViewsChange([...popupViews, v])
+    onChange({ ...block, config: { ...c, recordViewId: v.id } as BlockConfig })
+  }
+  const detach = () => {
+    if (!linked) return
+    onChange({ ...block, config: { ...c, recordViewId: undefined, record: structuredClone(linked.layout), actions: effBlock.config.actions } as BlockConfig })
+  }
+
+  return (
+    <details className="sect">
+      <summary>Record popup layout{linked ? ` · ${linked.name}` : ''}</summary>
+      <div className="stack">
+        <label>Popup layout
+          <select value={c.recordViewId ?? ''} onChange={(e) => onChange({ ...block, config: { ...c, recordViewId: e.target.value || undefined } as BlockConfig })}>
+            <option value="">Custom (this block only)</option>
+            {popupViews.map((v) => <option key={v.id} value={v.id}>Saved: {v.name}</option>)}
+          </select>
+        </label>
+        {linked && <small>Shared layout. Editing it changes every block that uses "{linked.name}".</small>}
+        <label>Heading field
+          <select value={layout.titleField ?? ''} onChange={(e) => setL({ titleField: e.target.value || undefined })}>
+            <option value="">— none —</option>{columns.map((x) => <option key={x.title}>{x.title}</option>)}
+          </select>
+        </label>
+        <button className="primary" onClick={() => setEditing(true)}>
+          {layout.items?.length ? 'Edit layout (drag & drop)' : 'Design layout (drag & drop)'}
+        </button>
+        {!layout.items?.length && (
+          <label className="check"><input type="checkbox" checked={layout.showEmpty !== false} onChange={(e) => setL({ showEmpty: e.target.checked })} />Show empty fields (simple list)</label>
+        )}
+        <div className="row">
+          {!linked && <button onClick={saveAsView}>Save as reusable view…</button>}
+          {linked && <button onClick={async () => { const n = await askText('New name', linked.name, { title: 'Rename view', ok: 'Rename' }); if (n) onViewsChange(popupViews.map((v) => (v.id === linked.id ? { ...v, name: n } : v))) }}>Rename</button>}
+          {linked && <button onClick={detach} title="Make this block's own copy">Detach copy</button>}
+          {linked && <button onClick={async () => { if (await askConfirm(`Delete saved view “${linked.name}”? Blocks using it keep a copy.`, { title: 'Delete view', ok: 'Delete', danger: true })) { onViewsChange(popupViews.filter((v) => v.id !== linked.id)); onChange({ ...block, config: { ...c, recordViewId: undefined, record: structuredClone(linked.layout), actions: effBlock.config.actions } as BlockConfig }) } }}>Delete view</button>}
+          {layout.items?.length ? <button onClick={async () => { if (await askConfirm('Go back to the simple automatic list? Your drag-and-drop layout will be removed from this block.', { title: 'Reset layout', ok: 'Reset', danger: true })) setL({ items: undefined }) }}>Reset to list</button> : null}
+        </div>
+        <div className="preview">
+          <small>Preview{sample ? '' : ' (no record yet)'}</small>
+          {sample && <RecordView row={sample} cols={columns} layout={layout} block={effBlock} preview />}
+        </div>
+      </div>
+      {editing && (
+        <LayoutEditor
+          block={effBlock} columns={columns} sample={sample}
+          initial={layout.items?.length ? layout.items : defaultItems(layout, columns, effBlock)}
+          onCancel={() => setEditing(false)}
+          onSave={(items) => {
+            const next = { ...layout, items }
+            if (linked) onViewsChange(popupViews.map((v) => (v.id === linked.id ? { ...v, layout: next, actions: [...usedActions(items), ...(v.actions ?? []).filter((a) => !usedActions(items).some((u) => u.id === a.id))] } : v)))
+            else onChange({ ...block, config: { ...c, record: next } as BlockConfig })
+            setEditing(false)
+          }}
+        />
+      )}
+    </details>
+  )
+}

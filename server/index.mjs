@@ -1,0 +1,1235 @@
+// App server: serves the React app, keeps NocoDB / n8n secrets server-side, stores app layouts, and does login.
+// Zero dependencies. Needs Node 20.12+.
+import { createServer } from 'node:http'
+import { createHmac, randomBytes, timingSafeEqual } from 'node:crypto'
+import { appendFileSync, copyFileSync, createReadStream, existsSync, mkdirSync, readdirSync, readFileSync, renameSync, statSync, unlinkSync, writeFileSync, accessSync, constants } from 'node:fs'
+import { gzipSync } from 'node:zlib'
+import { extname, join, normalize, resolve, dirname } from 'node:path'
+import { fileURLToPath } from 'node:url'
+import { Readable } from 'node:stream'
+import { createStore, pollSecondsOf } from './connections.mjs'
+import { createLive, createNocoSignature } from './live.mjs'
+import { remember } from './memo.mjs'
+import * as pgdb from './pgdb.mjs'
+import { callAllowed, identityHeaders, injectShim, messagePage, normPath, portalCsp, scanHtml } from './portal.mjs'
+import { createUsers } from './users.mjs'
+import { createAudit, KIND_GROUPS, toCsv } from './audit.mjs'
+import { fetchNocoHistory, mergeHistory } from './nocoaudit.mjs'
+
+const here = dirname(fileURLToPath(import.meta.url))
+const root = resolve(here, '..')
+for (const f of process.env.SKIP_ENV_FILE === '1' ? [] : ['.env.local', '.env']) { // SKIP_ENV_FILE is for the tests
+  const p = join(root, f)
+  if (existsSync(p)) { try { process.loadEnvFile(p) } catch (e) { console.warn('Could not read', p, e.message) } }
+}
+
+const env = process.env
+const PORT = Number(env.PORT || 8787)
+const EDITOR_PASSWORD = env.EDITOR_PASSWORD || ''
+const VIEWER_PASSWORD = env.VIEWER_PASSWORD || ''
+const DIST = resolve(env.APP_DIST || join(root, 'builder', 'dist'))
+const DATA_DIR = resolve(env.DATA_DIR || join(root, 'data'))
+const LAYOUT_TABLE = 'app_builder_layouts'
+const SESSION_DAYS = 14
+const TRUST_PROXY = env.TRUST_PROXY === '1' // behind Caddy / Nginx / a load balancer: believe X-Forwarded-* headers
+const PROD = env.NODE_ENV === 'production'
+
+// Session signing key: SESSION_SECRET if given, otherwise one generated once and kept in the data folder, so logins survive restarts.
+function loadSecret() {
+  if (env.SESSION_SECRET) return env.SESSION_SECRET
+  const f = join(DATA_DIR, '.session-secret')
+  try {
+    if (existsSync(f)) return readFileSync(f, 'utf8').trim()
+    mkdirSync(DATA_DIR, { recursive: true })
+    const v = randomBytes(32).toString('hex')
+    writeFileSync(f, v, { mode: 0o600 })
+    return v
+  } catch { return randomBytes(32).toString('hex') }
+}
+const SECRET = loadSecret()
+
+const log = (level, msg, extra = {}) => console[level === 'error' ? 'error' : 'log'](JSON.stringify({ t: new Date().toISOString(), level, msg, ...extra }))
+
+// Connections (NocoDB databases, n8n instances) are managed in the Settings screen; .env values appear as built-in ones.
+const store = createStore({ dataDir: DATA_DIR, keyMaterial: env.SETTINGS_KEY || env.SESSION_SECRET || '', env })
+// People (supervisors, floor staff) with usernames and passwords set by an admin in Settings.
+const users = createUsers({ dataDir: DATA_DIR })
+/** No login at all: only when no passwords are set and nobody has been added. Fine on your own machine. */
+const isOpen = () => !EDITOR_PASSWORD && !VIEWER_PASSWORD && users.count() === 0
+
+if (!EDITOR_PASSWORD && env.NODE_ENV === 'production' && env.ALLOW_OPEN !== '1') {
+  console.error('Refusing to start in production without EDITOR_PASSWORD (set it, or ALLOW_OPEN=1 to run with no login).')
+  process.exit(1)
+}
+
+// ---------- helpers ----------
+const json = (res, status, body, headers = {}) => {
+  res.writeHead(status, { 'content-type': 'application/json', 'cache-control': 'no-store', ...headers })
+  res.end(JSON.stringify(body))
+}
+const same = (a, b) => {
+  const x = Buffer.from(String(a)), y = Buffer.from(String(b))
+  return x.length === y.length && timingSafeEqual(x, y)
+}
+const sign = (v) => createHmac('sha256', SECRET).update(v).digest('base64url')
+
+function makeSession(id) {
+  const body = Buffer.from(JSON.stringify({ ...id, exp: Date.now() + SESSION_DAYS * 86400000 })).toString('base64url')
+  return `${body}.${sign(body)}`
+}
+function cookies(req) {
+  const out = {}
+  for (const part of (req.headers.cookie || '').split(';')) {
+    const i = part.indexOf('=')
+    if (i > 0) out[part.slice(0, i).trim()] = decodeURIComponent(part.slice(i + 1).trim())
+  }
+  return out
+}
+/**
+ * Who is making this request: { role, user? } or null.
+ * role: 'editor' (admin, shared password) | 'viewer' (older shared password) | 'supervisor' | 'floor' (user accounts).
+ */
+function identity(req) {
+  if (isOpen()) return { role: 'editor' }
+  const c = cookies(req).session
+  if (!c) return null
+  const [body, mac] = c.split('.')
+  if (!body || !mac || !same(mac, sign(body))) return null
+  let d
+  try { d = JSON.parse(Buffer.from(body, 'base64url').toString('utf8')) } catch { return null }
+  if (!d.exp || d.exp < Date.now()) return null
+  if (d.k === 'editor' || d.k === 'viewer') return { role: d.k }
+  if (d.k === 'user') {
+    const u = users.get(d.u)
+    if (!u || u.disabled || u.pv !== d.pv) return null // removed, disabled, or password changed: signed out
+    return { role: u.role, user: u }
+  }
+  return null
+}
+const roleOf = (req) => identity(req)?.role ?? null
+const secureCookie = (req) => env.SECURE_COOKIES === '1' || req.headers['x-forwarded-proto'] === 'https'
+const cookieHeader = (req, value, maxAge) =>
+  `session=${encodeURIComponent(value)}; Path=/; HttpOnly; SameSite=Lax; Max-Age=${maxAge}${secureCookie(req) ? '; Secure' : ''}`
+
+async function readBody(req, limit = 20 * 1024 * 1024) {
+  const chunks = []
+  let n = 0
+  for await (const c of req) {
+    n += c.length
+    if (n > limit) throw Object.assign(new Error('Request too large'), { status: 413 })
+    chunks.push(c)
+  }
+  return Buffer.concat(chunks)
+}
+async function readJson(req) {
+  const b = await readBody(req)
+  try { return b.length ? JSON.parse(b.toString('utf8')) : {} } catch { throw Object.assign(new Error('Invalid JSON'), { status: 400 }) }
+}
+
+// Browsers cannot send cross-site JSON without a preflight, but check Origin as well for state-changing calls.
+const hostOf = (req) => (TRUST_PROXY && req.headers['x-forwarded-host']) || req.headers.host
+function sameOrigin(req) {
+  const o = req.headers.origin
+  if (!o) return true
+  try { return new URL(o).host === String(hostOf(req)).split(',')[0].trim() } catch { return false }
+}
+function clientIp(req) {
+  if (TRUST_PROXY) { const f = String(req.headers['x-forwarded-for'] || '').split(',')[0].trim(); if (f) return f }
+  return (req.socket.remoteAddress || '?').replace(/^::ffff:/, '') // an IPv4 address that arrives in IPv6 clothes
+}
+
+// login throttle: 10 tries / 5 min / IP
+const tries = new Map()
+function throttled(ip) {
+  const now = Date.now()
+  const rec = (tries.get(ip) || []).filter((t) => now - t < 300000)
+  if (rec.length) tries.set(ip, rec); else tries.delete(ip)
+  return rec.length >= 10
+}
+const blockedNoted = new Map()
+const failed = (key) => { const a = tries.get(key) || []; a.push(Date.now()); tries.set(key, a) }
+setInterval(() => { const now = Date.now(); for (const [k, v] of tries) if (!v.some((t) => now - t < 300000)) tries.delete(k); for (const [k, t] of blockedNoted) if (now - t > 60000) blockedNoted.delete(k) }, 60000).unref()
+
+// ---------- NocoDB ----------
+const fail = (status, message) => Object.assign(new Error(message), { status })
+
+async function nc(conn, path, init = {}) {
+  if (!conn) throw fail(503, 'No NocoDB connection yet. An editor can add one in Settings.')
+  const r = await fetch(conn.url + path, {
+    ...init,
+    headers: { 'content-type': 'application/json', 'xc-token': conn.secret, ...(init.headers || {}) },
+  })
+  if (!r.ok) throw fail(502, `NocoDB ${r.status}: ${(await r.text()).slice(0, 300)}`)
+  const t = await r.text()
+  return t ? JSON.parse(t) : {}
+}
+
+/**
+ * Where apps are saved: 'file' (a file in the data folder, the default: it works even if your database is down, and
+ * needs no write access to it) or 'database' (the default database connection).
+ */
+const storageMode = () => store.getSetting('storage') || 'file'
+
+/** The default database connection (NocoDB or Postgres). */
+function primary() {
+  const conn = store.resolve('database')
+  if (!conn) throw fail(503, 'No database connection yet. An editor can add one in Settings.')
+  if (conn.type === 'nocodb' && !conn.baseId) throw fail(503, 'The NocoDB connection has no base (project) ID. Edit it in Settings.')
+  return conn
+}
+
+const layoutTableIds = new Map()
+async function layoutTable(conn) {
+  const k = `${conn.id}|${conn.url}|${conn.baseId}`
+  if (layoutTableIds.has(k)) return layoutTableIds.get(k)
+  const tables = await nc(conn, `/api/v2/meta/bases/${conn.baseId}/tables`)
+  let id = tables.list.find((t) => t.title === LAYOUT_TABLE)?.id
+  if (!id) {
+    const created = await nc(conn, `/api/v2/meta/bases/${conn.baseId}/tables`, {
+      method: 'POST',
+      body: JSON.stringify({
+        table_name: LAYOUT_TABLE,
+        title: LAYOUT_TABLE,
+        columns: [
+          { column_name: 'id', title: 'Id', uidt: 'ID' },
+          { column_name: 'name', title: 'name', uidt: 'SingleLineText' },
+          { column_name: 'layout', title: 'layout', uidt: 'LongText' },
+        ],
+      }),
+    })
+    id = created.id
+  }
+  layoutTableIds.set(k, id)
+  return id
+}
+
+/** Before every save, keep a copy of the previous apps file (at most one per minute, newest 50 kept) in data/backups. */
+let lastBackup = 0
+function backupApps(file) {
+  try {
+    if (!existsSync(file) || Date.now() - lastBackup < 60000) return
+    lastBackup = Date.now()
+    const dir = join(DATA_DIR, 'backups')
+    mkdirSync(dir, { recursive: true })
+    copyFileSync(file, join(dir, `apps-${new Date().toISOString().replace(/[:.]/g, '-')}.json`))
+    const all = readdirSync(dir).filter((x) => x.startsWith('apps-')).sort()
+    for (const old of all.slice(0, Math.max(0, all.length - 50))) unlinkSync(join(dir, old))
+  } catch (e) { log('warn', 'backup failed', { error: e.message }) }
+}
+
+// Three places apps can live. Each offers: list() -> [{Id, layout}], insert(name, text) -> id, update(id, name, text), remove(id).
+const fileBackend = {
+  file: join(DATA_DIR, 'apps.json'),
+  read() { try { return JSON.parse(readFileSync(this.file, 'utf8')) } catch { return { next: 1, rows: [] } } },
+  write(d) {
+    mkdirSync(DATA_DIR, { recursive: true })
+    backupApps(this.file)
+    const tmp = this.file + '.tmp'
+    writeFileSync(tmp, JSON.stringify(d, null, 2))
+    renameSync(tmp, this.file)
+  },
+  async list() { return this.read().rows },
+  async insert(name, layout) { const d = this.read(); const id = d.next++; d.rows.push({ Id: id, name, layout }); this.write(d); return id },
+  async update(id, name, layout) { const d = this.read(); const r = d.rows.find((x) => x.Id === id); if (r) { r.name = name; r.layout = layout; this.write(d) } },
+  async remove(id) { const d = this.read(); d.rows = d.rows.filter((x) => x.Id !== id); this.write(d) },
+}
+const nocoBackend = (conn) => ({
+  async list() {
+    const id = await layoutTable(conn)
+    const out = []
+    for (let offset = 0; ; offset += 100) {
+      const res = await nc(conn, `/api/v2/tables/${id}/records?limit=100&offset=${offset}`)
+      out.push(...res.list)
+      if (res.pageInfo?.isLastPage || res.list.length < 100) break
+    }
+    return out
+  },
+  async insert(name, layout) { const id = await layoutTable(conn); return (await nc(conn, `/api/v2/tables/${id}/records`, { method: 'POST', body: JSON.stringify({ name, layout }) })).Id },
+  async update(rowId, name, layout) { const id = await layoutTable(conn); await nc(conn, `/api/v2/tables/${id}/records`, { method: 'PATCH', body: JSON.stringify({ Id: rowId, name, layout }) }) },
+  async remove(rowId) { const id = await layoutTable(conn); await nc(conn, `/api/v2/tables/${id}/records`, { method: 'DELETE', body: JSON.stringify({ Id: rowId }) }) },
+})
+async function backend(mode = storageMode()) {
+  if (mode === 'file') return fileBackend
+  const conn = primary()
+  return conn.type === 'postgres' ? pgdb.layouts(conn) : nocoBackend(conn)
+}
+
+/**
+ * An app's row stores the PUBLISHED layout as JSON. A saved-but-unpublished draft lives inside it as `draft`,
+ * and `unpublished: true` marks an app that has never been published (only admins can see it).
+ */
+const stripMeta = ({ draft, unpublished, ...layout }) => layout
+
+async function listApps() {
+  const out = []
+  for (const r of await (await backend()).list()) {
+    try {
+      const parsed = JSON.parse(String(r.layout))
+      out.push({ rowId: r.Id, layout: stripMeta(parsed), draft: parsed.draft, published: !parsed.unpublished })
+    } catch { /* skip unparsable rows */ }
+  }
+  return out
+}
+
+/** mode: 'publish' (go live, clear the draft) | 'draft' (save changes without going live) | 'discard' (drop the draft). */
+async function saveApp({ rowId, layout, mode = 'publish' }) {
+  if (!['publish', 'draft', 'discard'].includes(mode)) throw fail(400, 'Invalid mode')
+  const b = await backend()
+  const cur = rowId != null ? (await allApps(true)).find((a) => a.rowId === rowId) : undefined
+  if (mode !== 'discard' && (!layout || typeof layout !== 'object' || !Array.isArray(layout.pages))) throw fail(400, 'Invalid layout')
+
+  let stored
+  if (mode === 'publish') stored = stripMeta(layout)
+  else if (mode === 'discard') {
+    if (!cur) throw fail(404, 'App not found')
+    stored = { ...cur.layout, ...(cur.published ? {} : { unpublished: true }) }
+  } else if (!cur || !cur.published) stored = { ...stripMeta(layout), unpublished: true } // never published: the draft is the app
+  else stored = { ...cur.layout, draft: stripMeta(layout) }
+
+  const name = String(stored.name || 'App'), text = JSON.stringify(stored)
+  let newId = rowId
+  if (cur) await b.update(rowId, name, text)
+  else newId = await b.insert(name, text)
+  dropAppsCache()
+  return { rowId: newId, layout: stripMeta(stored), draft: stored.draft, published: !stored.unpublished }
+}
+async function deleteApp(rowId) { await (await backend()).remove(rowId) }
+
+// ---------- who may see what ----------
+let appsCache = { at: 0, list: null }
+const dropAppsCache = () => { appsCache = { at: 0, list: null } }
+async function allApps(fresh = false) {
+  if (!fresh && appsCache.list && Date.now() - appsCache.at < 5000) return appsCache.list
+  const list = await listApps()
+  appsCache = { at: Date.now(), list }
+  return list
+}
+/** What everyone except admins can see: published apps only, never drafts. */
+const publishedOnly = (apps) => apps.filter((a) => a.published).map(({ rowId, layout }) => ({ rowId, layout, published: true }))
+
+/** Apps (and only the pages) this supervisor / floor-staff user may open. */
+function visibleTo(user, apps) {
+  const out = []
+  for (const a of apps) {
+    if (user.apps !== 'all' && !(user.apps ?? []).includes(a.rowId)) continue
+    const pages = a.layout.pages.filter((pg) => !Array.isArray(pg.roles) || pg.roles.includes(user.role))
+    if (pages.length) out.push({ ...a, layout: { ...a.layout, pages } })
+  }
+  return out
+}
+/** NocoDB tables used by the visible pages: the only data these users may read through the proxy. */
+function tablesOf(apps) {
+  const set = new Set()
+  const def = store.defaultId('database')
+  for (const a of apps) for (const pg of a.layout.pages) for (const b of pg.blocks ?? []) {
+    if (b.tableId) set.add(`${b.connectionId || def}|${b.tableId}`)
+    for (const s of b.config?.calendar?.sources ?? []) if (s?.tableId) set.add(`${s.connectionId || def}|${s.tableId}`) // calendar blocks read several tables
+    for (const f of b.config?.supersum?.figures ?? []) if (f?.tableId) set.add(`${f.connectionId || def}|${f.tableId}`) // super sum blocks read several tables
+    for (const s of b.config?.review?.sources ?? []) if (s?.tableId) set.add(`${s.connectionId || def}|${s.tableId}`) // record review blocks read several tables
+  }
+  return set
+}
+
+/** Settings > "Test connection": checks the address and credentials, and lists NocoDB bases to choose from. */
+async function probe(body) {
+  const saved = body.id ? store.all().find((c) => c.id === body.id) : undefined
+  const type = saved?.type ?? body.type
+  if (type === 'postgres') {
+    const f = {}
+    for (const k of ['host', 'port', 'database', 'user', 'schema', 'ssl', 'sslMode', 'sslCa', 'friendlyNames']) f[k] = body[k] !== undefined && body[k] !== '' ? body[k] : saved?.[k]
+    const mode = ['off', 'require', 'verify'].includes(f.sslMode) ? f.sslMode : f.ssl ? 'require' : 'off'
+    const conn = { id: saved?.id ?? 'probe', type, host: String(f.host ?? '').trim(), port: Number(f.port || 5432), database: String(f.database ?? '').trim(), user: String(f.user ?? '').trim(), schema: String(f.schema || 'public').trim(), sslMode: mode, ssl: mode !== 'off', sslCa: String(f.sslCa ?? ''), friendlyNames: !!f.friendlyNames, secret: body.secret || saved?.secret || '' }
+    if (!conn.host || !conn.database || !conn.user) return { ok: false, message: 'Fill in the host, database and user first.' }
+    if (!conn.secret) return { ok: false, message: 'Enter the database password first.' }
+    if (!/^[A-Za-z_][\w$]*$/.test(conn.schema)) return { ok: false, message: 'The schema name can only contain letters, numbers and underscores.' }
+    const r = await pgdb.test(conn)
+    if (conn.id === 'probe') pgdb.dropPools('probe')
+    return r
+  }
+  const url = store.clean(body.url || saved?.url)
+  try { store.checkUrl(url) } catch (e) { return { ok: false, message: e.message } }
+  const secret = body.secret || saved?.secret || ''
+  const get = (path, headers) => fetch(url + path, { headers, signal: AbortSignal.timeout(8000), redirect: 'manual' })
+  try {
+    if (type === 'nocodb') {
+      if (!secret) return { ok: false, message: 'Enter the API token first.' }
+      const r = await get('/api/v2/meta/bases', { 'xc-token': secret })
+      if (r.status === 401 || r.status === 403) return { ok: false, message: 'NocoDB rejected the token. Check it and try again.' }
+      if (!r.ok) return { ok: false, message: `NocoDB answered ${r.status}. Check the address.` }
+      const bases = ((await r.json()).list ?? []).map((b) => ({ id: b.id, title: b.title }))
+      const baseId = body.baseId || saved?.baseId
+      if (baseId) {
+        const t = await get(`/api/v2/meta/bases/${encodeURIComponent(baseId)}/tables`, { 'xc-token': secret })
+        if (!t.ok) return { ok: false, message: `Connected, but the base “${baseId}” was not found (${t.status}).`, bases }
+        const n = ((await t.json()).list ?? []).length
+        return { ok: true, message: `Connected. The base has ${n} table${n === 1 ? '' : 's'}.`, bases }
+      }
+      return { ok: true, message: `Connected. Found ${bases.length} base${bases.length === 1 ? '' : 's'}. Pick one below.`, bases }
+    }
+    const headerName = body.headerName ?? saved?.headerName
+    const r = await get('/healthz', headerName && secret ? { [headerName]: secret } : {})
+    if (!r.ok) return { ok: false, message: `n8n answered ${r.status}. Check the address (no trailing /webhook).` }
+    return { ok: true, message: 'Connected to n8n.' }
+  } catch (e) {
+    return { ok: false, message: `Could not reach ${url}: ${e.cause?.code || e.message}` }
+  }
+}
+
+// ---------- editing records ----------
+// Nothing is writable by default. A change needs ALL of: the block has editing on, the person's role is allowed for that
+// block, the database connection has "Allow editing" on, and the field is an ordinary editable field.
+const TEXTY = ['SingleLineText', 'LongText', 'Email', 'URL', 'PhoneNumber']
+const NUMERIC = ['Number', 'Decimal', 'Currency', 'Percent', 'Rating', 'Year']
+const EDITABLE_UIDT = new Set([...TEXTY, ...NUMERIC, 'Checkbox', 'Date', 'SingleSelect'])
+
+async function tableColumns(conn, table) {
+  if (conn.type === 'postgres') return pgdb.columns(conn, table)
+  const res = await nc(conn, `/api/v2/meta/tables/${encodeURIComponent(table)}`)
+  return (res.columns ?? []).map((c) => ({ name: c.title, uidt: c.uidt, pk: !!c.pk, options: c.colOptions?.options?.map((o) => o.title) }))
+}
+
+function coerce(col, v) {
+  if (typeof v === 'string' && v.length > 20000) throw fail(400, 'That value is too long.')
+  if (NUMERIC.includes(col.uidt)) {
+    if (v === null || v === '') return null
+    const n = Number(v)
+    if (!Number.isFinite(n)) throw fail(400, `“${v}” is not a number.`)
+    return n
+  }
+  if (col.uidt === 'Checkbox') return v === true || v === 'true' || v === 1
+  if (col.uidt === 'Date') {
+    if (v === null || v === '') return null
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(String(v))) throw fail(400, 'Use a date like 2026-11-09.')
+    return String(v)
+  }
+  if (col.uidt === 'SingleSelect') {
+    if (v === null || v === '') return null
+    if (col.options?.length && !col.options.includes(String(v))) throw fail(400, `“${v}” is not one of the choices.`)
+    return String(v)
+  }
+  return v === null ? '' : String(v)
+}
+
+/** Finds the block a request claims to edit through, in the version of the app this person is allowed to see. */
+async function findBlock(who, appId, blockId) {
+  const rows = await allApps(true)
+  let layout
+  if (who.role === 'editor') { const a = rows.find((x) => x.rowId === appId); layout = a && (a.draft ?? a.layout) }
+  else if (who.user) layout = visibleTo(who.user, publishedOnly(rows)).find((x) => x.rowId === appId)?.layout
+  for (const pg of layout?.pages ?? []) for (const b of pg.blocks ?? []) if (b.id === blockId) return { block: b, app: layout.name, layout }
+  return undefined
+}
+
+/** The History element the record layout this block (or review table) uses places, if any. Saved popup layouts are looked up by id. */
+function layoutHistoryItem(layout, holder) {
+  const rec = holder?.recordViewId ? layout?.popupViews?.find((v) => v.id === holder.recordViewId)?.layout : holder?.record
+  return rec?.items?.find((i) => i && i.kind === 'history')
+}
+
+// The activity log (see audit.mjs). AUDIT_MAX_MB is the size of each file, AUDIT_KEEP_FILES how many older files are kept.
+const activity = createAudit({ dir: DATA_DIR, maxBytes: Math.max(1, Number(env.AUDIT_MAX_MB) || 10) * 1024 * 1024, keep: Math.max(1, Math.min(50, Number(env.AUDIT_KEEP_FILES) || 4)) })
+const audit = (entry) => {
+  activity.write(entry)
+  if (entry.kind === 'record' && entry.table !== undefined) dropHistory(entry.connectionId, entry.table, entry.key) // a change made here shows in the history at once
+}
+// Live updates (see live.mjs): the server watches each table once and tells every open screen when it changes.
+const nocoSignature = createNocoSignature((conn, path) => nc(conn, path))
+const live = createLive({
+  signature: (connId, table) => {
+    const conn = store.resolve('database', connId)
+    if (!conn) throw fail(503, 'That database connection no longer exists.')
+    return conn.type === 'postgres' ? pgdb.signature(conn, table) : nocoSignature(conn, table)
+  },
+  rateOf: (connId) => pollSecondsOf(store.resolve('database', connId)),
+  onError: (w, e) => { if (w.errors === 1) log('warn', 'live check failed', { connection: w.conn, table: w.table, error: String(e?.message ?? e).slice(0, 200) }) },
+})
+const liveOpen = new Set() // the open event streams, so a restart can end them (they would keep the server from stopping)
+const liveStreams = new Map() // client address -> open event streams (a limit, so nobody can open thousands)
+/** One long-lived response that says "this table changed" as it happens. GET /api/live?w=<connection>|<table>&w=... */
+async function openLive(req, res, who, url) {
+  const ip = clientIp(req)
+  if ((liveStreams.get(ip) ?? 0) >= 30) return json(res, 429, { error: 'Too many live connections from this address.' })
+  const keys = [...new Set(url.searchParams.getAll('w'))].slice(0, 60)
+  const visible = who.user ? tablesOf(visibleTo(who.user, publishedOnly(await allApps()))) : undefined // the same rule as reading the data
+  const subs = []
+  for (const k of keys) {
+    const i = k.indexOf('|')
+    if (i < 0) continue
+    const conn = store.resolve('database', k.slice(0, i) || undefined), table = k.slice(i + 1)
+    if (!conn || !table) continue
+    if (visible && !visible.has(`${conn.id}|${table}`)) continue
+    subs.push({ k, conn, table })
+  }
+  liveStreams.set(ip, (liveStreams.get(ip) ?? 0) + 1)
+  liveOpen.add(res)
+  res.writeHead(200, { 'content-type': 'text/event-stream; charset=utf-8', 'cache-control': 'no-cache, no-transform', connection: 'keep-alive', 'x-accel-buffering': 'no' })
+  res.write('retry: 3000\n\n')
+  const send = (event, data) => { try { res.write(`event: ${event}\ndata: ${JSON.stringify(data)}\n\n`) } catch { /* the screen has gone */ } }
+  const stops = subs.map(({ k, conn, table }) => live.subscribe(conn.id, table, () => send('change', { k })))
+  send('hello', { watching: subs.length, rates: Object.fromEntries(subs.map((x) => [x.k, pollSecondsOf(x.conn)])) })
+  const beat = setInterval(() => { try { res.write(': ping\n\n') } catch { /* gone */ } }, 20000)
+  req.on('close', () => {
+    clearInterval(beat); stops.forEach((f) => f()); liveOpen.delete(res)
+    const n = (liveStreams.get(ip) ?? 1) - 1
+    if (n > 0) liveStreams.set(ip, n); else liveStreams.delete(ip)
+  })
+}
+
+/** Who to name in the log: the person's username, or "admin" for the shared admin password. */
+const whoName = (who) => who?.user?.username ?? (who?.role === 'editor' ? 'admin' : who?.role ?? 'unknown')
+
+async function editRecord(who, body) {
+  if (!['editor', 'supervisor', 'floor'].includes(who.role)) throw fail(403, 'You cannot edit records.')
+  const { appId, blockId, key, changes } = body ?? {}
+  const where = body?.where === 'popup' ? 'popup' : 'grid'
+  if (!changes || typeof changes !== 'object' || Array.isArray(changes) || !Object.keys(changes).length) throw fail(400, 'Nothing to change.')
+  if (key === undefined || key === null || key === '') throw fail(400, 'Missing record.')
+  const found = await findBlock(who, Number(appId), String(blockId))
+  if (!found) throw fail(404, 'That block was not found (it may have been changed or removed).')
+  const { block } = found, cfg = block.config ?? {}
+  // What may be edited, and by whom. A grid / kanban / gallery block has one table and its own rules. A record review block
+  // holds several tables: the edit names the table (sourceId) and that table's own rules apply (its record panel only).
+  let rule
+  if (body.sourceId !== undefined && body.sourceId !== null) {
+    const src = block.type === 'review' ? (cfg.review?.sources ?? []).find((s) => s && s.id === String(body.sourceId)) : undefined
+    if (!src) throw fail(404, 'That table was not found in this block (it may have been changed or removed).')
+    if (!src.tableId) throw fail(400, 'That table has not been chosen yet.')
+    rule = { editable: !!src.editable, roles: src.editRoles ?? [], chosen: Array.isArray(src.editFields) ? src.editFields : [], legacyLocked: new Set(), tableId: src.tableId, connectionId: src.connectionId, label: `${block.title} · ${src.label ?? ''}`.trim(), where: 'record' }
+  } else {
+    const chosen = where === 'popup' ? (cfg.popupEditFields ?? cfg.editFields) : cfg.editFields
+    rule = { editable: !!cfg.editable, roles: cfg.editRoles ?? [], chosen, legacyLocked: new Set((cfg.columns ?? []).filter((c) => c.readOnly).map((c) => c.field)), tableId: block.tableId, connectionId: block.connectionId, label: block.title, where }
+  }
+  if (!rule.editable) throw fail(403, 'Editing is not turned on for this block.')
+  if (who.role !== 'editor' && !rule.roles.includes(who.role)) throw fail(403, 'You are not allowed to edit here.')
+  const conn = store.resolve('database', rule.connectionId)
+  if (!conn) throw fail(503, 'That database connection no longer exists.')
+  if (!conn.writable) throw fail(403, 'Editing is switched off for this database connection. An admin can allow it in Settings.')
+
+  const table = rule.tableId
+  const cols = await tableColumns(conn, table)
+  const pks = cols.filter((c) => c.pk)
+  if (pks.length !== 1) throw fail(400, 'This table needs a single primary key column before its records can be edited.')
+  const keyCol = pks[0].name
+  // Which fields this block allows editing: the chosen list (popup falls back to the block's list), or for older apps
+  // every editable field except columns marked read-only.
+  const allowedField = (f) => (Array.isArray(rule.chosen) ? rule.chosen.includes(f) : !rule.legacyLocked.has(f))
+
+  const clean = {}
+  for (const [field, value] of Object.entries(changes)) {
+    const col = cols.find((c) => c.name === field)
+    if (!col) throw fail(400, `Unknown field “${field}”.`)
+    if (col.pk || !EDITABLE_UIDT.has(col.uidt) || !allowedField(field)) throw fail(403, `“${field}” cannot be edited${rule.where === 'popup' ? ' in the popup' : rule.where === 'record' ? ' in the record panel' : ' here'}.`)
+    clean[field] = coerce(col, value)
+  }
+
+  let before, after
+  if (conn.type === 'postgres') ({ before, after } = await pgdb.updateRecord(conn, table, keyCol, key, clean))
+  else {
+    const rec = `/api/v2/tables/${encodeURIComponent(table)}/records`
+    before = await nc(conn, `${rec}/${encodeURIComponent(String(key))}`)
+    await nc(conn, rec, { method: 'PATCH', body: JSON.stringify({ [keyCol]: key, ...clean }) })
+    after = await nc(conn, `${rec}/${encodeURIComponent(String(key))}`)
+  }
+  const diff = {}
+  for (const f of Object.keys(clean)) diff[f] = { from: before?.[f] ?? null, to: after?.[f] ?? null }
+  audit({ kind: 'record', action: 'edit', who: whoName(who), role: who.role, app: found.app, block: rule.label, connection: conn.name, connectionId: conn.id, table, key, changes: diff })
+  live.bump(conn.id, table) // everyone looking at this table sees it now
+  return { row: after }
+}
+
+/** Does the record meet a button's "only when" rule? (No rule: always.) */
+const holds = (cond, row) => {
+  if (!cond || !cond.field) return true
+  const v = row?.[cond.field]
+  const text = v === null || v === undefined ? '' : typeof v === 'object' ? JSON.stringify(v) : String(v)
+  const want = String(cond.value ?? '')
+  if (cond.op === 'empty') return text === ''
+  if (cond.op === 'nempty') return text !== ''
+  if (cond.op === 'isnt') return text.toLowerCase() !== want.toLowerCase()
+  return text.toLowerCase() === want.toLowerCase()   // 'is'
+}
+
+/**
+ * A button that changes the record itself ("Mark as paid"): no workflow, just fixed values written to fields.
+ * The admin who made the button decided everything: which fields, which values, who may press it and when. The page sends only
+ * which button and which record, so nothing it says can widen that. Needs the connection's "Allow editing", like any other write.
+ */
+async function runRecordAction(who, body) {
+  if (!['editor', 'supervisor', 'floor'].includes(who.role)) throw fail(403, 'You cannot use this button.')
+  const { appId, blockId, buttonId, key } = body ?? {}
+  if (key === undefined || key === null || key === '') throw fail(400, 'Missing record.')
+  const found = await findBlock(who, Number(appId), String(blockId))
+  if (!found) throw fail(404, 'That block was not found (it may have been changed or removed).')
+  const { block, layout } = found, cfg = block.config ?? {}
+  let holder = cfg, tableId = block.tableId, connectionId = block.connectionId
+  if (block.type === 'review') {
+    const src = (cfg.review?.sources ?? []).find((s) => s && s.id === String(body.sourceId))
+    if (!src) throw fail(404, 'That table was not found in this block (it may have been changed or removed).')
+    holder = src; tableId = src.tableId; connectionId = src.connectionId
+  }
+  // The button is one the block (or the saved record layout it uses) really has, and is an update button. Never trust the page for what it does.
+  const view = holder.recordViewId ? layout?.popupViews?.find((v) => v.id === holder.recordViewId) : undefined
+  const btn = [...(view?.actions ?? []), ...(holder.actions ?? [])].find((a) => a && a.id === String(buttonId) && a.kind === 'update')
+  if (!btn) throw fail(404, 'That button was not found (it may have been changed or removed).')
+  if (who.role !== 'editor' && !(btn.roles ?? []).includes(who.role)) throw fail(403, 'You are not allowed to use this button.')
+  const sets = (Array.isArray(btn.set) ? btn.set : []).filter((s) => s && typeof s.field === 'string' && s.field)
+  if (!sets.length) throw fail(400, 'This button does not change any field yet.')
+  if (!tableId) throw fail(400, 'That table has not been chosen yet.')
+  const conn = store.resolve('database', connectionId)
+  if (!conn) throw fail(503, 'That database connection no longer exists.')
+  if (!conn.writable) throw fail(403, 'Editing is switched off for this database connection. An admin can allow it in Settings.')
+
+  const cols = await tableColumns(conn, tableId)
+  const pks = cols.filter((c) => c.pk)
+  if (pks.length !== 1) throw fail(400, 'This table needs a single primary key column before its records can be changed.')
+  const keyCol = pks[0].name
+  const clean = {}
+  for (const s of sets) {
+    const col = cols.find((c) => c.name === s.field)
+    if (!col) throw fail(400, `The button changes “${s.field}”, which is not in the table any more.`)
+    if (col.pk || !EDITABLE_UIDT.has(col.uidt)) throw fail(400, `“${s.field}” cannot be changed by a button.`)
+    let v = s.value
+    if (typeof v === 'string') v = v.trim()
+    if (col.uidt === 'Date' && String(v ?? '').toLowerCase() === 'today') v = todayLocal()
+    clean[s.field] = coerce(col, v ?? '')
+  }
+  const notAllowed = () => fail(409, btn.onlyWhen?.field ? `This button only works when “${btn.onlyWhen.field}” ${btn.onlyWhen.op === 'isnt' ? 'is not' : btn.onlyWhen.op === 'empty' ? 'is empty' : btn.onlyWhen.op === 'nempty' ? 'is not empty' : 'is'}${btn.onlyWhen.op === 'empty' || btn.onlyWhen.op === 'nempty' ? '' : ` “${btn.onlyWhen.value ?? ''}”`}.` : 'This button cannot be used on this record.')
+
+  let before, after
+  if (conn.type === 'postgres') ({ before, after } = await pgdb.updateRecord(conn, tableId, keyCol, key, clean, (row) => { if (!holds(btn.onlyWhen, row)) throw notAllowed() }))
+  else {
+    const rec = `/api/v2/tables/${encodeURIComponent(tableId)}/records`
+    before = await nc(conn, `${rec}/${encodeURIComponent(String(key))}`).catch((e) => { throw /^NocoDB (404|400)\b/.test(e.message) ? fail(404, 'That record no longer exists.') : e })
+    if (!holds(btn.onlyWhen, before)) throw notAllowed()
+    await nc(conn, rec, { method: 'PATCH', body: JSON.stringify({ [keyCol]: key, ...clean }) })
+    after = await nc(conn, `${rec}/${encodeURIComponent(String(key))}`)
+  }
+  const diff = {}
+  for (const f of Object.keys(clean)) {
+    const from = before?.[f] ?? null, to = after?.[f] ?? null
+    if (String(from ?? '') !== String(to ?? '')) diff[f] = { from, to }
+  }
+  if (Object.keys(diff).length) live.bump(conn.id, tableId)
+  if (Object.keys(diff).length) audit({ kind: 'record', action: 'edit', via: 'button', button: btn.label, who: whoName(who), role: who.role, app: found.app, block: block.title, connection: conn.name, connectionId: conn.id, table: tableId, key, changes: diff })
+  return { row: after, changed: Object.keys(diff).length > 0 }
+}
+
+/**
+ * The edit history of one record, for the chat-style panel beside it: who changed what and when, oldest first.
+ * It comes from the activity log, so it only holds changes made through this app, and only as far back as the log is kept.
+ * It is off unless the element's "Show edit history" option is on, and only people who may see that element can read it.
+ */
+async function recordHistory(who, q) {
+  if (!['editor', 'supervisor', 'floor'].includes(who.role)) throw fail(403, 'You cannot see record history.')
+  const key = q.get('key')
+  if (key === null || key === '') throw fail(400, 'Missing record.')
+  const found = await findBlock(who, Number(q.get('appId')), String(q.get('blockId')))
+  if (!found) throw fail(404, 'That block was not found (it may have been changed or removed).')
+  const { block, layout } = found, cfg = block.config ?? {}
+  // On when the block's own switch is on (the side panel of a record review) or its record layout has a History element.
+  let tableId = block.tableId, connectionId = block.connectionId, holder = cfg
+  if (block.type === 'review') {
+    const src = (cfg.review?.sources ?? []).find((s) => s && s.id === String(q.get('sourceId')))
+    if (!src) throw fail(404, 'That table was not found in this block (it may have been changed or removed).')
+    tableId = src.tableId; connectionId = src.connectionId; holder = src
+  }
+  const item = layoutHistoryItem(layout, holder)
+  if (!cfg.history && !item) throw fail(403, 'Edit history is not turned on for this block.')
+  if (!tableId) throw fail(400, 'That table has not been chosen yet.')
+  const conn = store.resolve('database', connectionId)
+  if (!conn) throw fail(503, 'That database connection no longer exists.')
+  const from = q.get('from')
+  const wantNoco = from === 'panel' ? !!cfg.historyNocodb : from === 'layout' ? !!item?.nocodb : !!(cfg.historyNocodb || item?.nocodb)
+  const before = q.get('before') && !Number.isNaN(Date.parse(q.get('before'))) ? new Date(q.get('before')).toISOString() : undefined
+  return historyPage({ conn, tableId, key, wantNoco, before })
+}
+
+// Record history is read in pieces: the last month first, then older changes 50 at a time when someone asks. It is also
+// remembered for a few seconds (and forgotten the moment a change is saved here), so a busy record is not looked up over and over.
+const HISTORY_DAYS = 30, HISTORY_PAGE = 50, HISTORY_WINDOW_MAX = 300
+const HISTORY_TTL_MS = (env.HISTORY_CACHE_SECONDS !== undefined && env.HISTORY_CACHE_SECONDS !== '' ? Math.max(0, Number(env.HISTORY_CACHE_SECONDS) || 0) : 15) * 1000 // HISTORY_CACHE_SECONDS=0 turns it off
+const NOCO_TTL_MS = HISTORY_TTL_MS * 2
+const historyCache = new Map(), nocoHistoryCache = new Map()
+function dropHistory(connId, table, key) {
+  const prefix = `${connId}|${table}|${key}|`
+  for (const k of historyCache.keys()) if (k.startsWith(prefix)) historyCache.delete(k)
+}
+
+function historyPage({ conn, tableId, key, wantNoco, before }) {
+  return remember(historyCache, `${conn.id}|${tableId}|${key}|${before ?? ''}|${wantNoco ? 'n' : ''}`, HISTORY_TTL_MS, async () => {
+    const read = (o) => activity.read({
+      kinds: ['record'], raw: [`"table":${JSON.stringify(tableId)}`],
+      match: (e) => e.table === tableId && String(e.key) === key && (e.connectionId ? e.connectionId === conn.id : e.connection === conn.name),
+      ...o,
+    }).entries // newest first
+    // Only what the panel shows: when, who, and what changed. (Not the address, role or which element made the change.)
+    const shape = (e) => ({ at: e.at, who: e.who, action: e.action === 'create' ? 'create' : 'edit', changes: e.changes, created: e.created })
+
+    let mine, older, windowStart
+    if (!before) {
+      windowStart = new Date(Date.now() - HISTORY_DAYS * 86400000).toISOString()
+      const r = read({ limit: HISTORY_WINDOW_MAX + 1, since: windowStart })
+      mine = r.slice(0, HISTORY_WINDOW_MAX)
+      older = r.length > HISTORY_WINDOW_MAX || read({ limit: 1, before: windowStart }).length > 0
+      if (r.length > HISTORY_WINDOW_MAX) windowStart = mine[mine.length - 1].at // a very busy month: start where what we kept starts
+    } else {
+      const r = read({ limit: HISTORY_PAGE + 1, before })
+      older = r.length > HISTORY_PAGE
+      mine = r.slice(0, HISTORY_PAGE)
+    }
+    let out = mine.map(shape).reverse()
+
+    // NocoDB's own history for the record, only where the element's option asks for it (it shows NocoDB users' email addresses).
+    let nocodb = { state: 'off' }
+    if (wantNoco) {
+      if (conn.type !== 'nocodb') nocodb = { state: 'unsupported', message: 'This table is not in NocoDB, so there is no NocoDB history.' }
+      else {
+        const r = await remember(nocoHistoryCache, `${conn.id}|${tableId}|${key}`, NOCO_TTL_MS, () => fetchNocoHistory(conn, tableId, key))
+        if (r.ok) {
+          const theirs = r.entries.filter((e) => (before ? e.at < before : true)).sort((a, b) => (a.at < b.at ? 1 : -1)) // newest first
+          if (!before) {
+            out = mergeHistory(out, theirs.filter((e) => e.at >= windowStart))
+            older = older || theirs.some((e) => e.at < windowStart)
+          } else {
+            const merged = mergeHistory(out, theirs)
+            if (merged.length > HISTORY_PAGE) { older = true; out = merged.slice(-HISTORY_PAGE) } else out = merged
+          }
+          nocodb = { state: 'ok', count: r.entries.length }
+        } else { log('warn', 'nocodb history', { status: r.status, message: r.message }); nocodb = { state: 'error', message: r.message } }
+      }
+    }
+    return { entries: out, older, windowStart, since: activity.oldest(), nocodb }
+  })
+}
+
+/**
+ * Settings → "Test record history": asks NocoDB once for the history of one record of its first table, and says in plain words
+ * whether that works for this connection (version and token permission). Reads only.
+ */
+async function testNocoHistory(id) {
+  const conn = store.resolve('database', id)
+  if (!conn || conn.type !== 'nocodb') return { ok: false, message: 'Only NocoDB connections have record history.' }
+  let tableId
+  try {
+    const t = await nc(conn, `/api/v2/meta/bases/${encodeURIComponent(conn.baseId)}/tables`)
+    tableId = t?.list?.[0]?.id
+  } catch (e) { return { ok: false, message: `Could not read the tables: ${e.message}` } }
+  if (!tableId) return { ok: false, message: 'That NocoDB base has no tables to try.' }
+  const r = await fetchNocoHistory(conn, tableId, '1')
+  return r.ok ? { ok: true, message: 'Works: NocoDB answered with record history.' } : { ok: false, message: r.message }
+}
+
+/**
+ * Add one record from a form block. The form decides everything: which table, which fields people may fill in, which are
+ * required, which are fixed (hidden fields always get their set value), and who may use it. Nothing the page sends can widen that.
+ */
+const todayLocal = () => { const d = new Date(), p = (n) => String(n).padStart(2, '0'); return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}` }
+async function createRecord(who, body) {
+  if (!['editor', 'supervisor', 'floor'].includes(who.role)) throw fail(403, 'You cannot add records.')
+  const { appId, blockId, values } = body ?? {}
+  if (!values || typeof values !== 'object' || Array.isArray(values)) throw fail(400, 'Nothing to add.')
+  if (Object.keys(values).length > 200) throw fail(400, 'Too many values.')
+  const found = await findBlock(who, Number(appId), String(blockId))
+  if (!found) throw fail(404, 'That form was not found (it may have been changed or removed).')
+  const { block } = found
+  const form = block.type === 'form' ? block.config?.form : undefined
+  if (!form || !Array.isArray(form.fields)) throw fail(403, 'This element is not a form.')
+  if (who.role !== 'editor' && !(form.roles ?? []).includes(who.role)) throw fail(403, 'You are not allowed to add records here.')
+  const conn = store.resolve('database', block.connectionId)
+  if (!conn) throw fail(503, 'That database connection no longer exists.')
+  if (!conn.writable) throw fail(403, 'Adding records is switched off for this database connection. An admin can allow it in Settings.')
+  const table = block.tableId
+  if (!table) throw fail(400, 'This form has no table yet.')
+  const cols = await tableColumns(conn, table)
+
+  const fields = new Map(form.fields.filter((f) => f && f.field).map((f) => [f.field, f]))
+  for (const k of Object.keys(values)) {
+    const f = fields.get(k)
+    if (!f || f.hidden) throw fail(403, `“${k}” is not part of this form.`)
+  }
+  const clean = {}
+  for (const f of fields.values()) {
+    const col = cols.find((c) => c.name === f.field)
+    if (!col) throw fail(400, `The form uses “${f.field}”, which is not in the table any more.`)
+    if (col.pk || !EDITABLE_UIDT.has(col.uidt)) throw fail(400, `“${f.field}” cannot be filled in from a form.`)
+    let v = f.hidden ? (col.uidt === 'Date' && String(f.default ?? '').trim().toLowerCase() === 'today' ? todayLocal() : f.default) : values[f.field]
+    if (typeof v === 'string') v = v.trim()
+    const empty = v === undefined || v === null || v === ''
+    if (col.uidt === 'Checkbox') {
+      const on = v === true || v === 'true' || v === 1
+      if (f.required && !on) throw fail(400, `“${f.label || f.field}” must be ticked.`)
+      clean[f.field] = on
+      continue
+    }
+    if (empty) {
+      if (f.required) throw fail(400, `“${f.label || f.field}” is required.`)
+      continue // left empty: the database's own default applies
+    }
+    clean[f.field] = coerce(col, v)
+  }
+
+  const keyCol = cols.filter((c) => c.pk).length === 1 ? cols.find((c) => c.pk).name : 'Id'
+  let row
+  if (conn.type === 'postgres') row = await pgdb.insertRecord(conn, table, clean)
+  else {
+    const rec = `/api/v2/tables/${encodeURIComponent(table)}/records`
+    const made = await nc(conn, rec, { method: 'POST', body: JSON.stringify(clean) })
+    const key = made?.[keyCol]
+    row = key !== undefined && key !== null ? await nc(conn, `${rec}/${encodeURIComponent(String(key))}`).catch(() => made) : made
+  }
+  audit({ kind: 'record', who: whoName(who), role: who.role, app: found.app, block: block.title, connection: conn.name, connectionId: conn.id, table, action: 'create', key: row?.[keyCol] ?? null, created: clean })
+  live.bump(conn.id, table)
+  return { row }
+}
+
+// ---------- proxy ----------
+const PASS_HEADERS = ['content-type', 'content-length', 'content-disposition', 'cache-control', 'etag', 'last-modified']
+async function forward(res, target, init) {
+  let r
+  try { r = await fetch(target, { ...init, redirect: 'manual' }) } catch (e) { return json(res, 502, { error: `Upstream unreachable: ${e.message}` }) }
+  const headers = {}
+  for (const h of PASS_HEADERS) if (r.headers.get(h)) headers[h] = r.headers.get(h)
+  res.writeHead(r.status, headers)
+  if (!r.body) return res.end()
+  Readable.fromWeb(r.body).pipe(res)
+}
+
+// ---------- portal pages (your own HTML in a sandbox; calls to n8n go through here) ----------
+const PORTAL_TIMEOUT_MS = Number(env.PORTAL_TIMEOUT_MS || 115000)  // workflows can be slow (reports): a little under the request timeout
+const PORTAL_MAX_BODY = Number(env.PORTAL_MAX_MB || 25) * 1024 * 1024
+const who_ = (who) => (who.user?.username ?? (who.role === 'editor' ? 'admin' : who.role))
+
+/** The layout this person may see for an app: admins get any app (or its draft), everyone else only published apps they have. */
+async function portalLayout(who, appId, draft) {
+  const a = (await allApps(who.role === 'editor')).find((x) => x.rowId === appId)
+  if (!a) return null
+  if (who.role === 'editor') return draft && a.draft ? a.draft : a.layout
+  return (who.user ? visibleTo(who.user, publishedOnly([a])) : publishedOnly([a]))[0]?.layout ?? null
+}
+
+const credentialHeaders = (conn) => (conn.headerName && conn.secret ? { [conn.headerName]: conn.secret } : {})
+
+/** The HTML of a portal page: pasted into the page settings, or fetched from the n8n webhook that serves it. */
+async function portalSource(portal, who) {
+  if (portal.source === 'html') return String(portal.html ?? '')
+  const conn = store.resolve('n8n', portal.connectionId)
+  if (!conn) throw fail(503, 'No n8n credentials are set for this page yet. Choose or add them in the page settings.')
+  const raw = String(portal.path ?? '').trim().replace(/^\/+/, '')
+  const mode = raw.startsWith('webhook-test/') ? 'webhook-test' : 'webhook'
+  const path = normPath(raw.replace(/^webhook-test\//, ''))
+  if (!path) throw fail(400, 'The address of the page is not set (for example: portal-for-managers).')
+  const headers = { accept: 'text/html', ...credentialHeaders(conn), ...(portal.sendUser === false ? {} : identityHeaders(conn.secret, who_(who), who.role)) }
+  let r
+  try { r = await fetch(`${conn.url}/${mode}/${path}`, { headers, redirect: 'manual', signal: AbortSignal.timeout(25000) }) }
+  catch (e) { throw fail(502, `n8n did not answer (${e.name === 'TimeoutError' ? 'it timed out' : e.message}).`) }
+  if (!r.ok) throw fail(502, `n8n answered ${r.status}${r.status === 404 ? '. Is the workflow active, and is the address right?' : r.status === 401 || r.status === 403 ? '. Check the credentials.' : '.'}`)
+  const type = r.headers.get('content-type') || ''
+  if (!/text\/html|xhtml/i.test(type)) throw fail(502, `n8n sent ${type || 'something that is not a web page'}. The workflow should respond with HTML.`)
+  const buf = Buffer.from(await r.arrayBuffer())
+  if (buf.length > 10 * 1024 * 1024) throw fail(502, 'That page is over 10 MB.')
+  return buf.toString('utf8')
+}
+
+/** The app's own origin for frame-ancestors. The Host header is checked first, so it can never smuggle anything into the policy. */
+const appOrigin = (req) => (/^[\w.\-]+(:\d+)?$/.test(String(hostOf(req) ?? '')) ? `${secureCookie(req) ? 'https' : 'http'}://${hostOf(req)}` : "'self'")
+
+/** GET /portal/<app>/<page> (and /portal-draft/...): the sandboxed page. .../webhook/<path> finds another portal page of the same app. */
+async function servePortal(req, res, { draft, appId, rest }) {
+  const note = (status, title, detail) => {
+    res.setHeader('content-security-policy', portalCsp({ scripts: [] }, appOrigin(req)))
+    res.removeHeader('x-frame-options') // framing is controlled by the CSP's frame-ancestors; X-Frame-Options would reject a sandboxed frame
+    res.writeHead(status, { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store' })
+    res.end(req.method === 'HEAD' ? undefined : messagePage(title, detail))
+  }
+  const who = identity(req)
+  if (!who) return note(401, 'Sign in required', 'Sign in to the app, then open this page again.')
+  const layout = await portalLayout(who, appId, draft)
+  if (!layout) return note(404, 'Not found', 'That app is not available to you.')
+  const sub = rest.match(/^(?:.*\/)?webhook(?:-test)?\/(.+)$/)
+  const want = sub ? normPath(sub[1]) : null
+  const page = sub
+    ? layout.pages.find((x) => x.portal && want && normPath(String(x.portal.path ?? '').replace(/^webhook-test\//, '')) === want)
+    : layout.pages.find((x) => x.id === rest && x.portal)
+  if (!page) return note(404, 'This page is not in the app', sub ? `Nothing in this app is set up for “/webhook/${sub[1]}” yet.` : 'That page does not exist, or you cannot open it.')
+  // Opened on its own (a new tab) rather than inside the app: send them to the page in the app, where it can work.
+  if (req.headers['sec-fetch-dest'] === 'document') { res.writeHead(302, { location: `/app/${appId}/${page.id}`, 'cache-control': 'no-store' }); return res.end() }
+  let html
+  try { html = await portalSource(page.portal, who) } catch (e) { return note(e.status || 502, 'This page could not be loaded', e.message) }
+  const suffix = draft ? '-draft' : ''
+  res.setHeader('content-security-policy', portalCsp(page.portal, appOrigin(req)))
+  res.removeHeader('x-frame-options') // framing is controlled by the CSP's frame-ancestors; X-Frame-Options would reject a sandboxed frame
+  res.writeHead(200, { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store' })
+  res.end(req.method === 'HEAD' ? undefined : injectShim(html, { api: `/portal-api${suffix}/${appId}/${page.id}`, base: `/portal${suffix}/${appId}/`, page: page.name, user: { name: who_(who), role: who.role } }))
+}
+
+/** /portal-api/<app>/<page>/webhook/<path>: a call from a portal page to n8n, with the page's credentials. */
+async function portalCall(req, res, who, url, { draft, appId, pageId, mode, rest }) {
+  const layout = await portalLayout(who, appId, draft)
+  const page = layout?.pages.find((x) => x.id === pageId && x.portal)
+  if (!page) return json(res, 404, { error: 'Page not found' })
+  const portal = page.portal
+  const path = normPath(rest)
+  if (!path) return json(res, 400, { error: 'That workflow address is not valid.' })
+  if (!callAllowed(portal, mode, path)) {
+    return json(res, 403, { error: `This page is not set up to call “${path}”${mode === 'webhook-test' ? ' on the test URL' : ''}. An admin can allow it in the page settings.`, blocked: path }, { 'x-portal-blocked': encodeURIComponent(path) })
+  }
+  const conn = store.resolve('n8n', portal.connectionId)
+  if (!conn) return json(res, 503, { error: 'No n8n credentials are set for this page yet.' })
+  const hasBody = !['GET', 'HEAD'].includes(req.method)
+  const headers = { ...credentialHeaders(conn), ...(portal.sendUser === false ? {} : identityHeaders(conn.secret, who_(who), who.role)) }
+  if (req.headers['content-type']) headers['content-type'] = req.headers['content-type']
+  if (req.headers.accept) headers.accept = req.headers.accept
+  const body = hasBody ? await readBody(req, PORTAL_MAX_BODY) : undefined
+  let r
+  try { r = await fetch(`${conn.url}/${mode}/${path}${url.search}`, { method: req.method, headers, body, redirect: 'manual', signal: AbortSignal.timeout(PORTAL_TIMEOUT_MS) }) }
+  catch (e) { return json(res, 502, { error: e.name === 'TimeoutError' ? 'n8n took too long to answer.' : `n8n did not answer: ${e.message}` }) }
+  if (hasBody) audit({ kind: 'portal', who: who_(who), app: layout.name, page: page.name, method: req.method, path, status: r.status })
+  const out = {}
+  for (const h of PASS_HEADERS) if (r.headers.get(h)) out[h] = r.headers.get(h)
+  delete out['content-length'] // the body is streamed
+  res.writeHead(r.status, out)
+  if (!r.body) return res.end()
+  Readable.fromWeb(r.body).pipe(res)
+}
+
+// ---------- static ----------
+const TYPES = {
+  '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8',
+  '.svg': 'image/svg+xml', '.png': 'image/png', '.ico': 'image/x-icon', '.json': 'application/json', '.woff2': 'font/woff2', '.map': 'application/json',
+}
+const gzCache = new Map()
+function serveStatic(req, res, pathname) {
+  if (!existsSync(DIST)) {
+    res.writeHead(200, { 'content-type': 'text/plain' })
+    return res.end('API is running. The web app is not built yet: run `npm run build` (or use `npm run dev` for development).')
+  }
+  let file = normalize(join(DIST, decodeURIComponent(pathname)))
+  if (!file.startsWith(DIST)) { res.writeHead(403); return res.end() }
+  if (!existsSync(file) || statSync(file).isDirectory()) file = join(DIST, 'index.html') // SPA fallback
+  const type = TYPES[extname(file)] || 'application/octet-stream'
+  const headers = {
+    'content-type': type,
+    'cache-control': file.includes(`${join(DIST, 'assets')}`) ? 'public, max-age=31536000, immutable' : 'no-cache',
+  }
+  if (/^(text|application\/(json|javascript))|svg/.test(type) && /\bgzip\b/.test(String(req.headers['accept-encoding'] || ''))) {
+    const st = statSync(file)
+    const hit = gzCache.get(file)
+    let body
+    if (hit && hit.mtime === st.mtimeMs) body = hit.body
+    else { body = gzipSync(readFileSync(file)); gzCache.set(file, { mtime: st.mtimeMs, body }) }
+    res.writeHead(200, { ...headers, 'content-encoding': 'gzip', vary: 'accept-encoding', 'content-length': body.length })
+    return res.end(body)
+  }
+  res.writeHead(200, headers)
+  createReadStream(file).pipe(res)
+}
+
+// ---------- routes ----------
+const CSP = "default-src 'self'; img-src 'self' data: blob:; style-src 'self' 'unsafe-inline'; script-src 'self'; connect-src 'self'; font-src 'self' data:; frame-ancestors 'none'; base-uri 'self'; form-action 'self'"
+const server = createServer(async (req, res) => {
+  const t0 = Date.now()
+  let url
+  try { url = new URL(req.url, 'http://x') } catch { res.writeHead(400); return res.end() }
+  const p = url.pathname
+  res.setHeader('x-content-type-options', 'nosniff')
+  res.setHeader('x-frame-options', 'DENY')
+  res.setHeader('referrer-policy', 'same-origin')
+  res.setHeader('content-security-policy', CSP)
+  res.setHeader('permissions-policy', 'camera=(), microphone=(), geolocation=()')
+  if (secureCookie(req)) res.setHeader('strict-transport-security', 'max-age=31536000')
+  if (p !== '/healthz' && p !== '/readyz') {
+    res.on('finish', () => log('info', 'req', { m: req.method, p: p.replace(/^(\/api\/[a-z]+).*/, '$1'), s: res.statusCode, ms: Date.now() - t0, ip: clientIp(req) }))
+  }
+  try {
+    if (p === '/healthz') return json(res, 200, { ok: true })
+    if (p === '/readyz') {
+      try { mkdirSync(DATA_DIR, { recursive: true }); accessSync(DATA_DIR, constants.W_OK); return json(res, 200, { ok: true, uptime: Math.round(process.uptime()) }) }
+      catch { return json(res, 503, { ok: false, error: 'Data folder is not writable' }) }
+    }
+
+    if (p === '/api/session' && req.method === 'GET') {
+      const db = store.resolve('database')
+      const who = identity(req)
+      return json(res, 200, { role: who?.role ?? null, user: who?.user?.username, open: isOpen(), configured: { nocodb: !!db, baseId: !!db?.baseId, n8n: !!store.resolve('n8n') } })
+    }
+    if (p === '/api/login' && req.method === 'POST') {
+      if (!sameOrigin(req)) return json(res, 403, { error: 'Bad origin' })
+      const ip = clientIp(req)
+      const { username = '', password = '' } = await readJson(req)
+      const ukey = 'u:' + String(username).trim().toLowerCase() // also limit per account, so spreading guesses over many IPs doesn't help
+      if (throttled(ip) || (String(username).trim() && throttled(ukey))) {
+        if (!(blockedNoted.get(ip) > Date.now() - 60000)) { blockedNoted.set(ip, Date.now()); audit({ kind: 'login-blocked', ip, reason: 'too many wrong passwords' }) } // once a minute, so an attack cannot flood the log
+        return json(res, 429, { error: 'Too many attempts. Try again in a few minutes.' })
+      }
+      let sess, role, name
+      if (String(username).trim()) {
+        const u = users.verify(username, password)
+        if (u) { sess = { k: 'user', u: u.username, pv: u.pv }; role = u.role; name = u.username; users.touchLogin(u.username) }
+      } else {
+        role = EDITOR_PASSWORD && same(password, EDITOR_PASSWORD) ? 'editor' : VIEWER_PASSWORD && same(password, VIEWER_PASSWORD) ? 'viewer' : undefined
+        if (role) sess = { k: role }
+      }
+      if (!sess) {
+        failed(ip); if (String(username).trim()) failed(ukey)
+        // Name the account only if it exists: a mistyped name could really be someone's password.
+        const account = String(username).trim() ? users.get(username) : undefined
+        audit({ kind: 'login-failed', who: account?.username, ip, reason: account ? (account.disabled ? 'account is disabled' : 'wrong password') : String(username).trim() ? 'no such account' : 'wrong admin password' })
+        log('warn', 'login failed', { ip, user: account?.username })
+        return json(res, 401, { error: String(username).trim() ? 'Wrong username or password' : 'Wrong password' }) }
+      audit({ kind: 'login', who: name ?? (role === 'editor' ? 'admin' : role), role, ip })
+      return json(res, 200, { role, user: name }, { 'set-cookie': cookieHeader(req, makeSession(sess), SESSION_DAYS * 86400) })
+    }
+    if (p === '/api/logout' && req.method === 'POST') {
+      const was = identity(req)
+      if (was && !isOpen()) audit({ kind: 'logout', who: whoName(was), role: was.role })
+      return json(res, 200, { ok: true }, { 'set-cookie': cookieHeader(req, '', 0) })
+    }
+
+    // ---- portal pages: your own HTML, shown in a sandbox (they check the sign-in themselves) ----
+    const pm = p.match(/^\/portal(-draft)?\/(\d+)\/(.+)$/)
+    if (pm && (req.method === 'GET' || req.method === 'HEAD')) return await servePortal(req, res, { draft: !!pm[1], appId: Number(pm[2]), rest: pm[3] })
+
+    const needsAuth = p.startsWith('/api/') || p.startsWith('/nocodb/') || p.startsWith('/n8n/') || p.startsWith('/portal-api')
+    if (needsAuth) {
+      const who = identity(req)
+      const role = who?.role
+      if (!role) return json(res, 401, { error: 'Sign in required' })
+      if (req.method !== 'GET' && req.method !== 'HEAD' && !sameOrigin(req)) return json(res, 403, { error: 'Bad origin' })
+
+      // Names and base IDs of the connections (no addresses or secrets), for the builder's pickers.
+      if (p === '/api/config') {
+        return json(res, 200, { connections: store.publicList().map((c) => ({ id: c.id, type: c.type, name: c.name, baseId: c.baseId, isDefault: c.isDefault, writable: c.writable })) })
+      }
+
+      // ---- users (Settings): editors only ----
+      if (p.startsWith('/api/users')) {
+        if (role !== 'editor') return json(res, 403, { error: 'Editors only' })
+        if (p === '/api/users' && req.method === 'GET') return json(res, 200, users.list())
+        if (p === '/api/users' && req.method === 'POST') {
+          if (!EDITOR_PASSWORD) return json(res, 400, { error: 'Set EDITOR_PASSWORD on the server before adding users, otherwise you would be locked out.' })
+          const b = await readJson(req)
+          users.create(b)
+          audit({ kind: 'user', action: 'add person', who: whoName(who), role, target: String(b.username ?? '').trim().toLowerCase(), detail: { role: b.role ?? 'floor', apps: b.apps ?? [] } })
+          return json(res, 200, { ok: true })
+        }
+        const m = p.match(/^\/api\/users\/([^/]+)$/)
+        if (m && req.method === 'PUT') {
+          const b = await readJson(req), target = decodeURIComponent(m[1])
+          users.update(target, b)
+          const changed = {}
+          if (b.role !== undefined) changed.role = b.role
+          if (b.apps !== undefined) changed.apps = b.apps
+          if (b.disabled !== undefined) changed.disabled = !!b.disabled
+          if (b.password) changed.passwordChanged = true // never the password itself
+          audit({ kind: 'user', action: 'change person', who: whoName(who), role, target: target.toLowerCase(), detail: changed })
+          return json(res, 200, { ok: true })
+        }
+        if (m && req.method === 'DELETE') { const target = decodeURIComponent(m[1]); users.remove(target); audit({ kind: 'user', action: 'remove person', who: whoName(who), role, target: target.toLowerCase() }); return json(res, 200, { ok: true }) }
+        return json(res, 404, { error: 'Not found' })
+      }
+
+      // ---- where apps are saved (Settings): editors only ----
+      if (p.startsWith('/api/storage')) {
+        if (role !== 'editor') return json(res, 403, { error: 'Editors only' })
+        const count = async (mode) => { try { return (await (await backend(mode)).list()).length } catch { return null } }
+        if (p === '/api/storage' && req.method === 'GET') {
+          const db = store.resolve('database')
+          return json(res, 200, { mode: storageMode(), database: db ? { id: db.id, name: db.name, type: db.type } : null, counts: { file: await count('file'), database: db ? await count('database') : null } })
+        }
+        if (p === '/api/storage' && req.method === 'PUT') {
+          const { mode } = await readJson(req)
+          if (!['file', 'database'].includes(mode)) return json(res, 400, { error: 'Choose file or database.' })
+          if (mode === 'database') primary()
+          store.setSetting('storage', mode); dropAppsCache()
+          audit({ kind: 'storage', action: 'change where apps are saved', who: whoName(who), role, detail: { mode } })
+          return json(res, 200, { ok: true })
+        }
+        if (p === '/api/storage/copy' && req.method === 'POST') {
+          const { from, to } = await readJson(req)
+          if (!['file', 'database'].includes(from) || !['file', 'database'].includes(to) || from === to) return json(res, 400, { error: 'Choose two different places.' })
+          const src = await backend(from), dst = await backend(to)
+          let n = 0
+          for (const r of await src.list()) {
+            let name = 'App'
+            try { name = String(JSON.parse(String(r.layout)).name || 'App') } catch { continue }
+            await dst.insert(name, String(r.layout)); n++
+          }
+          dropAppsCache()
+          return json(res, 200, { copied: n })
+        }
+        return json(res, 404, { error: 'Not found' })
+      }
+
+      // ---- activity log (Settings): editors only ----
+      if (p === '/api/audit' && req.method === 'GET') {
+        if (role !== 'editor') return json(res, 403, { error: 'Editors only' })
+        const g = url.searchParams.get('group') ?? ''
+        const csv = url.searchParams.get('format') === 'csv'
+        const q = {
+          limit: csv ? 5000 : Math.min(500, Number(url.searchParams.get('limit')) || 100),
+          kinds: KIND_GROUPS[g], who: url.searchParams.get('who') ?? '', q: url.searchParams.get('q') ?? '',
+          before: url.searchParams.get('before') || undefined, since: url.searchParams.get('since') || undefined,
+        }
+        const out = activity.read(q)
+        if (!csv) return json(res, 200, out)
+        audit({ kind: 'audit-export', who: whoName(who), role, detail: { rows: out.entries.length, group: g || 'everything' } })
+        res.writeHead(200, { 'content-type': 'text/csv; charset=utf-8', 'content-disposition': 'attachment; filename="activity-log.csv"', 'cache-control': 'no-store' })
+        return res.end('\uFEFF' + toCsv(out.entries))
+      }
+
+      // ---- connections (Settings): editors only ----
+      if (p.startsWith('/api/connections')) {
+        if (role !== 'editor') return json(res, 403, { error: 'Editors only' })
+        if (p === '/api/connections' && req.method === 'GET') return json(res, 200, store.publicList())
+        if (p === '/api/connections' && req.method === 'POST') {
+          const b = await readJson(req)
+          const id = store.create(b)
+          audit({ kind: 'connection', action: 'add connection', who: whoName(who), role, target: id, detail: { name: b.name, type: b.type } })
+          return json(res, 200, { id })
+        }
+        if (p === '/api/connections/test' && req.method === 'POST') return json(res, 200, await probe(await readJson(req)))
+        const ht = p.match(/^\/api\/connections\/([\w-]+)\/history-test$/)
+        if (ht && req.method === 'POST') return json(res, 200, await testNocoHistory(ht[1]))
+        const m = p.match(/^\/api\/connections\/([\w-]+)(\/default)?$/)
+        if (m) {
+          const [, id, isDefault] = m
+          const nameOf = () => store.publicList().find((c) => c.id === id)?.name
+          if (isDefault && req.method === 'POST') { store.setDefault(id); layoutTableIds.clear(); dropAppsCache(); audit({ kind: 'connection', action: 'make default', who: whoName(who), role, target: id, detail: { name: nameOf() } }); return json(res, 200, { ok: true }) }
+          if (!isDefault && req.method === 'PUT') {
+            const b = await readJson(req)
+            store.update(id, b); layoutTableIds.clear(); pgdb.dropPools(id); dropAppsCache()
+            audit({ kind: 'connection', action: 'change connection', who: whoName(who), role, target: id, detail: { name: nameOf(), writable: b.writable, credentialsChanged: Object.keys(b).some((k) => /secret|token|pass/i.test(k) && b[k]) || undefined } })
+            return json(res, 200, { ok: true })
+          }
+          if (!isDefault && req.method === 'DELETE') { const name = nameOf(); store.remove(id); layoutTableIds.clear(); pgdb.dropPools(id); dropAppsCache(); audit({ kind: 'connection', action: 'remove connection', who: whoName(who), role, target: id, detail: { name } }); return json(res, 200, { ok: true }) }
+        }
+        return json(res, 404, { error: 'Not found' })
+      }
+
+      // Portal pages: calls from a page's HTML to n8n, and the editor's "find the workflows this page calls".
+      const pa = p.match(/^\/portal-api(-draft)?\/(\d+)\/([\w-]+)\/(webhook|webhook-test)\/(.+)$/)
+      if (pa) return await portalCall(req, res, who, url, { draft: !!pa[1], appId: Number(pa[2]), pageId: pa[3], mode: pa[4], rest: pa[5] })
+      if (p === '/api/portal/scan' && req.method === 'POST') {
+        if (role !== 'editor') return json(res, 403, { error: 'Editors only' })
+        const b = await readJson(req)
+        const html = await portalSource({ source: b.source, html: b.html, connectionId: b.connectionId, path: b.path, sendUser: false }, who)
+        return json(res, 200, { bytes: Buffer.byteLength(html), ...scanHtml(html) })
+      }
+
+      // Edit one record (see "editing records" above for the rules).
+      if (p === '/api/live' && req.method === 'GET') return openLive(req, res, who, url)
+      if (p === '/api/records/history' && req.method === 'GET') return json(res, 200, await recordHistory(who, url.searchParams))
+      if (p === '/api/records/action' && req.method === 'POST') {
+        const body = await readJson(req)
+        try { return json(res, 200, await runRecordAction(who, body)) }
+        catch (e) {
+          if (e.status === 403) audit({ kind: 'denied', action: 'button', who: whoName(who), role, app: (await findBlock(who, Number(body?.appId), String(body?.blockId)).catch(() => undefined))?.app, detail: { block: body?.blockId, button: body?.buttonId }, error: e.message })
+          throw e
+        }
+      }
+      if (p === '/api/records' && (req.method === 'PATCH' || req.method === 'POST')) {
+        const body = await readJson(req), action = req.method === 'PATCH' ? 'edit' : 'create'
+        try { return json(res, 200, await (action === 'edit' ? editRecord : createRecord)(who, body)) }
+        catch (e) {
+          // A refused attempt is worth a line too: someone tried something they are not allowed to do.
+          if (e.status === 403) audit({ kind: 'denied', action, who: whoName(who), role, app: (await findBlock(who, Number(body?.appId), String(body?.blockId)).catch(() => undefined))?.app, detail: { block: body?.blockId, fields: Object.keys(body?.changes ?? body?.values ?? {}).slice(0, 20) }, error: e.message })
+          throw e
+        }
+      }
+
+      if (p === '/api/apps') {
+        if (req.method === 'GET') {
+          const apps = await allApps(role === 'editor')
+          if (role === 'editor') return json(res, 200, apps)
+          return json(res, 200, who.user ? visibleTo(who.user, publishedOnly(apps)) : publishedOnly(apps))
+        }
+        if (req.method === 'PUT') {
+          if (role !== 'editor') return json(res, 403, { error: 'Editors only' })
+          const b = await readJson(req)
+          const saved = await saveApp(b)
+          dropAppsCache()
+          audit({ kind: 'app', action: { draft: 'save draft', discard: 'discard draft' }[b.mode] ?? 'publish', who: whoName(who), role, app: String(saved.layout?.name ?? b.layout?.name ?? 'App'), target: String(saved.rowId) })
+          return json(res, 200, saved)
+        }
+      }
+      const del = p.match(/^\/api\/apps\/(\d+)$/)
+      if (del && req.method === 'DELETE') {
+        if (role !== 'editor') return json(res, 403, { error: 'Editors only' })
+        const gone = (await allApps(true)).find((a) => a.rowId === Number(del[1]))
+        await deleteApp(Number(del[1]))
+        dropAppsCache()
+        audit({ kind: 'app', action: 'delete app', who: whoName(who), role, app: gone?.layout?.name, target: del[1] })
+        return json(res, 200, { ok: true })
+      }
+
+      // NocoDB: read-only through the proxy. /nocodb/<path> uses the default connection, /nocodb/@<id>/<path> a specific one.
+      if (p.startsWith('/nocodb/')) {
+        if (req.method !== 'GET' && req.method !== 'HEAD') return json(res, 405, { error: 'Read-only' })
+        const m = p.match(/^\/nocodb\/(?:@([\w-]+)\/)?(.*)$/)
+        const conn = store.resolve('database', m[1])
+        if (!conn) return json(res, 503, { error: m[1] ? 'That database connection no longer exists.' : 'No database connection yet. An editor can add one in Settings.' })
+        if (who.user) {
+          // Supervisors and floor staff may only read the tables used on pages they can see (plus picture downloads).
+          const mt = m[2].match(/^api\/v2\/(?:meta\/)?tables\/([^/?]+)/)
+          if (mt) {
+            if (!tablesOf(visibleTo(who.user, publishedOnly(await allApps()))).has(`${conn.id}|${decodeURIComponent(mt[1])}`)) return json(res, 403, { error: 'You do not have access to that data.' })
+          } else if (!/^(download|dltemp)\//.test(m[2])) return json(res, 403, { error: 'Not allowed.' })
+        }
+        if (conn.type === 'postgres') return json(res, 200, await pgdb.handleApi(conn, m[2], url.searchParams))
+        return forward(res, conn.url + '/' + m[2] + url.search, { method: req.method, headers: { 'xc-token': conn.secret } })
+      }
+
+      // n8n: only webhook calls and the health check, nothing else on your n8n. /n8n/@<id>/... picks an instance.
+      if (p.startsWith('/n8n/')) {
+        const m = p.match(/^\/n8n\/(?:@([\w-]+)\/)?(.*)$/)
+        const sub = '/' + m[2]
+        const conn = store.resolve('n8n', m[1])
+        if (!conn) return json(res, 503, { error: m[1] ? 'That n8n connection no longer exists.' : 'No n8n connection yet. An editor can add one in Settings.' })
+        const headers = conn.headerName && conn.secret ? { [conn.headerName]: conn.secret } : {}
+        const hook = sub.startsWith('/webhook/') || sub.startsWith('/webhook-test/') || sub.startsWith('/webhook-waiting/')
+        if (sub === '/healthz' && req.method === 'GET') return forward(res, conn.url + sub, { method: 'GET', headers })
+        if (!hook) return json(res, 403, { error: 'Only n8n webhook URLs can be called' })
+        const hasBody = !['GET', 'HEAD'].includes(req.method)
+        if (hook) res.on('finish', () => audit({ kind: 'n8n', who: whoName(who), role, connection: conn.name, method: req.method, path: sub, status: res.statusCode }))
+        return forward(res, conn.url + sub + url.search, {
+          method: req.method,
+          headers: { 'content-type': req.headers['content-type'] || 'application/json', ...headers },
+          body: hasBody ? await readBody(req) : undefined,
+        })
+      }
+      return json(res, 404, { error: 'Not found' })
+    }
+
+    if (req.method !== 'GET' && req.method !== 'HEAD') { res.writeHead(405); return res.end() }
+    serveStatic(req, res, p)
+  } catch (e) {
+    const status = e.status || 500
+    if (status >= 500 && !e.status) log('error', 'unhandled', { p, error: e.message, stack: String(e.stack).split('\n').slice(0, 4).join(' | ') })
+    if (!res.headersSent) json(res, status, { error: e.status ? e.message : 'Server error' }) // internal details stay in the log
+    else res.end()
+  }
+})
+
+server.requestTimeout = 120000
+server.headersTimeout = 20000
+server.keepAliveTimeout = 65000 // longer than typical proxy idle timeouts
+process.on('unhandledRejection', (e) => log('error', 'unhandledRejection', { error: String(e?.message ?? e) }))
+process.on('uncaughtException', (e) => { log('error', 'uncaughtException', { error: e.message }); process.exit(1) })
+let stopping = false
+function shutdown(sig) {
+  if (stopping) return
+  stopping = true
+  log('info', 'shutting down', { sig })
+  live.closeAll()
+  for (const r of liveOpen) { try { r.end() } catch { /* gone */ } }
+  server.close(async () => { try { await pgdb.dropPools?.() } catch {} process.exit(0) })
+  server.closeIdleConnections?.()
+  setTimeout(() => process.exit(0), 10000).unref()
+}
+for (const sig of ['SIGTERM', 'SIGINT']) process.on(sig, () => shutdown(sig))
+
+server.listen(PORT, () => {
+  const c = store.publicList()
+  const n = (t) => c.filter((x) => x.type === t).length
+  console.log(`App server on http://localhost:${PORT}  ·  login: ${isOpen() ? 'OFF (open access)' : 'on'}  ·  users: ${users.count()}  ·  NocoDB: ${n('nocodb')}  ·  Postgres: ${n('postgres')}  ·  n8n: ${n('n8n')}  ·  apps saved: ${storageMode()}  ·  data: ${DATA_DIR}`)
+})

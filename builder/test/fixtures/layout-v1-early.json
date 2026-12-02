@@ -1,0 +1,17 @@
+{
+  "version": 1,
+  "name": "Orders (first build)",
+  "pages": [
+    {
+      "id": "p1",
+      "name": "Orders",
+      "blocks": [
+        { "id": "b1", "type": "grid", "title": "Orders", "span": 12, "tableId": "orders", "config": { "fields": ["Item", "Status", "Total"], "filters": [{ "field": "Status", "op": "eq", "value": "Ready" }], "filterBar": [{ "field": "Status", "kind": "select" }, { "field": "Item", "kind": "text" }] } },
+        { "id": "b1", "type": "number", "title": "Orders", "span": 40, "tableId": "orders" },
+        { "id": "b3", "type": "bar", "title": "By status", "span": 0, "tableId": "orders", "config": { "groupBy": "Status", "agg": "sum", "field": "Total" } }
+      ]
+    },
+    { "id": "p1", "name": "No blocks list" },
+    "not a page"
+  ]
+}

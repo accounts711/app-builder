@@ -1,0 +1,11 @@
+{
+  "version": 99,
+  "name": "From the future",
+  "theme": { "mode": "auto", "tokens": { "radius": 12 } },
+  "pages": [
+    { "id": "f1", "name": "Dashboard", "kind": "dashboard", "widgets": [{ "id": "w1", "kind": "spark" }], "blocks": [
+      { "id": "t1", "type": "timeline", "title": "Timeline", "span": 12, "tableId": "tbl-orders", "config": { "timeline": { "lanes": ["Status"], "zoom": "week" }, "futureFlag": true } },
+      { "id": "t2", "type": "grid", "title": "Orders", "span": 6, "tableId": "tbl-orders", "config": { "columns": [{ "field": "Item", "format": "sparkline" }], "rowGroups": [{ "by": "Status" }] } }
+    ] }
+  ]
+}

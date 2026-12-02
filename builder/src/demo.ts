@@ -1,0 +1,111 @@
+import type { ColumnMeta, NcRecord, TableMeta } from './types'
+
+// Used when the URL has ?demo, so the builder works without a NocoDB connection.
+export const DEMO = typeof location !== 'undefined' && new URLSearchParams(location.search).has('demo')
+
+export const demoTables: TableMeta[] = [
+  { id: 'orders', title: 'Orders' },
+  { id: 'members', title: 'Members' },
+  { id: 'classes', title: 'Classes' },
+]
+
+export const demoColumns: Record<string, ColumnMeta[]> = {
+  orders: [
+    { title: 'Id', uidt: 'ID', pk: true },
+    { title: 'Item', uidt: 'SingleLineText' },
+    { title: 'Status', uidt: 'SingleSelect', options: ['To make', 'Firing', 'Ready', 'Collected'] },
+    { title: 'Total', uidt: 'Decimal' },
+    { title: 'Customer', uidt: 'SingleLineText' },
+    { title: 'Photo', uidt: 'Attachment' },
+    { title: 'Ordered', uidt: 'Date' },
+    { title: 'Collect by', uidt: 'Date' },
+  ],
+  classes: [
+    { title: 'Id', uidt: 'ID', pk: true },
+    { title: 'Class', uidt: 'SingleLineText' },
+    { title: 'Teacher', uidt: 'SingleLineText' },
+    { title: 'Starts', uidt: 'DateTime' },
+    { title: 'Ends', uidt: 'Date' },
+    { title: 'Type', uidt: 'SingleSelect', options: ['Wheel', 'Glaze', 'Handbuilding', 'Open studio', 'Workshop'] },
+    { title: 'Colour', uidt: 'SingleLineText' },
+    { title: 'Border colour', uidt: 'SingleLineText' },
+    { title: 'Room', uidt: 'SingleLineText' },
+  ],
+  members: [
+    { title: 'Id', uidt: 'ID', pk: true },
+    { title: 'Name', uidt: 'SingleLineText' },
+    { title: 'Plan', uidt: 'SingleSelect', options: ['Monthly', 'Annual'] },
+    { title: 'Photo', uidt: 'Attachment' },
+  ],
+}
+
+/** Fake pottery photos (SVG pots on coloured backgrounds) so picture fields can be tried offline. */
+function pot(kind: number, hue: number, title: string) {
+  const bg = `hsl(${hue} 45% 82%)`, fg = `hsl(${(hue + 20) % 360} 55% 38%)`, shade = `hsl(${(hue + 20) % 360} 55% 28%)`
+  const shapes = [
+    `<path d="M120 90 h160 l-18 170 q-62 22 -124 0z" fill="${fg}"/><ellipse cx="200" cy="90" rx="80" ry="14" fill="${shade}"/><path d="M280 120 q50 10 14 70" fill="none" stroke="${fg}" stroke-width="14"/>`,
+    `<path d="M90 120 q0 150 110 150 q110 0 110 -150z" fill="${fg}"/><ellipse cx="200" cy="120" rx="110" ry="16" fill="${shade}"/>`,
+    `<path d="M170 60 h60 q10 50 60 110 q20 80 -90 100 q-110 -20 -90 -100 q50 -60 60 -110z" fill="${fg}"/><ellipse cx="200" cy="60" rx="30" ry="8" fill="${shade}"/>`,
+    `<ellipse cx="200" cy="190" rx="150" ry="34" fill="${fg}"/><ellipse cx="200" cy="182" rx="108" ry="20" fill="${shade}"/>`,
+  ]
+  const svg = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 400 300"><rect width="400" height="300" fill="${bg}"/>${shapes[kind % 4]}<ellipse cx="200" cy="278" rx="120" ry="8" fill="rgba(0,0,0,.12)"/></svg>`
+  return { title, mimetype: 'image/svg+xml', url: 'data:image/svg+xml;utf8,' + encodeURIComponent(svg) }
+}
+const photos = (i: number, name: string) => Array.from({ length: 1 + (i % 3) }, (_, k) => pot(i + k, (i * 47 + k * 40) % 360, `${name} ${k + 1}.jpg`))
+
+const status = ['To make', 'Firing', 'Ready', 'Collected']
+// Demo "views" are just fixed filters so the view picker is testable offline.
+export const demoViewFilter: Record<string, (r: NcRecord) => boolean> = {
+  v2: (r) => r.Status === 'Firing',
+}
+
+/** Classes around today: each has its own fill and border colour in the row itself, and a few run over several days. */
+function demoClasses(): NcRecord[] {
+  const day = (n: number, hh = 0, mm = 0) => {
+    const d = new Date(); d.setDate(d.getDate() + n); d.setHours(hh, mm, 0, 0)
+    const p = (x: number) => String(x).padStart(2, '0')
+    return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}T${p(hh)}:${p(mm)}:00`
+  }
+  const date = (n: number) => day(n).slice(0, 10)
+  const t = [
+    ['Wheel basics', 'Orla', 0, 10, 0, 'Wheel', '#2563eb', '#1e3a8a', 'Studio A'],
+    ['Glaze lab', 'Seán', 1, 14, 30, 'Glaze', '#16a34a', '#14532d', 'Studio B'],
+    ['Handbuilding', 'Niamh', 2, 18, 0, 'Handbuilding', '#ea580c', '#7c2d12', 'Studio A'],
+    ['Open studio', '', 3, 9, 0, 'Open studio', '#6b7280', '#374151', 'Main room'],
+    ['Wheel: intermediate', 'Orla', 4, 18, 30, 'Wheel', '#2563eb', '#1e3a8a', 'Studio A'],
+    ['Raku weekend', 'Seán', 6, 10, 0, 'Workshop', '#dc2626', '#fbbf24', 'Yard'],
+    ['Kids clay club', 'Aoife', 7, 16, 0, 'Handbuilding', '#db2777', '#831843', 'Studio B'],
+    ['Glaze lab', 'Seán', 8, 14, 30, 'Glaze', '#16a34a', '#14532d', 'Studio B'],
+    ['Wheel basics', 'Orla', 9, 10, 0, 'Wheel', '#2563eb', '#1e3a8a', 'Studio A'],
+    ['Open studio', '', 10, 9, 0, 'Open studio', '#6b7280', '#374151', 'Main room'],
+    ['Teacher training', 'Orla', 12, 11, 0, 'Workshop', '#9333ea', '#4c1d95', 'Studio A'],
+    ['Handbuilding', 'Niamh', -2, 18, 0, 'Handbuilding', '#ea580c', '#7c2d12', 'Studio A'],
+    ['Wheel basics', 'Orla', -5, 10, 0, 'Wheel', '#2563eb', '#1e3a8a', 'Studio A'],
+    ['Glaze lab', 'Seán', -7, 14, 30, 'Glaze', '#16a34a', '#14532d', 'Studio B'],
+    ['No colour set (uses the table colour)', 'Aoife', 5, 12, 0, 'Open studio', '', '', 'Main room'],
+  ] as const
+  const rows: NcRecord[] = t.map((x, i) => ({
+    Id: i + 1, Class: x[0], Teacher: x[1], Starts: day(x[2], x[3], x[4]), Ends: null, Type: x[5], Colour: x[6], 'Border colour': x[7], Room: x[8],
+  }))
+  // multi-day: the raku weekend and teacher training
+  rows[5].Ends = date(8)
+  rows[10].Ends = date(13)
+  return rows
+}
+
+export const demoRows: Record<string, NcRecord[]> = {
+  orders: Array.from({ length: 14 }, (_, i) => ({
+    Id: i + 1,
+    Item: ['Mug', 'Bowl', 'Vase', 'Plate'][i % 4],
+    Status: status[i % 4],
+    Total: 18 + (i % 5) * 7,
+    Customer: ['Aoife', 'Ciarán', 'Niamh', 'Seán'][i % 4],
+    Photo: i % 5 === 4 ? null : photos(i, ['Mug', 'Bowl', 'Vase', 'Plate'][i % 4]),
+    Ordered: new Date(Date.now() - i * 4 * 86400000).toISOString().slice(0, 10),
+    'Collect by': new Date(Date.now() + (i * 2 - 6) * 86400000).toISOString().slice(0, 10),
+  })),
+  classes: demoClasses(),
+  members: ['Aoife', 'Ciarán', 'Niamh', 'Seán', 'Orla'].map((n, i) => ({
+    Id: i + 1, Name: n, Plan: i % 2 ? 'Monthly' : 'Annual', Photo: photos(i + 2, n),
+  })),
+}

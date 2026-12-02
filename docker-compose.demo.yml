@@ -1,0 +1,36 @@
+# OPTIONAL, for a demo or staging copy only: a small sample Postgres ("Pottery studio" orders) so the demo app has data to show.
+#
+#   1. Put a password of your choice in .env.local:   DEMO_DB_PASSWORD=<something random>
+#   2. docker compose --env-file .env.local -f docker-compose.yml -f docker-compose.demo.yml up -d --build
+#      (with HTTPS add  -f docker-compose.https.yml  between them)
+#   3. In the app: Settings -> Databases -> Add a connection -> Postgres:
+#        host host.docker.internal, port 55433, database demo, user demo, password = DEMO_DB_PASSWORD, schema public,
+#        Secure connection "Off", and tick "Allow editing" so a demo user can try forms, edits and buttons.
+#
+# The sample database listens on 127.0.0.1 of the server only (not reachable from outside) and is created from demo/demo.sql the first
+# time it starts. Do NOT run this on the real production server: the demo app reads the DEFAULT database connection.
+# See DEPLOY-GUIDE.md ("The optional demo").
+services:
+  app-builder:
+    extra_hosts:
+      - "host.docker.internal:host-gateway"   # makes host.docker.internal work on Linux as well as Docker Desktop
+  demo-db:
+    image: postgres:16-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: demo
+      POSTGRES_DB: demo
+      POSTGRES_PASSWORD: ${DEMO_DB_PASSWORD:?Set DEMO_DB_PASSWORD in .env.local and start with --env-file .env.local}
+    ports:
+      - "127.0.0.1:${DEMO_DB_PORT:-55433}:5432"
+    volumes:
+      - demodb:/var/lib/postgresql/data
+      - ./demo/demo.sql:/docker-entrypoint-initdb.d/demo.sql:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U demo -d demo"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+volumes:
+  demodb:

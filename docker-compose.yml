@@ -1,0 +1,36 @@
+# Run:  docker compose up -d --build        (needs .env.local, see .env.example)
+# Data (connections, apps, people, backups, audit log) lives in the `appdata` volume: back it up.
+services:
+  app-builder:
+    build: .
+    image: app-builder:latest
+    restart: unless-stopped
+    init: true                       # clean signal handling and no zombie processes
+    ports:
+      - "${BIND:-127.0.0.1}:8787:8787" # localhost only by default. Put HTTPS in front (docker-compose.https.yml) before exposing it.
+    env_file: .env.local
+    environment:
+      NODE_ENV: production
+      DATA_DIR: /app/data
+    volumes:
+      - appdata:/app/data
+    read_only: true                  # the container's own files cannot be changed at runtime
+    tmpfs:
+      - /tmp
+    cap_drop: [ALL]
+    security_opt:
+      - no-new-privileges:true
+    mem_limit: 512m
+    pids_limit: 200
+    logging:
+      driver: json-file
+      options: { max-size: "10m", max-file: "5" }
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:8787/readyz').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 10s
+
+volumes:
+  appdata:

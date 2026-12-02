@@ -1,0 +1,30 @@
+{
+  "version": 1,
+  "name": "Studio",
+  "color": "#166ee1",
+  "icon": "🏺",
+  "pages": [
+    { "id": "pg1", "name": "Orders", "roles": ["supervisor"], "blocks": [
+      { "id": "g1", "type": "grid", "title": "Orders", "span": 12, "connectionId": "conn-db", "tableId": "tbl-orders", "viewId": "vw-open", "config": {
+        "editable": true, "editRoles": ["supervisor"], "editFields": ["Status"], "recordViewId": "pv1",
+        "filterBar": [{ "field": "Status", "op": "anyof", "values": ["Ready"], "changeField": true }],
+        "actions": [{ "id": "a1", "label": "Send", "webhook": "/webhook/send", "connectionId": "conn-n8n" }],
+        "columns": [{ "field": "Item" }, { "field": "Status", "format": "badge" }] } },
+      { "id": "b9", "type": "button", "title": "Run", "span": 3, "config": { "button": { "id": "btn1", "label": "Run", "webhook": "/webhook/run", "connectionId": "conn-n8n" } } }
+    ] },
+    { "id": "pg2", "name": "Calendar", "blocks": [
+      { "id": "c1", "type": "calendar", "title": "Calendar", "span": 12, "config": { "calendar": { "sources": [
+        { "id": "s1", "label": "Orders", "connectionId": "conn-db", "tableId": "tbl-orders", "viewId": "vw-open", "startField": "Collect by", "fill": { "mode": "fixed", "color": "#2563eb" }, "border": { "mode": "none" }, "text": { "mode": "auto" } },
+        { "id": "s2", "label": "Classes", "tableId": "tbl-classes", "startField": "Starts", "fill": { "mode": "field", "field": "Colour" }, "border": { "mode": "same" }, "text": { "mode": "auto" } }
+      ] } } }
+    ] },
+    { "id": "pg3", "name": "KPIs", "blocks": [
+      { "id": "k1", "type": "supersum", "title": "Per class", "span": 3, "config": { "supersum": { "figures": [
+        { "id": "f1", "name": "orders", "connectionId": "conn-db", "tableId": "tbl-orders", "viewId": "vw-open", "agg": "count" },
+        { "id": "f2", "name": "classes", "tableId": "tbl-classes", "agg": "count", "where": "(Type,in,Wheel,Glaze)" }
+      ], "mode": "code", "code": "div(orders, classes, 0)" } } }
+    ] },
+    { "id": "pg4", "name": "Portal", "blocks": [], "portal": { "source": "n8n", "connectionId": "conn-n8n", "path": "portal-for-managers", "calls": ["sling-*"] } }
+  ],
+  "popupViews": [{ "id": "pv1", "name": "Order popup", "layout": { "titleField": "Item" }, "actions": [{ "id": "a2", "label": "Notify", "webhook": "/webhook/notify", "connectionId": "conn-n8n" }] }]
+}
