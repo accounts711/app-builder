@@ -24,7 +24,7 @@ export function Viewer({ appId, pageId, role, user, onSignOut }: { appId: number
 
   return (
     <AppFrame
-      layout={showDraft && app.draft ? app.draft : app.layout} draft={showDraft && !!app.draft} pageId={pageId} appId={appId} role={role} idleOut pageTo={(id) => `/app/${appId}/${id}`}
+      layout={showDraft && app.draft ? app.draft : app.layout} draft={showDraft && !!app.draft} pageId={pageId} appId={appId} role={role} user={user} idleOut pageTo={(id) => `/app/${appId}/${id}`}
       footer={(
         <>
           <Link to="/" className="back">← All apps</Link>

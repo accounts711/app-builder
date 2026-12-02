@@ -113,7 +113,7 @@ export function ReviewBlock({ block, popupViews }: { block: Block; popupViews: P
   const editFor = (it: Item): EditApi | undefined => {
     if (ctx.appId == null) return undefined
     const sb = sourceAsBlock(block, it.src)
-    return canEditBlock(sb, ctx.role) ? makeEditApi(sb, it.cols, (r, f, v) => save(it.src, it.cols, r, f, v), 'popup') : undefined
+    return canEditBlock(sb, ctx.role, ctx.user) ? makeEditApi(sb, it.cols, (r, f, v) => save(it.src, it.cols, r, f, v), 'popup') : undefined
   }
 
   /** Record buttons that change a record: which table the server should look in, and how the list and panel show the new values. */

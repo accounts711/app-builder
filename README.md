@@ -58,8 +58,18 @@ In **⚙ Settings → People** (admins only) add each person with a username, a 
 Floor staff) and the **apps** they can open (all apps, or a chosen list). You manage passwords; people can't change them.
 You can disable or remove someone at any time, and changing a password signs them out everywhere straight away.
 
-- **Page access:** in the builder, the 👁 button next to a page's title picks who sees that page: Supervisors, Floor staff,
-  both, or neither ("Admins only", handy for pages you're still building). Restricted pages show a 🔒 in the builder nav.
+- **Only some people (not just a role):** wherever you choose who is allowed, you can tick a whole role (**All supervisors**,
+  **All floor staff**), named **people**, or both. A named person gets in whatever their role, so you can give one floor
+  staff member a page, a form or a button that other floor staff don't have. It works the same in all five places:
+  the page's 👁 button (**Only some people**), the app's **Who can open this app** button in the builder's top bar, and the
+  **Who can edit**, **Who can add records** and **Who may press it** lists of an element. Nothing ticked means admins only
+  (handy while you're still building). Restricted pages show a 🔒 in the builder nav.
+- **Per-app access:** by default an app opens for the people you gave it to in Settings → People. Choose **Only the people and
+  roles I pick here** in the app's own menu and that list decides instead, even for people who were given *all apps*
+  (Settings → People marks such apps "own list"). The lists belong to the app, so they take effect when you **publish**, and they travel with
+  the app when you export it. Removing a person in Settings takes their name off every list in every app (published and draft), so a
+  new person with the same username starts with nothing (a name that arrives some other way, such as an imported app, shows struck
+  through in the picker). People signed in never receive the lists, only their own name if it is on one.
 - **Admins** (the shared `EDITOR_PASSWORD`, "Admin? Use the admin password" on the sign-in screen) build apps and always
   see everything. Keep that password to yourself.
 - **The server enforces it**, not just the screen: people only receive the apps and pages they're allowed, and can only
@@ -229,7 +239,7 @@ Off by default, and deliberately hard to switch on by accident. Editing needs **
    from `.env` need `NOCODB_WRITABLE=1`.) Postgres users and NocoDB tokens need write access too.
 2. **The block has editing on.** In the builder, select a Grid, Kanban or Gallery block, open **Editing** and tick
    "Let people edit records".
-3. **The person's role is allowed.** Tick Supervisors and/or Floor staff there. Admins can always edit.
+3. **The person is allowed.** Tick Supervisors and/or Floor staff, and/or named people, there. Admins can always edit.
 4. **The field is one you ticked.** In the same Editing section you choose exactly which fields can be edited: a checklist
    for the table, and optionally a **different checklist for the record popup** (for example, let people change the status
    in the popup but not the price). Text, numbers, checkboxes, dates and single-select dropdowns can be ticked. IDs,
@@ -258,7 +268,7 @@ For a simple change like "Mark as paid" you don't need a workflow. In a block's 
   not, a number, text, or **Today's date** for a date field; leave a value empty to clear the field). Several fields can change at once.
 - **Only when (optional):** for example *Status is New*. On other records the button is greyed out, and the server refuses it too,
   so a double click or a stale screen can't apply it twice.
-- **Who may press it:** Supervisors and/or Floor staff (admins always can). People who aren't ticked don't see the button.
+- **Who may press it:** roles and/or named people (admins always can). People who aren't ticked don't see the button.
 - Like n8n buttons it can sit on table rows / cards, in the record popup, or as an element in the record layout, and in a
   record review's record panel. An optional "Ask before changing" question adds a confirm step.
 
@@ -342,7 +352,7 @@ Notes: each table loads up to 300 records by default (set per table, max 1000). 
 
 Use **↑ ↓** to reorder the fields. Under **Form options** you can set one or two columns, text above the fields, the button label and the message shown after saving.
 
-**Who can add records:** admins always can; tick **Supervisors** and/or **Floor staff** for the rest. The database connection must also have "Allow editing" on in Settings.
+**Who can add records:** admins always can; tick **All supervisors** and/or **All floor staff**, or pick named people, for the rest. The database connection must also have "Allow editing" on in Settings.
 
 How it behaves: the form checks required fields, numbers (whole numbers where the column is a whole number), dates, email addresses and drop-down choices before it sends anything, and shows plain-English messages next to the fields. On success a green message appears and the form clears back to its starting values, ready for the next record. The record is saved straight to the database (the layout is not involved) and noted in the audit log with who added it and exactly what was saved.
 

@@ -1,10 +1,12 @@
 import { createContext, useEffect, useRef, useState } from 'react'
 import { getConnections } from './api'
 import type { ConnInfo, Role } from './api'
-import type { Block, BlockConfig, ColumnMeta, NcRecord, PageRole } from './types'
+import { allows } from './access-core'
+import type { Block, BlockConfig, ColumnMeta, NcRecord, Who } from './types'
+import { WhoPicker } from './Who'
 
 /** Who is using the app and which app it is, so blocks can save edits. Set by the app screen and by Preview. */
-export const EditCtx = createContext<{ appId?: number; role?: Role }>({})
+export const EditCtx = createContext<{ appId?: number; role?: Role; user?: string }>({})
 
 /**
  * Where record buttons are: which block (and, in a record review, which table) the server should look them up in, and what to do
@@ -17,14 +19,14 @@ const EDITABLE = new Set(['SingleLineText', 'LongText', 'Email', 'URL', 'PhoneNu
 const NUMBERS = new Set(['Number', 'Decimal', 'Currency', 'Percent', 'Rating', 'Year'])
 
 /** Does the block allow this person to edit? (The server checks again; this only decides what to show.) */
-export function canEditBlock(block: Block, role?: Role): boolean {
+export function canEditBlock(block: Block, role?: Role, user?: string): boolean {
   if (!block.config.editable || !role) return false
   if (role === 'editor') return true
-  return (role === 'supervisor' || role === 'floor') && !!block.config.editRoles?.includes(role)
+  return (role === 'supervisor' || role === 'floor') && allows(block.config.editRoles, role, user)
 }
 
 /** A table inside a record review block, seen as the single-table block the editing helpers understand. Nothing is editable until fields are ticked. */
-export function sourceAsBlock(block: Block, s: { id: string; label: string; tableId?: string; connectionId?: string; viewId?: string; editable?: boolean; editRoles?: PageRole[]; editFields?: string[]; editStyle?: 'plain' | 'box' }): Block {
+export function sourceAsBlock(block: Block, s: { id: string; label: string; tableId?: string; connectionId?: string; viewId?: string; editable?: boolean; editRoles?: Who[]; editFields?: string[]; editStyle?: 'plain' | 'box' }): Block {
   return { id: block.id, type: 'grid', title: s.label, span: 12, tableId: s.tableId, connectionId: s.connectionId, viewId: s.viewId, config: { editable: s.editable, editRoles: s.editRoles, editFields: s.editFields ?? [], popupEditFields: s.editFields ?? [], editStyle: s.editStyle } }
 }
 
@@ -149,8 +151,6 @@ export function EditingInspector({ block, columns, onChange, panelOnly }: { bloc
   useEffect(() => { getConnections().then(setConns).catch(() => {}) }, [])
   const set = (p: Partial<BlockConfig>) => onChange({ ...block, config: { ...c, ...p } as BlockConfig })
   const conn = block.connectionId ? conns.find((x) => x.id === block.connectionId) : conns.find((x) => x.type !== 'n8n' && x.isDefault)
-  const roles = c.editRoles ?? []
-  const toggle = (r: PageRole, on: boolean) => set({ editRoles: on ? [...roles, r] : roles.filter((x) => x !== r) })
   const eligible = columns.filter(isEditableType)
   const eligibleNames = eligible.map((x) => x.title)
   // Older apps had no list: show what was effectively editable (everything except locked columns).
@@ -170,8 +170,7 @@ export function EditingInspector({ block, columns, onChange, panelOnly }: { bloc
         {c.editable && (
           <>
             <fieldset><legend>Who can edit (admins always can)</legend>
-              <label className="check"><input type="checkbox" checked={roles.includes('supervisor')} onChange={(e) => toggle('supervisor', e.target.checked)} />Supervisors</label>
-              <label className="check"><input type="checkbox" checked={roles.includes('floor')} onChange={(e) => toggle('floor', e.target.checked)} />Floor staff</label>
+              <WhoPicker value={c.editRoles ?? []} onChange={(editRoles) => set({ editRoles })} />
             </fieldset>
 
             <FieldPicker title={panelOnly ? 'Fields editable in the record panel' : block.type === 'grid' ? 'Cells editable in the table' : 'Fields editable on the cards'} fields={eligible} value={gridFields}

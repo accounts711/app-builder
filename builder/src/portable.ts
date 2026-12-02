@@ -2,7 +2,8 @@
 //  - a version number on every saved layout, and migrations that bring older ones up to date when they are opened;
 //  - export / import of apps as files, with the ids that only mean something on one server (connections, tables, views)
 //    mapped to the target server when importing.
-// Pure functions with no relative runtime imports, so the tests can run them straight from the TypeScript source.
+// Pure functions (the only runtime import is another pure file, with its .ts ending), so the tests can run them straight from the TypeScript source.
+import { cleanWho } from './access-core.ts'
 import type { AppLayout, AppRow } from './types'
 
 // A layout is plain JSON of many shapes (older and newer builders), so this file reads it loosely on purpose.
@@ -46,6 +47,7 @@ export const MIGRATIONS: Record<number, Step> = {
     if (typeof l.name !== 'string' || !l.name.trim()) { l.name = 'Untitled app'; note('The app had no name, so it is called “Untitled app”.') }
     if (!Array.isArray(l.pages)) { l.pages = []; note('The app had no list of pages.') }
     if (l.popupViews !== undefined && !Array.isArray(l.popupViews)) { delete l.popupViews; note('Saved popup views were unreadable and were dropped.') }
+    if (l.access !== undefined) { const a = cleanWho(l.access); if (a) l.access = a; else { delete l.access; note('The list of who can open the app was unreadable, so it follows the apps given in Settings → People.') } }
 
     const pageIds = new Set<string>(), blockIds = new Set<string>()
     const unique = (v: unknown, seen: Set<string>, what: string) => {
@@ -58,7 +60,7 @@ export const MIGRATIONS: Record<number, Step> = {
       if (!isObj(p)) { note('A page that was not readable was dropped.'); continue }
       p.id = unique(p.id, pageIds, 'page')
       if (typeof p.name !== 'string') { p.name = 'Page'; note('A page had no name.') }
-      if (p.roles !== undefined && !Array.isArray(p.roles)) delete p.roles
+      if (p.roles !== undefined) { const r = cleanWho(p.roles); if (r) p.roles = r; else { delete p.roles; note('A page had an unreadable list of who can see it, so it follows the app.') } }
       if (!Array.isArray(p.blocks)) { p.blocks = []; note('A page had no list of elements.') }
       const blocks: Obj[] = []
       for (const b of p.blocks) {

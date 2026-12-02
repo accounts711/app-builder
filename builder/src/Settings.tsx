@@ -1,10 +1,12 @@
 import { useEffect, useState } from 'react'
 import { copyApps, createUser, deleteConnection, deleteUser, getStorage, isDb, listConnections, listUsers, loadApps, makeDefaultConnection, ROLE_LABELS, saveConnection, setStorage, testConnection, testNocoHistory, updateUser } from './api'
 import type { ConnBody, ConnFull, ConnType, ProbeResult, SslMode, StorageInfo, UserInfo } from './api'
+import { allows, opensApp } from './access-core'
 import { DEMO } from './demo'
 import { ActivityLog } from './ActivityLog'
 import { askConfirm } from './dialogs'
 import { Link } from './router'
+import type { Who } from './types'
 
 type Draft = Required<Pick<ConnBody, 'type' | 'name' | 'url' | 'secret' | 'baseId' | 'headerName' | 'host' | 'database' | 'user' | 'schema'>> & { port: string; sslMode: SslMode; sslCa: string; friendlyNames: boolean; writable: boolean; pollSeconds: string }
 const NAMES: Record<ConnType, string> = { nocodb: 'My NocoDB', postgres: 'My Postgres', n8n: 'My n8n' }
@@ -261,7 +263,9 @@ function Storage({ list }: { list: ConnFull[] }) {
   )
 }
 
-function UserForm({ user, apps, onDone }: { user?: UserInfo; apps: { rowId: number; name: string }[]; onDone: (saved: boolean) => void }) {
+type AppChoice = { rowId: number; name: string; access?: Who[] }
+
+function UserForm({ user, apps, onDone }: { user?: UserInfo; apps: AppChoice[]; onDone: (saved: boolean) => void }) {
   const [username, setUsername] = useState(user?.username ?? '')
   const [password, setPassword] = useState('')
   const [show, setShow] = useState(false)
@@ -297,15 +301,22 @@ function UserForm({ user, apps, onDone }: { user?: UserInfo; apps: { rowId: numb
           <option value="supervisor">Supervisor</option>
           <option value="floor">Floor staff</option>
         </select>
-        <small>Pages can be limited to supervisors or floor staff in the builder (the 👁 menu next to a page's title).</small>
+        <small>Pages, apps, editing, forms and buttons can be limited to a role, or to named people, in the builder.</small>
       </label>
       <div className="stackl">
         <span className="lbl">Apps this person can open</span>
         <label className="check"><input type="checkbox" checked={all} onChange={(e) => setAll(e.target.checked)} />All apps (including ones you add later)</label>
+        {apps.some((a) => a.access) && <small className="hint">Apps marked “own list” decide for themselves who can open them, whatever is ticked here.</small>}
         {!all && (
           <div className="checklist">
             {apps.length === 0 && <small className="hint">No apps yet.</small>}
-            {apps.map((a) => (
+            {apps.map((a) => a.access ? (
+              // The app keeps its own list of who may open it (set in the builder): it decides, so there is nothing to tick here.
+              <label key={a.rowId} className="check" title="This app has its own list of who can open it. Change it in the app's “Who can open” menu in the builder.">
+                <input type="checkbox" checked={opensApp({ username: user?.username ?? username.trim().toLowerCase(), role, apps: [] }, a)} disabled readOnly />{a.name}
+                <small className="mute"> own list{allows(a.access, role, user?.username ?? username.trim().toLowerCase()) ? ' · this person is on it' : ' · not on it'}</small>
+              </label>
+            ) : (
               <label key={a.rowId} className="check">
                 <input type="checkbox" checked={picked.includes(a.rowId)} onChange={(e) => setPicked(e.target.checked ? [...picked, a.rowId] : picked.filter((x) => x !== a.rowId))} />{a.name}
               </label>
@@ -325,20 +336,25 @@ function UserForm({ user, apps, onDone }: { user?: UserInfo; apps: { rowId: numb
 
 function People() {
   const [users, setUsers] = useState<UserInfo[]>()
-  const [apps, setApps] = useState<{ rowId: number; name: string }[]>([])
+  const [apps, setApps] = useState<AppChoice[]>([])
   const [form, setForm] = useState<{ user?: UserInfo }>()
   const [err, setErr] = useState('')
   const load = () => { listUsers().then(setUsers).catch((e) => setErr(String(e.message ?? e))) }
   useEffect(() => {
     load()
-    loadApps().then((a) => setApps(a.map((x) => ({ rowId: x.rowId!, name: x.layout.name })))).catch(() => {})
+    loadApps().then((a) => setApps(a.map((x) => ({ rowId: x.rowId!, name: x.layout.name, access: x.layout.access })))).catch(() => {})
   }, [])
-  const appNames = (u: UserInfo) => (u.apps === 'all' ? 'All apps' : u.apps.length === 0 ? 'No apps yet' : u.apps.map((id) => apps.find((a) => a.rowId === id)?.name ?? `#${id}`).join(', '))
+  // The apps this person can really open: the ones given to them here, unless an app keeps its own list of who may open it.
+  const appNames = (u: UserInfo) => {
+    if (apps.length === 0) return u.apps === 'all' ? 'All apps' : u.apps.length === 0 ? 'No apps yet' : u.apps.map((id) => `#${id}`).join(', ')
+    const open = apps.filter((a) => opensApp(u, a))
+    return open.length === 0 ? 'No apps yet' : open.length === apps.length ? 'All apps' : open.map((a) => a.name).join(', ')
+  }
 
   return (
     <section className="setsec">
       <h2>People (supervisors and floor staff)</h2>
-      <p className="hint">Add the people who can sign in, choose their role and which apps they can open. You set their passwords here; they can't change them. Page access is set in the builder.</p>
+      <p className="hint">Add the people who can sign in, choose their role and which apps they can open. You set their passwords here; they can't change them. In the builder you can also limit an app, a page, editing, a form or a button to a role or to named people.</p>
       {err && <div className="probe bad">✗ {err}</div>}
       {users && users.length === 0 && <p className="hint">Nobody yet.</p>}
       {users?.map((u) => (

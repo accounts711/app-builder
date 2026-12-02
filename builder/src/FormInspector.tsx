@@ -2,7 +2,8 @@ import { useState } from 'react'
 import { isDb } from './api'
 import type { ConnInfo } from './api'
 import { isFormColumn, labelOf, newFormField, widgetOf } from './form-core'
-import type { Block, BlockConfig, ColumnMeta, FormConfig, FormField, PageRole, TableMeta } from './types'
+import type { Block, BlockConfig, ColumnMeta, FormConfig, FormField, TableMeta } from './types'
+import { WhoPicker } from './Who'
 
 function FieldCard({ f, col, index, count, twoCols, onChange, onMove, onRemove }: {
   f: FormField; col?: ColumnMeta; index: number; count: number; twoCols: boolean
@@ -65,8 +66,6 @@ export function FormInspector({ block, columns, blockTables, conns, onChange }: 
   const dbs = conns.filter((x) => isDb(x.type))
   const defaultDb = dbs.find((x) => x.isDefault)
   const conn = block.connectionId ? conns.find((x) => x.id === block.connectionId) : defaultDb
-  const roles = form.roles ?? []
-  const toggle = (r: PageRole, on: boolean) => set({ roles: on ? [...roles, r] : roles.filter((x) => x !== r) })
   const usable = columns.filter(isFormColumn)
   const used = new Set(form.fields.map((f) => f.field))
   const left = usable.filter((x) => !used.has(x.title))
@@ -125,10 +124,9 @@ export function FormInspector({ block, columns, blockTables, conns, onChange }: 
             <summary>Who can add records</summary>
             <div className="stack">
               <small>Admins always can.</small>
-              <label className="check"><input type="checkbox" checked={roles.includes('supervisor')} onChange={(e) => toggle('supervisor', e.target.checked)} />Supervisors</label>
-              <label className="check"><input type="checkbox" checked={roles.includes('floor')} onChange={(e) => toggle('floor', e.target.checked)} />Floor staff</label>
+              <WhoPicker value={form.roles ?? []} onChange={(roles) => set({ roles })} />
               {conn && !conn.writable && <div className="probe bad">This database connection is read only. Turn on “Allow editing” for it in Settings, or nobody can add records.</div>}
-              <small>The server checks this on every save, so only the people ticked here can add records, and only to the fields above.</small>
+              <small>The server checks this on every save, so only the roles and people ticked here can add records, and only to the fields above.</small>
             </div>
           </details>
         </>

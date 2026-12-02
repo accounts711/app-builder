@@ -15,8 +15,8 @@ export const DEFAULT_COLOR = '#166ee1'
 export const DEFAULT_ICON = '📋'
 
 /** The finished app, as people use it: coloured left nav, page title, element canvas. Used by the app screen and by Preview. */
-export function AppFrame({ layout, pageId, onPage, pageTo, actions, footer, appId, role, draft, idleOut }: {
-  layout: AppLayout; pageId?: string; appId?: number; role?: Role; draft?: boolean
+export function AppFrame({ layout, pageId, onPage, pageTo, actions, footer, appId, role, user, draft, idleOut }: {
+  layout: AppLayout; pageId?: string; appId?: number; role?: Role; user?: string; draft?: boolean
   idleOut?: boolean                   // the finished app: a screen left alone times out (not in Preview)
   onPage?: (id: string) => void       // preview: switch page in memory
   pageTo?: (id: string) => string     // deployed: real URLs
@@ -35,7 +35,7 @@ export function AppFrame({ layout, pageId, onPage, pageTo, actions, footer, appI
   }
 
   return (
-    <EditCtx.Provider value={{ appId, role }}>
+    <EditCtx.Provider value={{ appId, role, user }}>
     <div className="frame" style={{ ['--iface' as string]: layout.color || DEFAULT_COLOR }}>
       <nav className="appnav">
         <div className="nav-head">

@@ -101,7 +101,7 @@ sign-in. `docker compose ps` should say **healthy**.
 | --- | --- |
 | **Admin** (the shared `EDITOR_PASSWORD`) | build and publish apps, change Settings, add people, read the activity log, see everything |
 | **Supervisor** | open the apps they are given; do more only where an admin allowed it per element (edit fields, add records via forms, press buttons that change records) |
-| **Floor staff** | the same, but a more limited role; each page, form, edit and button lists which roles may use it |
+| **Floor staff** | the same, but a more limited role; each page, form, edit and button lists which roles, **or which named people**, may use it |
 
 Create them either way:
 
@@ -114,9 +114,12 @@ Create them either way:
   Use passwords of **12+ characters** (the app only enforces 4). Give people their password securely; **people cannot change it themselves**:
   an admin resets it in Settings → People, which also signs that person out everywhere. Disabling or removing someone signs them out at once.
 
-**What people can see.** Non-admins only ever see **published** apps, and only the pages their role may see. In the builder, the 👁 button
-next to a page title chooses who sees that page (Supervisors, Floor staff, both, or "Admins only" for pages you are still building). The server
-enforces this on every request; hiding something on the screen is not the only protection.
+**What people can see.** Non-admins only ever see **published** apps, and only the pages they may see. In the builder an admin can limit a page
+(the 👁 button next to its title), a whole app (**Who can open this app**, top bar), editing, a form or a button to a **role** (all supervisors, all
+floor staff) and/or to **named people**; a named person gets in whatever their role. By default an app opens for the people it was given to in
+Settings → People; an app with its own list ("own list" in Settings → People) lets in exactly that list instead. These lists belong to the app and take
+effect when the admin publishes. Removing a person in Settings takes their name off every list, so a new person with the same username starts with
+nothing. The server enforces all of this on every request; hiding something on the screen is not the only protection.
 
 **Rotating the admin password later:** edit `EDITOR_PASSWORD` in `.env.local`, then
 `docker compose -f docker-compose.yml -f docker-compose.https.yml up -d --force-recreate` (the container only reads it at start).

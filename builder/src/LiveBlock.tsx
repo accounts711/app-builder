@@ -132,7 +132,7 @@ function KnownLiveBlock({ block, pageName, popupViews, edit, onRows, getRows }: 
       setOpen((o) => (o && o[keyField] === key ? { ...o, ...row } : o))
     },
   }), [block.id, keyField])
-  const allowed = !edit && ctx.appId != null && canEditBlock(block, ctx.role)
+  const allowed = !edit && ctx.appId != null && canEditBlock(block, ctx.role, ctx.user)
   const editing = allowed ? makeEditApi(block, cols, (r, f, v) => save(r, f, v, 'grid'), 'grid') : undefined
   const popupEditing = allowed ? makeEditApi(block, cols, (r, f, v) => save(r, f, v, 'popup'), 'popup') : undefined
 

@@ -13,6 +13,7 @@ import { remember } from './memo.mjs'
 import * as pgdb from './pgdb.mjs'
 import { callAllowed, identityHeaders, injectShim, messagePage, normPath, portalCsp, scanHtml } from './portal.mjs'
 import { createUsers } from './users.mjs'
+import { appOpens, forget, listAllows, pageAllows, scrubFor, tidyAccess } from './access.mjs'
 import { createAudit, KIND_GROUPS, toCsv } from './audit.mjs'
 import { fetchNocoHistory, mergeHistory } from './nocoaudit.mjs'
 
@@ -277,6 +278,7 @@ async function saveApp({ rowId, layout, mode = 'publish' }) {
   const b = await backend()
   const cur = rowId != null ? (await allApps(true)).find((a) => a.rowId === rowId) : undefined
   if (mode !== 'discard' && (!layout || typeof layout !== 'object' || !Array.isArray(layout.pages))) throw fail(400, 'Invalid layout')
+  if (mode !== 'discard') tidyAccess(layout)
 
   let stored
   if (mode === 'publish') stored = stripMeta(layout)
@@ -304,6 +306,23 @@ async function allApps(fresh = false) {
   appsCache = { at: Date.now(), list }
   return list
 }
+/** Takes a removed person's name off every list in every app (published and draft). Returns how many apps changed. Never stops the removal itself. */
+async function forgetPerson(username) {
+  let n = 0
+  try {
+    const b = await backend()
+    for (const a of await allApps(true)) {
+      const live = forget(a.layout, username), draft = a.draft ? forget(a.draft, username) : undefined
+      if (!live.changed && !draft?.changed) continue
+      const stored = { ...live.value, ...(draft ? { draft: draft.value } : {}), ...(a.published ? {} : { unpublished: true }) }
+      await b.update(a.rowId, String(stored.name || 'App'), JSON.stringify(stored))
+      n++
+    }
+    if (n) dropAppsCache()
+  } catch (e) { console.error('Could not take a removed person off the access lists:', e.message) }
+  return n
+}
+
 /** What everyone except admins can see: published apps only, never drafts. */
 const publishedOnly = (apps) => apps.filter((a) => a.published).map(({ rowId, layout }) => ({ rowId, layout, published: true }))
 
@@ -311,8 +330,8 @@ const publishedOnly = (apps) => apps.filter((a) => a.published).map(({ rowId, la
 function visibleTo(user, apps) {
   const out = []
   for (const a of apps) {
-    if (user.apps !== 'all' && !(user.apps ?? []).includes(a.rowId)) continue
-    const pages = a.layout.pages.filter((pg) => !Array.isArray(pg.roles) || pg.roles.includes(user.role))
+    if (!appOpens(user, a)) continue                       // the app's own list of people, or the apps given in Settings -> People
+    const pages = a.layout.pages.filter((pg) => pageAllows(pg, user)) // a page's list can name roles and people
     if (pages.length) out.push({ ...a, layout: { ...a.layout, pages } })
   }
   return out
@@ -500,7 +519,7 @@ async function editRecord(who, body) {
     rule = { editable: !!cfg.editable, roles: cfg.editRoles ?? [], chosen, legacyLocked: new Set((cfg.columns ?? []).filter((c) => c.readOnly).map((c) => c.field)), tableId: block.tableId, connectionId: block.connectionId, label: block.title, where }
   }
   if (!rule.editable) throw fail(403, 'Editing is not turned on for this block.')
-  if (who.role !== 'editor' && !rule.roles.includes(who.role)) throw fail(403, 'You are not allowed to edit here.')
+  if (who.role !== 'editor' && !listAllows(rule.roles, who)) throw fail(403, 'You are not allowed to edit here.')
   const conn = store.resolve('database', rule.connectionId)
   if (!conn) throw fail(503, 'That database connection no longer exists.')
   if (!conn.writable) throw fail(403, 'Editing is switched off for this database connection. An admin can allow it in Settings.')
@@ -571,7 +590,7 @@ async function runRecordAction(who, body) {
   const view = holder.recordViewId ? layout?.popupViews?.find((v) => v.id === holder.recordViewId) : undefined
   const btn = [...(view?.actions ?? []), ...(holder.actions ?? [])].find((a) => a && a.id === String(buttonId) && a.kind === 'update')
   if (!btn) throw fail(404, 'That button was not found (it may have been changed or removed).')
-  if (who.role !== 'editor' && !(btn.roles ?? []).includes(who.role)) throw fail(403, 'You are not allowed to use this button.')
+  if (who.role !== 'editor' && !listAllows(btn.roles, who)) throw fail(403, 'You are not allowed to use this button.')
   const sets = (Array.isArray(btn.set) ? btn.set : []).filter((s) => s && typeof s.field === 'string' && s.field)
   if (!sets.length) throw fail(400, 'This button does not change any field yet.')
   if (!tableId) throw fail(400, 'That table has not been chosen yet.')
@@ -734,7 +753,7 @@ async function createRecord(who, body) {
   const { block } = found
   const form = block.type === 'form' ? block.config?.form : undefined
   if (!form || !Array.isArray(form.fields)) throw fail(403, 'This element is not a form.')
-  if (who.role !== 'editor' && !(form.roles ?? []).includes(who.role)) throw fail(403, 'You are not allowed to add records here.')
+  if (who.role !== 'editor' && !listAllows(form.roles, who)) throw fail(403, 'You are not allowed to add records here.')
   const conn = store.resolve('database', block.connectionId)
   if (!conn) throw fail(503, 'That database connection no longer exists.')
   if (!conn.writable) throw fail(403, 'Adding records is switched off for this database connection. An admin can allow it in Settings.')
@@ -1024,7 +1043,13 @@ const server = createServer(async (req, res) => {
           audit({ kind: 'user', action: 'change person', who: whoName(who), role, target: target.toLowerCase(), detail: changed })
           return json(res, 200, { ok: true })
         }
-        if (m && req.method === 'DELETE') { const target = decodeURIComponent(m[1]); users.remove(target); audit({ kind: 'user', action: 'remove person', who: whoName(who), role, target: target.toLowerCase() }); return json(res, 200, { ok: true }) }
+        if (m && req.method === 'DELETE') {
+          const target = decodeURIComponent(m[1])
+          users.remove(target)
+          const cleaned = await forgetPerson(target)   // their name comes off every list, so a new person with the same username inherits nothing
+          audit({ kind: 'user', action: 'remove person', who: whoName(who), role, target: target.toLowerCase(), ...(cleaned ? { detail: { removedFromApps: cleaned } } : {}) })
+          return json(res, 200, { ok: true })
+        }
         return json(res, 404, { error: 'Not found' })
       }
 
@@ -1141,7 +1166,9 @@ const server = createServer(async (req, res) => {
         if (req.method === 'GET') {
           const apps = await allApps(role === 'editor')
           if (role === 'editor') return json(res, 200, apps)
-          return json(res, 200, who.user ? visibleTo(who.user, publishedOnly(apps)) : publishedOnly(apps))
+          if (!who.user) return json(res, 200, publishedOnly(apps))
+          // People only learn their own name from the lists, never who else is on them or the app's own list.
+          return json(res, 200, visibleTo(who.user, publishedOnly(apps)).map((a) => ({ ...a, layout: scrubFor(a.layout, who.user) })))
         }
         if (req.method === 'PUT') {
           if (role !== 'editor') return json(res, 403, { error: 'Editors only' })

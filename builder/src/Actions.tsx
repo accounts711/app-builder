@@ -7,7 +7,8 @@ import { askConfirm } from './dialogs'
 import { ActionCtx, EditCtx, isEditableType } from './editing'
 import { checkN8n, notify, runAction, webhookPath } from './n8n'
 import { getColumns } from './nocodb'
-import type { ActionButton, Block, BlockConfig, ColumnMeta, NcRecord, PageRole } from './types'
+import type { ActionButton, Block, BlockConfig, ColumnMeta, NcRecord } from './types'
+import { WhoPicker } from './Who'
 
 const blankButton = (): ActionButton => ({ id: uid(), label: 'Run automation', webhook: '' })
 
@@ -21,7 +22,7 @@ function UpdateBtn({ button, block, row, disabled }: { button: ActionButton; blo
   const ctx = useContext(EditCtx)
   const scope = useContext(ActionCtx)
   const [busy, setBusy] = useState(false)
-  if (!canPress(button, ctx.role)) return null // the server refuses anyone else; there is no point showing it
+  if (!canPress(button, ctx.role, ctx.user)) return null // the server refuses anyone else; there is no point showing it
   const fits = holds(button.onlyWhen, row)
   const title = !fits ? `Only works when ${conditionText(button.onlyWhen)}` : ctx.appId == null ? 'Works in the finished app and in Preview' : summary(button)
   return (
@@ -126,8 +127,6 @@ function UpdateCfg({ a, cols, upd }: { a: ActionButton; cols: ColumnMeta[]; upd:
   const usable = cols.filter(isEditableType)
   const used = new Set(set.map((x) => x.field))
   const left = usable.filter((c) => !used.has(c.title))
-  const roles = a.roles ?? []
-  const toggle = (r: PageRole, on: boolean) => upd({ roles: on ? [...roles, r] : roles.filter((x) => x !== r) })
   const when = a.onlyWhen
   const need = !when?.op || (OPS.find((o) => o.op === when.op)?.needsValue ?? true)
   const initial = (c: ColumnMeta) => (c.uidt === 'Checkbox' ? 'true' : c.uidt === 'Date' ? 'today' : '')
@@ -165,8 +164,7 @@ function UpdateCfg({ a, cols, upd }: { a: ActionButton; cols: ColumnMeta[]; upd:
       </fieldset>
       <div className="stack">
         <small>Who may press it (admins always can)</small>
-        <label className="check"><input type="checkbox" checked={roles.includes('supervisor')} onChange={(e) => toggle('supervisor', e.target.checked)} />Supervisors</label>
-        <label className="check"><input type="checkbox" checked={roles.includes('floor')} onChange={(e) => toggle('floor', e.target.checked)} />Floor staff</label>
+        <WhoPicker value={a.roles ?? []} onChange={(roles) => upd({ roles })} />
       </div>
       <small>It writes straight to the database (the connection must allow editing, in Settings) and is noted in the activity log and the record’s history. It works even if the field itself is not editable in the table.</small>
     </div>

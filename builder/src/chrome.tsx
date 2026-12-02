@@ -3,7 +3,9 @@ import type { ReactNode } from 'react'
 import { COLORS, ELEMENT_GROUPS, ICONS, TEMPLATES, buildTemplate } from './elements'
 import { getColumns } from './nocodb'
 import { BLOCK_LABELS } from './types'
-import type { Block, BlockType, PageRole, PortalConfig, TableMeta } from './types'
+import { appLabel, pageLabel } from './access-core'
+import type { Block, BlockType, PortalConfig, TableMeta, Who } from './types'
+import { WhoPicker } from './Who'
 
 function useOutside(onClose: () => void) {
   const ref = useRef<HTMLDivElement>(null)
@@ -116,24 +118,40 @@ export function IdentityPicker({ color, icon, idleMinutes, onChange }: { color: 
   )
 }
 
-/** "Who can see this page" control shown next to the page title in the builder. */
-export function AccessMenu({ roles, onChange }: { roles?: PageRole[]; onChange: (r?: PageRole[]) => void }) {
+/** "Who can see this page" control shown next to the page title in the builder. No list = everyone who can open the app. */
+export function AccessMenu({ roles, onChange }: { roles?: Who[]; onChange: (r?: Who[]) => void }) {
   const [open, setOpen] = useState(false)
-  const has = (r: PageRole) => !roles || roles.includes(r)
-  const toggle = (r: PageRole, on: boolean) => {
-    const next = (['supervisor', 'floor'] as PageRole[]).filter((x) => (x === r ? on : has(x)))
-    onChange(next.length === 2 ? undefined : next)
-  }
-  const label = !roles ? '👁 Everyone' : roles.length === 0 ? '🔒 Admins only' : roles.includes('supervisor') ? '🔒 Supervisors' : '🔒 Floor staff'
   return (
     <div className="rel">
-      <button className="accessbtn" onClick={(e) => { e.stopPropagation(); setOpen(!open) }} title="Who can see this page">{label}</button>
+      <button className="accessbtn" onClick={(e) => { e.stopPropagation(); setOpen(!open) }} title="Who can see this page">{pageLabel(roles)}</button>
       {open && (
-        <Popover onClose={() => setOpen(false)} className="down right">
+        <Popover onClose={() => setOpen(false)} className="down right wide">
           <div className="pop-title">Who can see this page</div>
-          <label className="check pop-check"><input type="checkbox" checked={has('supervisor')} onChange={(e) => toggle('supervisor', e.target.checked)} />Supervisors</label>
-          <label className="check pop-check"><input type="checkbox" checked={has('floor')} onChange={(e) => toggle('floor', e.target.checked)} />Floor staff</label>
-          <small className="hint pad-s">Admins always see every page. Which <b>apps</b> each person can open is set in Settings → People.</small>
+          <label className="check pop-check"><input type="radio" name="page-who" checked={!roles} onChange={() => onChange(undefined)} />Everyone who can open the app</label>
+          <label className="check pop-check"><input type="radio" name="page-who" checked={!!roles} onChange={() => onChange(roles ?? [])} />Only some people</label>
+          {roles && <WhoPicker value={roles} onChange={onChange} />}
+          {roles && roles.length === 0 && <small className="hint pad-s">Nobody is ticked, so only admins can see this page.</small>}
+          <small className="hint pad-s">Admins always see every page. Named people get in whatever their role. Takes effect when you publish.</small>
+        </Popover>
+      )}
+    </div>
+  )
+}
+
+/** "Who can open this app" control in the builder's top bar. No list = the apps each person was given in Settings → People. */
+export function AppAccessMenu({ access, onChange }: { access?: Who[]; onChange: (a?: Who[]) => void }) {
+  const [open, setOpen] = useState(false)
+  return (
+    <div className="rel">
+      <button className="accessbtn solid" onClick={() => setOpen(!open)} title="Who can open this app">{appLabel(access)}</button>
+      {open && (
+        <Popover onClose={() => setOpen(false)} className="down right wide">
+          <div className="pop-title">Who can open this app</div>
+          <label className="check pop-check"><input type="radio" name="app-who" checked={!access} onChange={() => onChange(undefined)} />Whoever I give it to in Settings → People</label>
+          <label className="check pop-check"><input type="radio" name="app-who" checked={!!access} onChange={() => onChange(access ?? [])} />Only the people and roles I pick here</label>
+          {access && <WhoPicker value={access} onChange={onChange} />}
+          {access && access.length === 0 && <small className="hint pad-s">Nobody is ticked, so only admins can open this app.</small>}
+          <small className="hint pad-s">{access ? 'For this app the list above decides, even for people who were given all apps in Settings.' : 'Each person’s apps are set in Settings → People.'} Admins can always open it. Takes effect when you publish.</small>
         </Popover>
       )}
     </div>

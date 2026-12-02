@@ -24,7 +24,7 @@ export interface ActionButton {
   label: string
   webhook: string            // n8n webhook path, e.g. /webhook/abc-123 (host comes from N8N_URL). Empty for update buttons.
   set?: { field: string; value: string }[]   // update: the fields to change and their new values ("today" works for date fields)
-  roles?: PageRole[]         // update: who may press it besides admins (the server checks)
+  roles?: Who[]              // update: who may press it besides admins: roles and/or named people (the server checks)
   onlyWhen?: ButtonCondition // update: only works on records that meet this
   color?: string
   confirm?: string           // if set, asks this question before sending
@@ -129,7 +129,7 @@ export interface BlockConfig {
   sendFrom?: string          // 'button' block: id of a block whose visible rows are sent along
   filterBar?: BarFilter[]    // viewer-facing filters above the block
   editable?: boolean         // people may edit records (double-click a value)
-  editRoles?: PageRole[]     // which roles may edit (admins always can)
+  editRoles?: Who[]          // which roles and named people may edit (admins always can)
   editFields?: string[]      // fields editable in the block itself (grid cells). Missing = every editable field except `readOnly` columns (older apps)
   popupEditFields?: string[] // fields editable in the record popup. Missing = same as editFields
   history?: boolean          // record review: show each record's edit history (who changed what) on the side, like a chat
@@ -213,7 +213,7 @@ export interface FormField {
 }
 export interface FormConfig {
   fields: FormField[]
-  roles?: PageRole[]         // who may add records (admins always can)
+  roles?: Who[]              // which roles and named people may add records (admins always can)
   columns?: 1 | 2
   intro?: string             // text above the fields
   submitLabel?: string       // default "Add record"
@@ -249,7 +249,7 @@ export interface ReviewSource {
   record?: RecordLayout      // this table's own record view for the panel on the right (designed with the popup layout editor)
   actions?: ActionButton[]   // n8n buttons the record view can place
   editable?: boolean         // people may edit this table's records in the record panel (double-click a value)
-  editRoles?: PageRole[]     // which roles may edit (admins always can)
+  editRoles?: Who[]          // which roles and named people may edit (admins always can)
   editFields?: string[]      // the fields that may be edited. Nothing is editable until fields are ticked.
   editStyle?: 'plain' | 'box' // 'box' = editable values in the record panel look like text boxes and open with one click
   recordViewId?: string      // OR a saved popup layout shared with other elements (wins over `record`)
@@ -326,6 +326,8 @@ export interface Block {
 }
 
 export type PageRole = 'supervisor' | 'floor'
+/** One entry of an audience list: a whole role, or one named person as 'user:sam'. A person gets in if their role OR their name is on the list. */
+export type Who = PageRole | `user:${string}`
 
 /** A portal page: your own HTML (served by an n8n webhook, or pasted in) shown in a sandbox. */
 export interface PortalConfig {
@@ -342,7 +344,7 @@ export interface Page {
   id: string
   name: string
   group?: string             // side bar heading this page sits under (pages with the same heading are shown together; missing = no heading)
-  roles?: PageRole[]         // who can see this page (missing = everyone). Admins always see every page.
+  roles?: Who[]              // who can see this page: roles and/or named people (missing = everyone who can open the app). Admins always see every page.
   blocks: Block[]            // elements on the page (empty on a portal page)
   portal?: PortalConfig      // set = this is a portal page, not a page of elements
 }
@@ -360,6 +362,7 @@ export interface AppLayout {
   name: string
   color?: string             // interface colour, shown in the nav and on the app card
   icon?: string              // emoji shown next to the name
+  access?: Who[]             // who can open this app: exactly these roles and people, whatever apps they were given in Settings (missing = the apps given to each person there; empty = admins only)
   idleMinutes?: number       // a screen left untouched this long times out and stops checking for updates (missing = 5, 0 = never)
   pages: Page[]
   popupViews?: PopupView[]   // saved popup layouts, reusable across blocks and pages

@@ -1,6 +1,7 @@
 import { useContext, useEffect, useId, useMemo, useState } from 'react'
 import type { FormEvent } from 'react'
 import { createRecord } from './api'
+import { allows } from './access-core'
 import { EditCtx } from './editing'
 import { initialValues, labelOf, missingFields, stepOf, validate, valuesToSend, widgetOf } from './form-core'
 import { getColumns } from './nocodb'
@@ -63,7 +64,7 @@ export function FormBlock({ block }: { block: Block }) {
 
   const shown = useMemo(() => (cfg?.fields ?? []).filter((f) => !f.hidden && cols.some((c) => c.title === f.field)), [cfg?.fields, cols])
   const missing = missingFields(cfg, cols)
-  const canUse = ctx.appId != null && !!ctx.role && (ctx.role === 'editor' || ((ctx.role === 'supervisor' || ctx.role === 'floor') && !!cfg?.roles?.includes(ctx.role)))
+  const canUse = ctx.appId != null && !!ctx.role && (ctx.role === 'editor' || ((ctx.role === 'supervisor' || ctx.role === 'floor') && allows(cfg?.roles, ctx.role, ctx.user)))
 
   if (!block.tableId) return <div className="empty">Pick a table in the inspector →</div>
   if (loadErr) return <div className="empty err">{loadErr}</div>

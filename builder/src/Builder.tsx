@@ -3,7 +3,7 @@ import { Toasts } from './Actions'
 import { loadApps, saveApp } from './api'
 import { AppFrame, DEFAULT_COLOR, DEFAULT_ICON } from './AppFrame'
 import { askChoice, askConfirm, askText } from './dialogs'
-import { AccessMenu, ElementMenu, IdentityPicker, TemplateMenu } from './chrome'
+import { AccessMenu, AppAccessMenu, ElementMenu, IdentityPicker, TemplateMenu } from './chrome'
 import { uid } from './data'
 import { newBlock } from './elements'
 import { LAYOUT_VERSION } from './portable'
@@ -162,6 +162,7 @@ export function Builder({ appId }: { appId: number | 'new' }) {
         </div>
         <span className={'status' + (status.startsWith('⚠') ? ' bad' : '')}>{status}{dirty ? (status ? ' · ' : '') + 'Unsaved changes' : ''}</span>
         {loaded && <span className={'pubchip ' + state} title={state === 'live' ? 'Everyone with access sees this version' : state === 'changes' ? 'People still see the last published version' : 'Only admins can see this app until you publish it'}>{stateLabel}</span>}
+        {loaded && <AppAccessMenu access={app.layout.access} onChange={(access) => editLayout({ access })} />}
         {app.rowId != null && (
           <Link to={`/app/${app.rowId}`} className="btn" onNavigate={leave}>Open app ↗</Link>
         )}

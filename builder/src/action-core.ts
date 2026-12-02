@@ -1,4 +1,5 @@
-// Pure helpers for "update" buttons (buttons that change the record itself, no n8n). No imports at run time, so tests can load this file directly.
+// Pure helpers for "update" buttons (buttons that change the record itself, no n8n). Only other pure files at run time, so tests can load this file directly.
+import { allows } from './access-core.ts'
 import type { ActionButton, ButtonCondition, NcRecord } from './types'
 
 export const OPS: { op: ButtonCondition['op']; label: string; needsValue: boolean }[] = [
@@ -23,10 +24,10 @@ export function holds(cond: ButtonCondition | undefined, row: NcRecord): boolean
 
 export const isUpdate = (b: ActionButton) => b.kind === 'update'
 
-/** Who sees an update button: admins and the roles ticked on it. Before anyone has signed in (the builder canvas) it shows. */
-export function canPress(b: ActionButton, role?: string): boolean {
+/** Who sees an update button: admins, and the roles and named people ticked on it. Before anyone has signed in (the builder canvas) it shows. */
+export function canPress(b: ActionButton, role?: string, user?: string): boolean {
   if (!isUpdate(b) || !role || role === 'editor') return true
-  return (b.roles ?? []).some((r) => r === role)
+  return allows(b.roles, role, user)
 }
 
 /** "Status → Paid, Paid on → today": what pressing the button does, in a line. */

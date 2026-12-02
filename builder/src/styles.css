@@ -419,7 +419,7 @@ button.danger:hover { background: #c92a2a; }
 .dialog h3 { text-transform: none; }
 
 /* people, page access */
-.accessbtn { font-size: 13px; padding: 4px 10px; border-radius: 999px; color: var(--mute); background: transparent; }
+.accessbtn { font-size: 13px; padding: 4px 10px; border-radius: 999px; color: var(--mute); background: transparent; white-space: nowrap; }
 .navlock { font-size: 11px; opacity: .7; }
 .pop-check { display: flex; align-items: center; gap: 8px; padding: 6px 10px; border-radius: 6px; cursor: pointer; font-size: 14px; }
 .pop-check:hover { background: color-mix(in srgb, var(--accent) 9%, transparent); }
@@ -817,3 +817,14 @@ em.rv-hto { font-weight: 400; color: var(--mute); background: transparent; }
 .idle-icon { font-size: 28px; }
 .idle-select { width: 100%; margin: 2px 0 4px; }
 .idle-card h2 { text-transform: none; letter-spacing: normal; font-weight: 700; color: var(--ink); }
+
+/* who can see / open / edit: roles plus named people */
+.popover.wide { width: 330px; }
+.accessbtn.solid { border: 1px solid var(--line); color: var(--ink); background: var(--panel); }
+.whopick { display: flex; flex-direction: column; gap: 2px; padding: 2px 0 4px; }
+.who-people { display: flex; flex-direction: column; gap: 6px; padding: 6px 10px 2px; }
+.who-find { font-size: 13px; padding: 5px 8px; }
+.who-list { max-height: 160px; }
+.who-gone { color: var(--mute); font-size: 13px; text-decoration: line-through; }
+.who-gone small { text-decoration: none; }
+.who-people .lbl { color: var(--mute); font-size: 12px; }

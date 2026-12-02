@@ -500,6 +500,114 @@ test('record buttons: a button changes the record under its own rules, with no n
   rows.splice(rows.indexOf(row), 1)
 })
 
+test('specific people: pages, apps, edits, buttons and forms can name a person, not just a role', async () => {
+  assert.equal((await admin('POST', '/api/users', { username: 'pat', password: 'pat-pass', role: 'floor', apps: [] })).status, 200)       // floor staff, no apps given in People
+  assert.equal((await admin('POST', '/api/users', { username: 'quinn', password: 'quinn-pass', role: 'supervisor', apps: [] })).status, 200)
+  const pat = client(), quinn = client()
+  assert.equal((await pat('POST', '/api/login', { username: 'pat', password: 'pat-pass' })).status, 200)
+  assert.equal((await quinn('POST', '/api/login', { username: 'quinn', password: 'quinn-pass' })).status, 200)
+  const publish = async (layout) => { const r = await admin('PUT', '/api/apps', { mode: 'publish', layout: { version: 2, popupViews: [], ...layout } }); assert.equal(r.status, 200, r.text); return r.json.Id ?? r.json.rowId ?? r.json.id }
+  const grid = (id, tableId, config = {}) => ({ id, type: 'grid', title: id, span: 12, connectionId: connId, tableId, config })
+  const seen = async (c, id) => { const a = (await c('GET', '/api/apps')).json.find((x) => x.rowId === id); return a ? a.layout.pages.map((p) => p.id).sort() : null }
+  const made = []
+
+  // Pages: a list can hold roles and people together; a person on it gets in whatever their role.
+  const pagesApp = await publish({ name: 'People pages', pages: [
+    { id: 'open', name: 'Open', blocks: [grid('g0', 'orders')] },
+    { id: 'pat-only', name: 'Pat only', roles: ['user:pat'], blocks: [grid('g1', 'orders')] },
+    { id: 'mixed', name: 'Mixed', roles: ['supervisor', 'user:pat'], blocks: [grid('g2', 'orders')] },
+    { id: 'nobody', name: 'Admins', roles: [], blocks: [grid('g3', 'orders')] },
+  ] })
+  made.push(pagesApp)
+  for (const c of [pat, quinn]) assert.equal(await seen(c, pagesApp), null, 'pat and quinn were given no apps yet: apps given in People decide')
+  assert.equal((await admin('PUT', '/api/users/pat', { apps: [pagesApp] })).status, 200)
+  assert.equal((await admin('PUT', '/api/users/quinn', { apps: [pagesApp] })).status, 200)
+  assert.deepEqual(await seen(pat, pagesApp), ['mixed', 'open', 'pat-only'])      // floor staff, but named
+  assert.deepEqual(await seen(quinn, pagesApp), ['mixed', 'open'])                // a supervisor, not named: only by role
+  assert.deepEqual(await seen(sup, pagesApp), ['mixed', 'open'])
+  assert.deepEqual(await seen(floor, pagesApp), ['open'])                         // floor staff, not named
+  // The admin pages stay admin only and the app's own screens say nothing about other people.
+  const patView = (await pat('GET', '/api/apps')).json.find((x) => x.rowId === pagesApp).layout
+  assert.deepEqual(patView.pages.find((p) => p.id === 'pat-only').roles, ['user:pat'])
+  await admin('PUT', '/api/apps', { mode: 'publish', layout: { version: 2, popupViews: [], name: 'People pages', pages: [{ id: 'x', name: 'X', roles: ['user:pat', 'user:quinn', 'floor'], blocks: [grid('g9', 'orders')] }] }, rowId: pagesApp })
+  assert.deepEqual((await pat('GET', '/api/apps')).json.find((x) => x.rowId === pagesApp).layout.pages[0].roles, ['user:pat', 'floor'], 'pat sees their own name, not quinn')
+
+  // Apps: an app with its own list lets in exactly that list, whatever was given in People.
+  const vip = await publish({ name: 'VIP', access: ['user:pat'], pages: [{ id: 'v', name: 'V', blocks: [grid('gv', 'vip_table')] }] })
+  const sups = await publish({ name: 'Supervisors', access: ['supervisor'], pages: [{ id: 's', name: 'S', blocks: [grid('gs', 'sup_table')] }] })
+  const none = await publish({ name: 'Locked', access: [], pages: [{ id: 'n', name: 'N', blocks: [grid('gn', 'none_table')] }] })
+  const plain = await publish({ name: 'Plain', pages: [{ id: 'pl', name: 'Pl', blocks: [grid('gp', 'plain_table')] }] })
+  made.push(vip, sups, none, plain)
+  assert.deepEqual(await seen(pat, vip), ['v'])             // pat has no apps in People, but is on the app's list
+  assert.equal(await seen(sup, vip), null)                  // sue has "all apps", but this app has its own list
+  assert.equal(await seen(floor, vip), null)
+  assert.equal(await seen(quinn, vip), null)
+  assert.deepEqual(await seen(quinn, sups), ['s'])          // a role on the list, no apps in People
+  assert.deepEqual(await seen(sup, sups), ['s'])
+  assert.equal(await seen(floor, sups), null)
+  assert.equal(await seen(pat, sups), null)
+  for (const c of [pat, quinn, sup, floor]) assert.equal(await seen(c, none), null, 'an empty list is admins only')
+  assert.equal(await seen(pat, plain), null)                // no list: apps given in People, as always
+  assert.deepEqual(await seen(sup, plain), ['pl'])
+  assert.ok((await admin('GET', '/api/apps')).json.find((a) => a.rowId === vip), 'admins see every app')
+  assert.ok(!JSON.stringify((await pat('GET', '/api/apps')).json).includes('"access"'), 'the lists are not sent to the people on them')
+  // The data of an app follows its audience.
+  const read = (c, t) => c('GET', `/nocodb/@${connId}/api/v2/tables/${t}/records`)
+  assert.notEqual((await read(pat, 'vip_table')).status, 403)
+  assert.equal((await read(sup, 'vip_table')).status, 403)
+  assert.equal((await read(floor, 'vip_table')).status, 403)
+  assert.notEqual((await read(quinn, 'sup_table')).status, 403)
+  assert.equal((await read(pat, 'sup_table')).status, 403)
+  assert.equal((await read(pat, 'none_table')).status, 403)
+
+  // Editing, buttons and forms name people the same way. Pat is floor staff and is NOT a supervisor.
+  rows.push({ Id: 60, Item: 'Person test', Qty: 1, Status: 'New' })
+  const act = { id: 'go', kind: 'update', label: 'Go', webhook: '', set: [{ field: 'Status', value: 'Ready' }], roles: ['user:pat'] }
+  const frm = { fields: [{ id: 'Item', field: 'Item' }], roles: ['user:pat'] }
+  const doing = await publish({ name: 'Doing', pages: [{ id: 'd', name: 'D', blocks: [
+    grid('ed', 'orders', { editable: true, editRoles: ['user:pat'], editFields: ['Qty'], actions: [act] }),
+    { id: 'fm', type: 'form', title: 'Add', span: 6, connectionId: connId, tableId: 'orders', config: { form: frm } }] }] })
+  made.push(doing)
+  for (const who of ['pat', 'quinn']) assert.equal((await admin('PUT', `/api/users/${who}`, { apps: [pagesApp, doing] })).status, 200)
+  assert.equal((await pat('PATCH', '/api/records', { appId: doing, blockId: 'ed', key: 60, changes: { Qty: 4 } })).status, 200)
+  assert.equal(rows.find((r) => r.Id === 60).Qty, 4)
+  assert.equal((await quinn('PATCH', '/api/records', { appId: doing, blockId: 'ed', key: 60, changes: { Qty: 5 } })).status, 403) // a supervisor, but not named
+  assert.equal((await sup('PATCH', '/api/records', { appId: doing, blockId: 'ed', key: 60, changes: { Qty: 5 } })).status, 403)
+  assert.equal((await pat('POST', '/api/records/action', { appId: doing, blockId: 'ed', buttonId: 'go', key: 60 })).status, 200)
+  assert.equal(rows.find((r) => r.Id === 60).Status, 'Ready')
+  assert.equal((await quinn('POST', '/api/records/action', { appId: doing, blockId: 'ed', buttonId: 'go', key: 60 })).status, 403)
+  const before = rows.length
+  assert.equal((await pat('POST', '/api/records', { appId: doing, blockId: 'fm', values: { Item: 'By pat' } })).status, 200)
+  assert.equal((await quinn('POST', '/api/records', { appId: doing, blockId: 'fm', values: { Item: 'By quinn' } })).status, 403)
+  assert.equal(rows.length, before + 1)
+  assert.equal(rows.at(-1).Item, 'By pat')
+  assert.ok(readAudit().some((a) => a.kind === 'record' && a.who === 'pat' && a.role === 'floor'), 'the change is recorded under the person')
+
+  // Saved lists are tidied: only roles and well-formed people, once each; anything else is dropped.
+  const tidy = await publish({ name: 'Tidy', access: ['user:pat', 'bogus', 'floor', 'floor', 'user:', 7, 'user:Not Valid'], pages: [{ id: 't', name: 'T', roles: 'everyone', blocks: [] }] })
+  made.push(tidy)
+  const stored = (await admin('GET', '/api/apps')).json.find((a) => a.rowId === tidy).layout
+  assert.deepEqual(stored.access, ['user:pat', 'floor']); assert.equal(stored.pages[0].roles, undefined)
+  const gone = await publish({ name: 'Not a list', access: 'everyone', pages: [{ id: 'q', name: 'Q', blocks: [] }] })
+  made.push(gone)
+  assert.equal((await admin('GET', '/api/apps')).json.find((a) => a.rowId === gone).layout.access, undefined)
+
+  // Removing a person takes their name off every list (published and draft), so a new person with that username inherits nothing.
+  assert.equal((await admin('POST', '/api/users', { username: 'gone', password: 'gone-pass', role: 'floor', apps: [] })).status, 200)
+  const listed = await publish({ name: 'Listed', access: ['user:gone', 'floor'], pages: [{ id: 'l', name: 'L', roles: ['user:gone', 'user:pat'], blocks: [] }] })
+  made.push(listed)
+  assert.equal((await admin('PUT', '/api/apps', { mode: 'draft', rowId: listed, layout: { version: 2, popupViews: [], name: 'Listed', access: ['user:gone'], pages: [{ id: 'l', name: 'L', roles: ['user:gone'], blocks: [] }] } })).status, 200)
+  assert.equal((await admin('DELETE', '/api/users/gone')).status, 200)
+  const after = (await admin('GET', '/api/apps')).json.find((a) => a.rowId === listed)
+  assert.deepEqual(after.layout.access, ['floor']); assert.deepEqual(after.layout.pages[0].roles, ['user:pat'])
+  assert.deepEqual(after.draft.access, []); assert.deepEqual(after.draft.pages[0].roles, [])
+  assert.equal(after.published, true)
+  assert.deepEqual(readAudit().reverse().find((a) => a.action === 'remove person' && a.target === 'gone').detail, { removedFromApps: 1 })
+
+  for (const id of made) assert.equal((await admin('DELETE', `/api/apps/${id}`)).status, 200)
+  rows.splice(rows.findIndex((r) => r.Id === 60), 1); rows.splice(rows.findIndex((r) => r.Item === 'By pat'), 1)
+})
+
 /** Opens the live event stream with a signed-in cookie and lets a test wait for what arrives on it. */
 async function openStream(cookie, keys) {
   const ac = new AbortController()
