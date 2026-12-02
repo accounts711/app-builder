@@ -1,4 +1,4 @@
-# NocoDB App Builder
+# Vibez App Builder
 
 Build Airtable-Interface-style apps on top of your self-hosted NocoDB, then use them in the browser. React only.
 
