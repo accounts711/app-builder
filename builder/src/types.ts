@@ -280,7 +280,8 @@ export interface CalRule { field: string; op: FilterOp; value?: string; fill?: s
 /** One table shown on the calendar. */
 export interface CalSource {
   id: string
-  label: string                   // name in the legend
+  label: string                   // this calendar's name (a nickname only the builder can set); starts as the table's own name
+  allowHide?: boolean             // people may hide/show this calendar from the legend (default true; needs the block's switch on as well)
   connectionId?: string
   tableId?: string
   viewId?: string
@@ -308,7 +309,7 @@ export interface CalendarConfig {
   weekStart?: 0 | 1               // 0 = Sunday, 1 = Monday (default)
   showWeekends?: boolean          // default true
   legend?: boolean                // default true
-  allowHide?: boolean             // legend entries can be clicked to hide/show a table (default true)
+  allowHide?: boolean             // people may hide/show calendars from the legend (missing = on, so older apps work as before; new calendar blocks start with it off)
   maxPerDay?: number              // month view: entries shown before "+N more" (default 4)
   showTime?: boolean              // show the start time on date-time entries (default true)
   radius?: number                 // corner radius of entries

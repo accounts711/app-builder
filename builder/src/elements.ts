@@ -31,7 +31,7 @@ const NO_TABLE: BlockType[] = ['text', 'button', 'divider', 'calendar', 'supersu
 export function newBlock(type: BlockType, tableId?: string): Block {
   return {
     id: uid(), type, title: BLOCK_LABELS[type],
-    config: type === 'button' ? { button: { id: uid(), label: 'Run automation', webhook: '' } } : type === 'calendar' ? { calendar: { sources: [] } } : type === 'supersum' ? { supersum: { figures: [], mode: 'builder', terms: [] } } : type === 'review' ? { review: { sources: [] } } : type === 'form' ? { form: { fields: [], roles: ['supervisor'] } } : {},
+    config: type === 'button' ? { button: { id: uid(), label: 'Run automation', webhook: '' } } : type === 'calendar' ? { calendar: { sources: [], allowHide: false } } : type === 'supersum' ? { supersum: { figures: [], mode: 'builder', terms: [] } } : type === 'review' ? { review: { sources: [] } } : type === 'form' ? { form: { fields: [], roles: ['supervisor'] } } : {},
     span: type === 'divider' || type === 'text' || type === 'calendar' || type === 'review' ? 12 : type === 'number' || type === 'button' || type === 'supersum' ? 3 : 6,
     tableId: NO_TABLE.includes(type) ? undefined : tableId,
   }

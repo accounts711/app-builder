@@ -3,6 +3,7 @@ import type { CSSProperties } from 'react'
 import { ConnContext } from './attachments'
 import { addDays, buildEntries, CAL_PALETTE, cleanColor, dayKey, groupByDay, startOfDay, timeLabel } from './calendar'
 import type { Entry } from './calendar'
+import { canHide, displayName } from './calendar-core'
 import { cellText } from './data'
 import { startLive } from './live'
 import { getColumns, getRecords, getSignature } from './nocodb'
@@ -33,7 +34,7 @@ function RecordModal({ entry, views, onClose }: { entry: Entry; views: PopupView
 /** One calendar showing the rows of several tables, each coloured by its own rules. */
 export function CalendarBlock({ block, popupViews }: { block: Block; popupViews: PopupView[] }) {
   const cfg = block.config.calendar
-  const sources = useMemo(() => (cfg?.sources ?? []).filter(usable), [cfg?.sources])
+  const sources = useMemo(() => (cfg?.sources ?? []).map((s, i) => ({ ...s, label: displayName(s, i) })).filter(usable), [cfg?.sources])
   const [data, setData] = useState<Record<string, Loaded>>({})
   const [hidden, setHidden] = useState<Set<string>>(new Set())
   const [view, setView] = useState<View>(cfg?.view ?? 'month')
@@ -81,8 +82,8 @@ export function CalendarBlock({ block, popupViews }: { block: Block; popupViews:
     [keyAll, sec, loadOne])
 
   const entries = useMemo(
-    () => sources.flatMap((s, i) => (hidden.has(s.id) ? [] : buildEntries(s, i, data[s.id]?.rows ?? [], data[s.id]?.cols ?? [], cfg?.radius))),
-    [sources, data, hidden, cfg?.radius],
+    () => sources.flatMap((s, i) => (hidden.has(s.id) && canHide(cfg, s) ? [] : buildEntries(s, i, data[s.id]?.rows ?? [], data[s.id]?.cols ?? [], cfg?.radius))),
+    [sources, data, hidden, cfg?.radius, cfg?.allowHide],
   )
   const counts = useMemo(() => {
     const m: Record<string, number> = {}
@@ -170,12 +171,12 @@ export function CalendarBlock({ block, popupViews }: { block: Block; popupViews:
         <div className="cal-legend">
           {sources.map((s, i) => {
             const swatch = swatchOf(s, i)
-            const off = hidden.has(s.id)
-            const canHide = cfg?.allowHide !== false
+            const allowed = canHide(cfg, s)                 // the builder decides, per calendar
+            const off = allowed && hidden.has(s.id)
             return (
-              <button key={s.id} className={'cal-key' + (off ? ' off' : '')} disabled={!canHide}
+              <button key={s.id} className={'cal-key' + (off ? ' off' : '')} disabled={!allowed}
                 onClick={() => setHidden((h) => { const n = new Set(h); if (n.has(s.id)) n.delete(s.id); else n.add(s.id); return n })}
-                title={canHide ? (off ? 'Show on the calendar' : 'Hide from the calendar') : undefined}>
+                title={allowed ? (off ? 'Show on the calendar' : 'Hide from the calendar') : undefined}>
                 <span className="cal-sw" style={swatch} />{s.label}<small>{counts[s.id] ?? 0}</small>
               </button>
             )

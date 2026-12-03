@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react'
 import { getConnections, isDb } from './api'
 import type { ConnInfo } from './api'
 import { CAL_PALETTE, cleanColor, newSource } from './calendar'
+import { displayName, nameAfterTableChange } from './calendar-core'
 import { cellText } from './data'
 import { getColumns, getRecords, listTables, listViews } from './nocodb'
 import { FILTER_OPS, OP_LABELS } from './types'
@@ -84,8 +85,8 @@ function ColorSource({ label, spec, onChange, columns, rows, modes, hint }: {
   )
 }
 
-function SourceCard({ src, index, conns, popupViews, onChange, onRemove }: {
-  src: CalSource; index: number; conns: ConnInfo[]; popupViews: PopupView[]; onChange: (s: CalSource) => void; onRemove: () => void
+function SourceCard({ src, index, conns, popupViews, blockAllowsHide, onChange, onRemove }: {
+  src: CalSource; index: number; conns: ConnInfo[]; popupViews: PopupView[]; blockAllowsHide: boolean; onChange: (s: CalSource) => void; onRemove: () => void
 }) {
   const [tables, setTables] = useState<TableMeta[]>([])
   const [columns, setColumns] = useState<ColumnMeta[]>([])
@@ -122,12 +123,18 @@ function SourceCard({ src, index, conns, popupViews, onChange, onRemove }: {
     <details className="fcard calsrc" open={index === 0 || !src.tableId}>
       <summary>
         <span className="cal-sw" style={{ background: src.fill.mode === 'fixed' ? cleanColor(src.fill.color) ?? '#999' : 'conic-gradient(#ef4444,#f59e0b,#22c55e,#3b82f6,#a855f7,#ef4444)' }} />
-        <b>{src.label || `Table ${index + 1}`}</b>
+        <b>{displayName(src, index)}</b>
         <span className="mute">{src.tableId ? tables.find((t) => t.id === src.tableId)?.title ?? '' : 'choose a table'}</span>
         <button type="button" onClick={(e) => { e.preventDefault(); onRemove() }} aria-label="Remove this table">✕</button>
       </summary>
       <div className="stack">
-        <label>Name in the legend<input value={src.label} onChange={(e) => set({ label: e.target.value })} /></label>
+        <label>Calendar name
+          <input value={src.label} placeholder={tables.find((t) => t.id === src.tableId)?.title ?? 'The table’s own name'}
+            onChange={(e) => set({ label: e.target.value })}
+            onBlur={() => { if (!src.label.trim()) set({ label: nameAfterTableChange('', undefined, tables.find((t) => t.id === src.tableId)?.title, index) }) }} />
+          <small>Starts as the table’s name; type your own nickname to change it. Only you can set names, people using the app can’t rename a calendar.</small>
+        </label>
+        <label className="check"><input type="checkbox" checked={src.allowHide ?? true} disabled={!blockAllowsHide} onChange={(e) => set({ allowHide: e.target.checked ? undefined : false })} />People can hide/show this calendar{!blockAllowsHide ? ' (switched off for the whole calendar block, below)' : ''}</label>
         {dbs.length > 1 && (
           <label>Database connection
             <select value={src.connectionId ?? ''} onChange={(e) => set({ connectionId: e.target.value || undefined, tableId: undefined, viewId: undefined, startField: undefined, endField: undefined, titleField: undefined })}>
@@ -137,7 +144,7 @@ function SourceCard({ src, index, conns, popupViews, onChange, onRemove }: {
           </label>
         )}
         <label>Table
-          <select value={src.tableId ?? ''} onChange={(e) => set({ tableId: e.target.value || undefined, viewId: undefined, startField: undefined, endField: undefined, titleField: undefined, filters: [], rules: [], detailFields: [], fill: src.fill.mode === 'fixed' ? src.fill : { mode: 'fixed', color: CAL_PALETTE[index % CAL_PALETTE.length] }, border: { mode: 'none' }, text: { mode: 'auto' } })}>
+          <select value={src.tableId ?? ''} onChange={(e) => set({ label: nameAfterTableChange(src.label, tables.find((t) => t.id === src.tableId)?.title, tables.find((t) => t.id === e.target.value)?.title, index), tableId: e.target.value || undefined, viewId: undefined, startField: undefined, endField: undefined, titleField: undefined, filters: [], rules: [], detailFields: [], fill: src.fill.mode === 'fixed' ? src.fill : { mode: 'fixed', color: CAL_PALETTE[index % CAL_PALETTE.length] }, border: { mode: 'none' }, text: { mode: 'auto' } })}>
             <option value="">— choose —</option>
             {tables.map((t) => <option key={t.id} value={t.id}>{t.title}</option>)}
           </select>
@@ -269,7 +276,7 @@ export function CalendarInspector({ block, popupViews, onChange }: { block: Bloc
     <>
       <small className="hint">Show rows from one or more tables on one calendar. Each table gets its own colours.</small>
       {sources.map((s, i) => (
-        <SourceCard key={s.id} src={s} index={i} conns={conns} popupViews={popupViews}
+        <SourceCard key={s.id} src={s} index={i} conns={conns} popupViews={popupViews} blockAllowsHide={cal.allowHide ?? true}
           onChange={(n) => setCal({ sources: sources.map((x) => (x.id === s.id ? n : x)) })}
           onRemove={() => setCal({ sources: sources.filter((x) => x.id !== s.id) })} />
       ))}
@@ -289,7 +296,7 @@ export function CalendarInspector({ block, popupViews, onChange }: { block: Bloc
           <label className="check"><input type="checkbox" checked={cal.showWeekends ?? true} onChange={(e) => setCal({ showWeekends: e.target.checked })} />Show weekends</label>
           <label className="check"><input type="checkbox" checked={cal.showTime ?? true} onChange={(e) => setCal({ showTime: e.target.checked })} />Show start times</label>
           <label className="check"><input type="checkbox" checked={cal.legend ?? true} onChange={(e) => setCal({ legend: e.target.checked })} />Show the legend</label>
-          <label className="check"><input type="checkbox" checked={cal.allowHide ?? true} onChange={(e) => setCal({ allowHide: e.target.checked })} />People can hide/show a table from the legend</label>
+          <label className="check"><input type="checkbox" checked={cal.allowHide ?? true} onChange={(e) => setCal({ allowHide: e.target.checked })} />People can hide/show calendars from the legend (you can still lock single calendars above)</label>
           <label>Entries per day in month view: {cal.maxPerDay ?? 4}<input type="range" min={1} max={10} value={cal.maxPerDay ?? 4} onChange={(e) => setCal({ maxPerDay: +e.target.value })} /></label>
           <label>Corner roundness: {cal.radius ?? 6}px<input type="range" min={0} max={16} value={cal.radius ?? 6} onChange={(e) => setCal({ radius: +e.target.value })} /></label>
           <label>Live updates

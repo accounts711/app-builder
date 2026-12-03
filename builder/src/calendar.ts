@@ -1,4 +1,5 @@
 import type { CSSProperties } from 'react'
+import { fallbackName } from './calendar-core'
 import { cellText, fillTemplate, ruleMatches } from './data'
 import type { CalColor, CalSource, ColumnMeta, NcRecord } from './types'
 
@@ -7,7 +8,7 @@ export const CAL_PALETTE = ['#2563eb', '#16a34a', '#ea580c', '#9333ea', '#0891b2
 
 export const newSource = (index: number, partial: Partial<CalSource> = {}): CalSource => ({
   id: Math.random().toString(36).slice(2, 9),
-  label: `Table ${index + 1}`,
+  label: fallbackName(index),
   fill: { mode: 'fixed', color: CAL_PALETTE[index % CAL_PALETTE.length] },
   fillStyle: 'solid',
   border: { mode: 'none' },
