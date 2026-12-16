@@ -10,6 +10,8 @@ import type { HistoryCtx } from './RecordHistory'
 import { AttachmentView, ConnContext, Lightbox, attachments, isAttachmentValue } from './attachments'
 import { cellText, fillTemplate } from './data'
 import { GAP, LayoutEditor, ROW_H, defaultItems } from './LayoutEditor'
+import { boxLook, groupEdges, hasTitleRow } from './layout-core'
+import './css/layout.css'
 import { uid } from './data'
 import { SIDE_SIZE, photoFields, setSidePhoto, sidePhotoOf } from './record-core'
 import { isLinkType } from './types'
@@ -51,7 +53,7 @@ export function PlainItem({ it, row }: { it: RecordItem; row: NcRecord }) {
   if (it.kind === 'image') return it.url ? <img className="rec-img" src={it.url} alt="" /> : <div className="rec-img-empty">Picture address needed</div>
   const size = it.size ?? 'normal'
   return (
-    <div className="rec-text" style={{ fontSize: TEXT_SIZE[size], fontWeight: it.bold || size === 'title' || size === 'xl' ? 700 : 400, textAlign: it.align, color: it.color }}>
+    <div className="rec-text" style={{ fontSize: TEXT_SIZE[size], fontWeight: it.bold || size === 'title' || size === 'xl' ? 700 : 400, textAlign: it.align, fontStyle: it.italic ? 'italic' : undefined }}>
       {fillTemplate(it.text ?? '', row) || <span className="hint">Empty text</span>}
     </div>
   )
@@ -193,19 +195,25 @@ function RecordViewInner({ row, cols, layout, block, preview, editing, history, 
       <>
         {header}
         {withSide(<div className="rec-canvas" style={{ gridAutoRows: ROW_H, gap: GAP }}>
-          {items.map((it) => {
-            const pos = { gridColumn: `${it.x + 1} / span ${it.w}`, gridRow: `${it.y + 1} / span ${it.h}` }
+          {[...items.filter((i) => i.kind === 'group'), ...items.filter((i) => i.kind !== 'group')].map((it) => {
+            // (group boxes first, so the elements in them are drawn on top)
+            // the element's look (colours, box, text style) and, inside a group box, a little room from the box's edges
+            const look = boxLook(it)
+            const cls = 'rec-look ' + look.className + groupEdges(it, items)
+            const pos = { gridColumn: `${it.x + 1} / span ${it.w}`, gridRow: `${it.y + 1} / span ${it.h}`, ...look.style }
+            if (it.kind === 'spacer') return <div key={it.id} style={pos} className="rec-item spacer" aria-hidden="true" />
+            if (it.kind === 'group') return <div key={it.id} style={pos} className={'rec-item grp ' + cls}>{hasTitleRow(it) && <div className="grp-title">{it.label}</div>}</div>
             if (it.kind === 'button') {
               const b = block?.config.actions?.find((a) => a.id === it.buttonId)
               if (!b) return null
-              return <div key={it.id} style={pos} className="rec-item btn">{block ? <ActionBtn button={b} block={block} row={row} disabled={preview} /> : null}</div>
+              return <div key={it.id} style={pos} className={'rec-item btn ' + cls}>{block ? <ActionBtn button={b} block={block} row={row} disabled={preview} /> : null}</div>
             }
             if (it.kind === 'history') {
               // Real history where the app knows which record this is; example messages in previews and in places that cannot load it.
-              return <div key={it.id} style={pos} className="rec-item hist">{history && !preview ? <RecordHistory ctx={{ ...history, from: 'layout' }} inline /> : block ? <RecordHistory ctx={{ appId: null, block, recordKey: undefined, version: '' }} inline sample /> : null}</div>
+              return <div key={it.id} style={pos} className={'rec-item hist ' + cls}>{history && !preview ? <RecordHistory ctx={{ ...history, from: 'layout' }} inline /> : block ? <RecordHistory ctx={{ appId: null, block, recordKey: undefined, version: '' }} inline sample /> : null}</div>
             }
             if (it.kind === 'text' || it.kind === 'divider' || it.kind === 'image') {
-              return <div key={it.id} style={pos} className="rec-item plain"><PlainItem it={it} row={row} /></div>
+              return <div key={it.id} style={pos} className={'rec-item plain ' + cls}><PlainItem it={it} row={row} /></div>
             }
             const col = cols.find((c) => c.title === it.field)
             if (!col && missing(it.field)) {
@@ -215,7 +223,7 @@ function RecordViewInner({ row, cols, layout, block, preview, editing, history, 
             const pics = col?.uidt === 'Attachment' || isAttachmentValue(row[it.field ?? ''])
             const size = it.size && it.size !== 'normal' ? it.size : undefined
             return (
-              <div key={it.id} style={pos} className={'rec-item' + (pics ? ' pics' : '')}>
+              <div key={it.id} style={pos} className={'rec-item ' + cls + (pics ? ' pics' : '')}>
                 {!it.hideLabel && <dt>{it.label || it.field}</dt>}
                 <dd className={size}><PopupValue row={row} field={it.field ?? ''} col={col} mode={it.imageMode} editing={editing} block={block} sourceId={sourceId} /></dd>
               </div>

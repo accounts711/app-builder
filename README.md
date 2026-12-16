@@ -428,7 +428,7 @@ Notes: each table loads up to 300 records by default (set per table, max 1000). 
 **Edit history on the side (like a chat).** In the block's options, tick **Show each record's edit history on the side**. A **🕘 History** button then appears in the record panel and opens a side panel for the chosen record: one message per save, oldest at the top and newest at the bottom, with the person's initials, their name, the time, and each changed field with the old value struck through and the new one highlighted. Several saves by the same person a few minutes apart are folded under one name, and each day gets a heading. It updates as soon as you save, and the panel remembers on that device whether it was open. On a narrow screen it sits below the record instead of beside it.
 
 - **Only the last month is loaded, older changes on request.** The panel opens with the last 30 days. If there is more, a **Show older changes** button at the top adds the next 50 above (and again for more), keeping your place. This keeps a record with years of history quick, and keeps the server from reading more of its log than it has to. The history is not a live feed: the same record's history is looked up at most every few seconds however often the record changes, a change saved in this app shows in it immediately, and answers are remembered for 15 seconds (`HISTORY_CACHE_SECONDS`, 0 = never).
-- **As a layout element.** In the popup layout designer (the drag-and-drop one, for grid, kanban, gallery and each record review table) there is a **+ Edit history (chat)** button under *Design*. Place it where you like and make it tall enough for a few messages (6 rows is a good start); it shows that record's history inside the popup or record view. Putting it in a layout switches the history on for the blocks (or review tables) that use that layout, including shared popup layouts. Only one per layout. In the designer and in previews it shows example messages; real history shows in the finished app and Preview. It is not available in calendar popups yet.
+- **As a layout element.** In the popup layout designer (the drag-and-drop one, for grid, kanban, gallery and each record review table) there is an **Edit history** choice in the **＋ Design elements** menu. Place it where you like and make it tall enough for a few messages (6 rows is a good start); it shows that record's history inside the popup or record view. Putting it in a layout switches the history on for the blocks (or review tables) that use that layout, including shared popup layouts. Only one per layout. In the designer and in previews it shows example messages; real history shows in the finished app and Preview. It is not available in calendar popups yet.
 - **Also showing NocoDB's own history (optional).** Tick **Also show changes made in NocoDB itself** (on the side panel's options, or on the History element in the layout designer) and the panel also shows what NocoDB has recorded for that record, tagged **via NocoDB** and merged in time order. That includes changes made directly in NocoDB. Changes this app made are not shown twice: NocoDB records them under the connection's API token, so its copy is hidden and yours (with the real person's name) is kept. Things to know:
   - It uses an **internal NocoDB call** (`recordAuditList`) that NocoDB does not document as a public API, so it can change between NocoDB versions. If it is not available, the panel keeps working with this app's own history and says why at the bottom.
   - **Settings → Test record history** (on each NocoDB connection) tries it once and says in plain words whether your NocoDB version and token allow it.
@@ -694,9 +694,21 @@ the linked record's name and, with editing on, a search box to pick another. Dra
 grid like Airtable. **Photo on the side** (in "Record popup layout") shows a picture field as a thumbnail beside the fields:
 left or right, small / medium / large, cropped to a square or the whole picture; more pictures sit in a strip under it, a click
 opens them full size, and with editing on "Change pictures" (or "+ Add photo") edits them there. On a phone, or anywhere narrow,
-it moves above the fields. Add **Heading, Text, Divider and Picture** elements too. Text can include `{Field name}` to insert a value (e.g. `Order for {Customer}`). Save a layout as a
+it moves above the fields. Text can include `{Field name}` to insert a value (e.g. `Order for {Customer}`). Save a layout as a
 **reusable popup view** and pick it from any block (editing it updates every block that uses it; "Detach copy" makes a
 private copy). Views are per-schema: fields missing from another table show as blank.
+
+**The popup designer** ("Edit layout"): the canvas looks like the popup itself. On the left, find a field and click it to add
+it (a ✓ means it is placed; click it to select it there); NocoDB's own columns (ID, nc_order…) sit under *More fields*.
+**＋ Design elements** (also the round ＋ under the canvas, or double-click an empty cell) adds a **Group box**, Heading, Text, a
+coloured **Note**, Divider, Space, Picture or the Edit history. A **group box** is a titled card drawn behind whatever you drag
+into it: the box grows to fit, moving it moves its contents, and its top row holds the title. Drag an element out of the box
+to take it out; removing a box keeps what was in it. On the right, every field, text and group has a
+**Look**: one-click styles (Plain, Card, Soft blue, Colour bar, Note, Big number, Pill, Section heading, Banner) and, under
+**＋ Colours and styling**, bold / italic / alignment, text colour, label colour and small capitals, background colour, the box
+(outline, card with shadow, colour bar left or on top, pill) and where it sits in a tall cell. **Undo / Redo** (⌘Z / ⌘⇧Z),
+Delete removes, arrow keys move, ⌘D duplicates design elements. Layouts made before keep looking the same.
+
 
 **n8n buttons:** paste a webhook URL, name the button, done. Buttons can be a column in a grid (first or last), live in
 record popups, or on **Kanban / Gallery cards**, or be a **Button block** you drag anywhere on the page. A page button can send the rows currently shown

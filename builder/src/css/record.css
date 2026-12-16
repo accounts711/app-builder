@@ -21,10 +21,10 @@
 .ed-item.missing { border-style: dashed; }
 
 /* Field values shown large (the heading fields of a popout). */
-.rec-item dd.xl { font-size: 32px; font-weight: 700; line-height: 1.15; white-space: normal; }
-.rec-item dd.title { font-size: 24px; font-weight: 700; line-height: 1.2; }
-.rec-item dd.large { font-size: 18px; }
-.rec-item dd.small { font-size: 12px; }
+.rec-item dd.xl, .ed-item dd.xl { font-size: 32px; font-weight: 700; line-height: 1.15; white-space: normal; }
+.rec-item dd.title, .ed-item dd.title { font-size: 24px; font-weight: 700; line-height: 1.2; }
+.rec-item dd.large, .ed-item dd.large { font-size: 18px; }
+.rec-item dd.small, .ed-item dd.small { font-size: 12px; }
 
 /* Picking a linked record: a search box and a list, inside the usual dialog frame. */
 .dialog.linkpick { width: min(420px, 92vw); display: flex; flex-direction: column; gap: 8px; }

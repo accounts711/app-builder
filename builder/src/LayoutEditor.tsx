@@ -1,19 +1,22 @@
-import { useEffect, useMemo, useRef, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { isAttachmentValue } from './attachments'
 import { uid } from './data'
+import {
+  ACCENT_COLORS, COLS, FILL_COLORS, FRAMES, PRESETS, TEXT_COLORS, applyStyle, boxLook, duplicate, groupEdges, hasStyle, hasTitleRow,
+  isGroup, isSystemField, membersOf, moveGroup, place, presetOf, removeItem, resolve, typeIcon,
+} from './layout-core'
 import { FieldValue, PlainItem } from './RecordView'
 import type { Block, ColumnMeta, NcRecord, RecordItem, RecordLayout } from './types'
+import './css/layout.css'
 
 export const ROW_H = 52
 export const GAP = 8
-const COLS = 12
 
 type Rect = Pick<RecordItem, 'x' | 'y' | 'w' | 'h'>
-const hit = (a: Rect, b: Rect) => a.x < b.x + b.w && b.x < a.x + a.w && a.y < b.y + b.h && b.y < a.y + a.h
 
 /** Starting arrangement built from the simple list settings (so nothing is lost when switching). */
 export function defaultItems(layout: RecordLayout, columns: ColumnMeta[], block: Block): RecordItem[] {
-  const fields = (layout.fields?.length ? layout.fields.filter((f) => !f.hidden) : columns.map((c) => ({ field: c.title, label: undefined as string | undefined, span: 1 as 1 | 2 })))
+  const fields = (layout.fields?.length ? layout.fields.filter((f) => !f.hidden) : columns.filter((c) => !isSystemField(c.title, c.uidt)).map((c) => ({ field: c.title, label: undefined as string | undefined, span: 1 as 1 | 2 })))
     .filter((f) => f.field !== layout.sidePhoto?.field) // already shown as the photo on the side
   const two = layout.columns === 2
   const items: RecordItem[] = []
@@ -35,24 +38,6 @@ export function defaultItems(layout: RecordLayout, columns: ColumnMeta[], block:
   return items
 }
 
-/** Keeps the moved item where the user put it and pushes anything it overlaps downwards. */
-function resolve(items: RecordItem[], fixedId: string): RecordItem[] {
-  const fixed = items.find((i) => i.id === fixedId)
-  if (!fixed) return items
-  const placed: RecordItem[] = [fixed]
-  const pos = new Map<string, RecordItem>([[fixed.id, fixed]])
-  for (const o of items.filter((i) => i.id !== fixedId).sort((a, b) => a.y - b.y || a.x - b.x)) {
-    let y = o.y, moved = true
-    while (moved) {
-      moved = false
-      for (const p of placed) if (hit(p, { ...o, y })) { y = p.y + p.h; moved = true }
-    }
-    const n = { ...o, y }
-    placed.push(n); pos.set(n.id, n)
-  }
-  return items.map((i) => pos.get(i.id)!)
-}
-
 const clamp = (n: number, lo: number, hi: number) => Math.max(lo, Math.min(hi, n))
 
 /** Text sizes for text elements and field values; "extra large" is for the heading fields of a popup (an event's name and date). */
@@ -60,16 +45,80 @@ const SIZES: { value: NonNullable<RecordItem['size']>; label: string }[] = [
   { value: 'small', label: 'Small' }, { value: 'normal', label: 'Normal' }, { value: 'large', label: 'Large' }, { value: 'title', label: 'Heading' }, { value: 'xl', label: 'Extra large' },
 ]
 
+/** The design elements behind the ＋ button. */
+const DESIGN: { kind: RecordItem['kind']; icon: string; label: string; hint: string; make: () => Partial<RecordItem> }[] = [
+  { kind: 'group', icon: '▣', label: 'Group box', hint: 'A titled box. Drag fields into it to group them.', make: () => ({ kind: 'group', label: 'Details', w: 12, h: 3, frame: 'card' }) },
+  { kind: 'text', icon: 'H', label: 'Heading', hint: 'A section title', make: () => ({ kind: 'text', text: 'Heading', size: 'title', bold: true, valign: 'bottom', w: 12, h: 1 }) },
+  { kind: 'text', icon: '¶', label: 'Text', hint: 'Words, with {Field} values', make: () => ({ kind: 'text', text: 'Some text. Use {Field name} to insert a value.', w: 12, h: 1 }) },
+  { kind: 'text', icon: '!', label: 'Note', hint: 'A coloured callout', make: () => ({ kind: 'text', text: 'Remember: …', frame: 'accent', accent: '#d97706', fill: '#fffbeb', valign: 'center', w: 12, h: 1 }) },
+  { kind: 'divider', icon: '—', label: 'Divider', hint: 'A thin line', make: () => ({ kind: 'divider', w: 12, h: 1 }) },
+  { kind: 'spacer', icon: '␣', label: 'Space', hint: 'Empty room', make: () => ({ kind: 'spacer', w: 12, h: 1 }) },
+  { kind: 'image', icon: '🖼', label: 'Picture', hint: 'From a web address', make: () => ({ kind: 'image', w: 4, h: 3 }) },
+  { kind: 'history', icon: '🕘', label: 'Edit history', hint: 'Who changed what, like a chat', make: () => ({ kind: 'history', w: 12, h: 6 }) },
+]
+const KIND_NAME: Record<RecordItem['kind'], string> = { field: 'Field', button: 'Button', text: 'Text', divider: 'Divider', image: 'Picture', history: 'Edit history', group: 'Group box', spacer: 'Space' }
+
+/** A row of colour swatches with "none" and a custom colour. */
+function Swatches({ value, colors, onChange, label }: { value?: string; colors: string[]; onChange: (c?: string) => void; label: string }) {
+  return (
+    <div className="swatches" role="group" aria-label={label}>
+      <button type="button" className={'sw none' + (!value ? ' on' : '')} title="None" aria-label="None" aria-pressed={!value} onClick={() => onChange(undefined)} />
+      {colors.map((c) => <button type="button" key={c} className={'sw' + (value?.toLowerCase() === c ? ' on' : '')} style={{ background: c }} title={c} aria-label={`${label} ${c}`} aria-pressed={value?.toLowerCase() === c} onClick={() => onChange(c)} />)}
+      <label className="sw custom" title="Pick any colour"><input type="color" value={value || colors[0]} onChange={(e) => onChange(e.target.value)} aria-label={`${label}: pick any colour`} /></label>
+    </div>
+  )
+}
+
+/** Small toggle buttons (bold, italic, capitals) and segmented choices (align). */
+function Seg<T extends string>({ value, options, onChange, label }: { value: T; options: { value: T; label: string; title?: string }[]; onChange: (v: T) => void; label: string }) {
+  return (
+    <div className="seg" role="group" aria-label={label}>
+      {options.map((o) => <button type="button" key={o.value} className={value === o.value ? 'on' : ''} title={o.title ?? o.label} aria-pressed={value === o.value} onClick={() => onChange(o.value)}>{o.label}</button>)}
+    </div>
+  )
+}
+
 export function LayoutEditor({ block, columns, sample, initial, onSave, onCancel }: {
   block: Block; columns: ColumnMeta[]; sample?: NcRecord; initial: RecordItem[]
   onSave: (items: RecordItem[]) => void; onCancel: () => void
 }) {
-  const [items, setItems] = useState<RecordItem[]>(initial)
+  const [items, setItemsRaw] = useState<RecordItem[]>(initial)
   const [sel, setSel] = useState<string>()
   const [width, setWidth] = useState(600)
+  const [menu, setMenu] = useState<null | 'palette' | 'canvas' | 'cell'>(null)
+  const [menuAt, setMenuAt] = useState<{ x: number; y: number }>()   // the empty cell that was double-clicked
+  const [find, setFind] = useState('')
+  const [moreStyle, setMoreStyle] = useState(false)
+  const [dragging, setDragging] = useState(false)
+  const past = useRef<RecordItem[][]>([])
+  const future = useRef<RecordItem[][]>([])
   const canvas = useRef<HTMLDivElement>(null)
-  const drag = useRef<{ id: string; mode: 'move' | 'resize'; sx: number; sy: number; base: RecordItem[]; o: RecordItem } | null>(null)
+  const drag = useRef<{ id: string; mode: 'move' | 'resize'; sx: number; sy: number; base: RecordItem[]; o: RecordItem; moved: boolean } | null>(null)
   const actions = block.config.actions ?? []
+
+  /** Every change goes through here so Undo can step back. */
+  // Changes to the same thing in a row (typing a label, dragging a colour) make one undo step, not one per keystroke.
+  const lastKey = useRef<{ key: string; at: number } | undefined>(undefined)
+  const commit = useCallback((next: RecordItem[] | ((x: RecordItem[]) => RecordItem[]), key?: string) => {
+    setItemsRaw((cur) => {
+      const n = typeof next === 'function' ? next(cur) : next
+      if (n === cur) return cur
+      const now = Date.now()
+      const same = key && lastKey.current?.key === key && now - lastKey.current.at < 1500
+      if (!same) { past.current = [...past.current.slice(-99), cur]; future.current = [] }
+      lastKey.current = key ? { key, at: now } : undefined
+      return n
+    })
+  }, [])
+  const undo = useCallback(() => setItemsRaw((cur) => { const p = past.current.pop(); if (!p) return cur; future.current.push(cur); return p }), [])
+  const redo = useCallback(() => setItemsRaw((cur) => { const f = future.current.pop(); if (!f) return cur; past.current.push(cur); return f }), [])
+
+  useEffect(() => {
+    if (!menu) return
+    const close = (e: PointerEvent) => { if (!(e.target as HTMLElement).closest('.design-menu, button.plus')) setMenu(null) }
+    document.addEventListener('pointerdown', close)
+    return () => document.removeEventListener('pointerdown', close)
+  }, [menu])
 
   useEffect(() => {
     const el = canvas.current
@@ -84,179 +133,358 @@ export function LayoutEditor({ block, columns, sample, initial, onSave, onCancel
   const rows = bottom + 3
   const ghosts = useMemo(() => Array.from({ length: rows * COLS }), [rows])
   const selected = items.find((i) => i.id === sel)
+  const colOf = (f?: string) => columns.find((c) => c.title === f)
 
   const down = (e: React.PointerEvent, it: RecordItem, mode: 'move' | 'resize') => {
+    if (e.button !== 0) return
     e.preventDefault(); e.stopPropagation()
     ;(e.currentTarget as HTMLElement).setPointerCapture(e.pointerId)
-    drag.current = { id: it.id, mode, sx: e.clientX, sy: e.clientY, base: items, o: it }
-    setSel(it.id)
+    drag.current = { id: it.id, mode, sx: e.clientX, sy: e.clientY, base: items, o: it, moved: false }
+    setSel(it.id); setMenu(null)
   }
   const move = (e: React.PointerEvent) => {
     const d = drag.current
     if (!d) return
     const dx = Math.round((e.clientX - d.sx) / (colW + GAP))
     const dy = Math.round((e.clientY - d.sy) / (ROW_H + GAP))
-    const next = d.base.map((i) => {
-      if (i.id !== d.id) return i
-      return d.mode === 'move'
-        ? { ...i, x: clamp(d.o.x + dx, 0, COLS - i.w), y: Math.max(0, d.o.y + dy) }
-        : { ...i, w: clamp(d.o.w + dx, 1, COLS - i.x), h: Math.max(1, d.o.h + dy) }
-    })
-    setItems(resolve(next, d.id))
+    if (!d.moved && !dx && !dy) return
+    if (!d.moved) { d.moved = true; past.current = [...past.current.slice(-99), d.base]; future.current = []; setDragging(true) }
+    let next: RecordItem[]
+    if (d.mode === 'move' && isGroup(d.o)) next = moveGroup(d.base, d.id, clamp(d.o.x + dx, 0, COLS - d.o.w), Math.max(0, d.o.y + dy))
+    else {
+      next = d.base.map((i) => {
+        if (i.id !== d.id) return i
+        return d.mode === 'move'
+          ? { ...i, x: clamp(d.o.x + dx, 0, COLS - i.w), y: Math.max(0, d.o.y + dy) }
+          : { ...i, w: clamp(d.o.w + dx, 1, COLS - i.x), h: Math.max(1, d.o.h + dy) }
+      })
+      // a moved element joins the group box it is dropped in (or leaves its box); a resized one stays inside its box
+      if (d.mode === 'move') next = place(next, d.id)
+      else if (d.o.group) next = place(next, d.id)
+    }
+    setItemsRaw(resolve(next, d.id))
   }
-  const up = () => { drag.current = null }
+  const up = () => { drag.current = null; setDragging(false) }
 
-  const add = (it: Omit<RecordItem, 'id' | 'x' | 'y'> & Partial<Rect>) => {
-    const n: RecordItem = { id: uid(), x: 0, y: bottom, ...it }
-    setItems((x) => [...x, n]); setSel(n.id)
+  const add = (it: Partial<RecordItem>) => {
+    // at the double-clicked cell, else at the bottom
+    const at = menu === 'cell' ? menuAt : undefined
+    const w = Math.min(it.w ?? 6, COLS - (at?.x ?? 0))
+    const n = { id: uid(), h: 1, ...it, w, x: at?.x ?? 0, y: at?.y ?? bottom } as RecordItem
+    commit((x) => resolve(isGroup(n) ? [...x, n] : place([...x, n], n.id), n.id))
+    setSel(n.id); setMenu(null)
   }
-  const patch = (id: string, p: Partial<RecordItem>) => setItems((x) => x.map((i) => (i.id === id ? { ...i, ...p } : i)))
-  const placedFields = new Set(items.filter((i) => i.kind === 'field').map((i) => i.field))
+  const patch = (id: string, p: Partial<RecordItem>) => commit((x) => x.map((i) => (i.id === id ? { ...i, ...p } : i)), `${id}:${Object.keys(p).join()}`)
+  /** A group's title takes (or gives back) the box's top row, so the elements in it are placed again. */
+  const patchGroup = (id: string, p: Partial<RecordItem>) => commit((x) => resolve(x.map((i) => (i.id === id ? { ...i, ...p } : i)), id), `${id}:${Object.keys(p).join()}`)
+  const restyle = (id: string, f: (i: RecordItem) => RecordItem) => commit((x) => x.map((i) => (i.id === id ? f(i) : i)))
+  const remove = (id: string) => { commit((x) => removeItem(x, id)); setSel(undefined) }
+  const copy = (id: string) => { const r = duplicate(items, id, uid); if (r.id) { commit(r.items); setSel(r.id) } }
+  const placeSize = (id: string, p: Partial<Rect>) => commit((x) => {
+    const next = x.map((i) => (i.id === id ? { ...i, ...p } : i))
+    return resolve(x.find((i) => i.id === id)?.group ? place(next, id) : next, id)
+  })
+
+  // keyboard: Delete removes, arrows move, ⌘Z / ⌘⇧Z undo and redo, ⌘D duplicates, Esc deselects
+  useEffect(() => {
+    const k = (e: KeyboardEvent) => {
+      const t = e.target as HTMLElement
+      if (t.closest('input, textarea, select, [contenteditable]')) return
+      const mod = e.metaKey || e.ctrlKey
+      if (mod && e.key.toLowerCase() === 'z') { e.preventDefault(); e.shiftKey ? redo() : undo(); return }
+      if (mod && e.key.toLowerCase() === 'y') { e.preventDefault(); redo(); return }
+      if (e.key === 'Escape') { if (menu) setMenu(null); else setSel(undefined); return }
+      if (!sel) return
+      const it = items.find((i) => i.id === sel)
+      if (!it) return
+      if (e.key === 'Delete' || e.key === 'Backspace') { e.preventDefault(); remove(sel) }
+      else if (mod && e.key.toLowerCase() === 'd') { e.preventDefault(); copy(sel) }
+      else if (e.key.startsWith('Arrow')) {
+        e.preventDefault()
+        const dx = e.key === 'ArrowLeft' ? -1 : e.key === 'ArrowRight' ? 1 : 0
+        const dy = e.key === 'ArrowUp' ? -1 : e.key === 'ArrowDown' ? 1 : 0
+        const nx = clamp(it.x + dx, 0, COLS - it.w), ny = Math.max(0, it.y + dy)
+        // arrow keys step an element into or out of a group box (stepping up past a title leaves the box)
+        commit((x) => resolve(isGroup(it) ? moveGroup(x, it.id, nx, ny) : place(x.map((i) => (i.id === it.id ? { ...i, x: nx, y: ny } : i)), it.id, false), it.id))
+      }
+    }
+    document.addEventListener('keydown', k)
+    return () => document.removeEventListener('keydown', k)
+  })
+
+  const placedFields = new Map(items.filter((i) => i.kind === 'field').map((i) => [i.field, i.id]))
   /** A field the table does not have (yet). Only judged once the columns have loaded, so nothing flashes as missing. */
   const isMissing = (field?: string) => columns.length > 0 && !columns.some((c) => c.title === field)
-  const placedButtons = new Set(items.filter((i) => i.kind === 'button').map((i) => i.buttonId))
+  const placedButtons = new Map(items.filter((i) => i.kind === 'button').map((i) => [i.buttonId, i.id]))
+  const q = find.trim().toLowerCase()
+  const shown = columns.filter((c) => !q || c.title.toLowerCase().includes(q))
+  const main = shown.filter((c) => !isSystemField(c.title, c.uidt))
+  const system = shown.filter((c) => isSystemField(c.title, c.uidt))
+  const fieldItem = (c: ColumnMeta) => {
+    const pics = c.uidt === 'Attachment'
+    const on = placedFields.get(c.title)
+    return (
+      <button key={c.title} className={'fld' + (on ? ' placed' : '')} title={on ? 'On the popup: click to select it' : 'Add to the popup'}
+        onClick={() => (on ? setSel(on) : add(pics ? { kind: 'field', field: c.title, w: 6, h: 4, imageMode: 'hero' } : { kind: 'field', field: c.title, w: 6, h: 1 }))}>
+        <span className="ic">{typeIcon(c.uidt)}</span><span className="nm">{c.title}</span><span className="st">{on ? '✓' : '+'}</span>
+      </button>
+    )
+  }
+
+  const designMenu = (where: 'palette' | 'canvas' | 'cell') => menu === where && (
+    <div className={'design-menu ' + where} role="menu" onPointerDown={(e) => e.stopPropagation()}>
+      {DESIGN.map((d) => (
+        <button key={d.label} role="menuitem" disabled={d.kind === 'history' && items.some((i) => i.kind === 'history')} onClick={() => add(d.make())}>
+          <span className="ic">{d.icon}</span><b>{d.label}</b><small>{d.hint}</small>
+        </button>
+      ))}
+    </div>
+  )
+
+  const presets = selected ? PRESETS.filter((p) => !p.for || p.for.includes(selected.kind)) : []
+  const styleable = selected && ['field', 'text', 'group', 'image'].includes(selected.kind)
+  const isPics = (it: RecordItem) => colOf(it.field)?.uidt === 'Attachment' || isAttachmentValue(sample?.[it.field ?? ''])
 
   return (
     <div className="editor-bg">
-      <div className="editor">
+      <div className="editor lay">
         <header>
           <b>Record popup layout</b>
-          <span className="hint">Drag to move · drag the corner to resize · overlapping elements are pushed down</span>
+          <span className="hint">Drag to move · corner to resize · ＋ for design elements</span>
           <span className="spacer" />
+          <button type="button" className="icon" title="Undo (⌘Z)" aria-label="Undo" disabled={!past.current.length} onClick={undo}>↺ Undo</button>
+          <button type="button" className="icon" title="Redo (⌘⇧Z)" aria-label="Redo" disabled={!future.current.length} onClick={redo}>↻ Redo</button>
           <button onClick={onCancel}>Cancel</button>
           <button className="primary" onClick={() => onSave(items)}>Save layout</button>
         </header>
         <div className="editor-body">
           <div className="palette-col">
+            <div className="pal-add">
+              <button type="button" className="plus" aria-haspopup="menu" aria-expanded={menu === 'palette'} onClick={() => setMenu(menu === 'palette' ? null : 'palette')}>＋ Design elements</button>
+              {designMenu('palette')}
+            </div>
+            <input className="pal-find" type="search" placeholder="Find a field…" value={find} onChange={(e) => setFind(e.target.value)} aria-label="Find a field" />
             <h4>Fields</h4>
-            {columns.map((c) => {
-              const pics = c.uidt === 'Attachment'
+            {main.map(fieldItem)}
+            {!main.length && <small className="hint">{q ? 'No field matches.' : 'No fields yet.'}</small>}
+            {system.length > 0 && (
+              <details className="pal-more" open={!!q}>
+                <summary>More fields ({system.length})</summary>
+                <small className="hint">NocoDB's own columns (ID, order, who created it…).</small>
+                {system.map(fieldItem)}
+              </details>
+            )}
+            {/* fields on the layout that the table does not have (yet): kept, shown in grey, so a renamed column is not lost */}
+            {[...placedFields.keys()].filter((f) => isMissing(f)).map((f) => (
+              <button key={`missing-${f}`} className="fld missing" onClick={() => setSel(placedFields.get(f))} title="This field is not in the table yet. It stays on the layout and is hidden in the finished app.">
+                <span className="ic">?</span><span className="nm">{f} (not in table yet)</span>
+              </button>
+            ))}
+            <h4>Buttons</h4>
+            {actions.length === 0 && <small className="hint">Add buttons in the block's "Buttons" section first.</small>}
+            {actions.map((a) => {
+              const on = placedButtons.get(a.id)
               return (
-                <button key={c.title} disabled={placedFields.has(c.title)} onClick={() => add(pics ? { kind: 'field', field: c.title, w: 6, h: 4, imageMode: 'hero' } : { kind: 'field', field: c.title, w: 6, h: 1 })}>
-                  + {pics ? '🖼 ' : ''}{c.title}
+                <button key={a.id} className={'fld' + (on ? ' placed' : '')} onClick={() => (on ? setSel(on) : add({ kind: 'button', buttonId: a.id, w: 3, h: 1 }))}>
+                  <span className="ic" style={a.color ? { color: a.color } : undefined}>▭</span><span className="nm">{a.label || 'Button'}</span><span className="st">{on ? '✓' : '+'}</span>
                 </button>
               )
             })}
-            {/* fields on the layout that the table does not have (yet): kept, shown in grey, so a renamed column is not lost */}
-            {[...placedFields].filter((f) => isMissing(f)).map((f) => (
-              <button key={`missing-${f}`} className="missing" disabled title="This field is not in the table yet. It stays on the layout and is hidden in the finished app.">{f} (not in table yet)</button>
-            ))}
-            <h4>Design</h4>
-            <button onClick={() => add({ kind: 'text', text: 'Heading', size: 'title', w: 12, h: 1 })}>+ Heading</button>
-            <button onClick={() => add({ kind: 'text', text: 'Some text. Use {Field name} to insert a value.', w: 12, h: 1 })}>+ Text</button>
-            <button onClick={() => add({ kind: 'divider', w: 12, h: 1 })}>+ Divider</button>
-            <button onClick={() => add({ kind: 'image', w: 4, h: 3 })}>+ Picture (from a web address)</button>
-            <button disabled={items.some((i) => i.kind === 'history')} onClick={() => add({ kind: 'history', w: 12, h: 6 })} title="Who changed what, like a chat">+ Edit history (chat)</button>
-            <h4>Buttons</h4>
-            {actions.length === 0 && <small>Add buttons in the block's "Buttons" section first.</small>}
-            {actions.map((a) => (
-              <button key={a.id} disabled={placedButtons.has(a.id)} onClick={() => add({ kind: 'button', buttonId: a.id, w: 3, h: 1 })}>
-                + {a.label || 'Button'}
-              </button>
-            ))}
           </div>
 
-          <div className="canvas-col" onPointerDown={() => setSel(undefined)}>
-            <div ref={canvas} className="ed-grid" style={{ gridAutoRows: ROW_H, gap: GAP }}>
-              {ghosts.map((_, i) => (
-                <div key={i} className="ghost" style={{ gridColumn: (i % COLS) + 1, gridRow: Math.floor(i / COLS) + 1 }} />
-              ))}
-              {items.map((it) => {
-                const b = it.kind === 'button' ? actions.find((a) => a.id === it.buttonId) : undefined
-                return (
-                  <div
-                    key={it.id}
-                    className={'ed-item' + (it.id === sel ? ' sel' : '') + (it.kind === 'button' ? ' btn' : '') + (it.kind === 'field' ? (isMissing(it.field) ? ' missing' : '') : ' ' + it.kind)}
-                    style={{ gridColumn: `${it.x + 1} / span ${it.w}`, gridRow: `${it.y + 1} / span ${it.h}` }}
-                    onPointerDown={(e) => down(e, it, 'move')} onPointerMove={move} onPointerUp={up} onPointerCancel={up}
-                  >
-                    {it.kind === 'button' ? (
-                      <span className="ed-btn" style={b?.color ? { background: b.color } : undefined}>{b?.label ?? '(deleted button)'}</span>
-                    ) : it.kind === 'field' && isMissing(it.field) ? (
-                      <>
-                        <dt>{it.label || it.field} (not in table yet)</dt>
-                        <dd>—</dd>
-                      </>
-                    ) : it.kind === 'field' ? (
-                      <>
-                        {!it.hideLabel && <dt>{it.label || it.field}</dt>}
-                        <dd className={it.size && it.size !== 'normal' ? it.size : undefined}>{sample ? <FieldValue v={sample[it.field ?? '']} col={columns.find((c) => c.title === it.field)} mode={it.imageMode} /> : columns.find((c) => c.title === it.field)?.uidt === 'Attachment' ? '🖼 pictures' : 'value'}</dd>
-                      </>
-                    ) : it.kind === 'history' ? (
-                      <div className="ed-hist"><b>🕘 Edit history</b><small>Shows who changed this record and when, like a chat. Make it tall enough for a few messages.</small></div>
-                    ) : (
-                      <PlainItem it={it} row={sample ?? {}} />
-                    )}
-                    <span className="resize" onPointerDown={(e) => down(e, it, 'resize')} onPointerMove={move} onPointerUp={up} onPointerCancel={up} />
-                  </div>
-                )
-              })}
+          <div className="canvas-col" onPointerDown={() => { setSel(undefined); setMenu(null) }}>
+            <div className="ed-sheet">
+              <div className="ed-sheet-head"><span>Record title</span><small>(the popup's heading)</small></div>
+              <div ref={canvas} className={'ed-grid' + (dragging ? ' dragging' : '')} style={{ gridAutoRows: ROW_H, gap: GAP }}>
+                {ghosts.map((_, i) => (
+                  <div key={i} className="ghost" style={{ gridColumn: (i % COLS) + 1, gridRow: Math.floor(i / COLS) + 1 }}
+                    onDoubleClick={() => { setMenuAt({ x: i % COLS, y: Math.floor(i / COLS) }); setMenu('cell') }} />
+                ))}
+                {menu === 'cell' && menuAt && (
+                  <div className="cell-menu" style={{ left: Math.min(menuAt.x, COLS - 6) * (colW + GAP), top: (menuAt.y + 1) * (ROW_H + GAP) }}>{designMenu('cell')}</div>
+                )}
+                {[...items.filter(isGroup), ...items.filter((i) => !isGroup(i))].map((it) => {
+                  const b = it.kind === 'button' ? actions.find((a) => a.id === it.buttonId) : undefined
+                  const look = boxLook(it)
+                  return (
+                    <div
+                      key={it.id}
+                      className={'ed-item rec-look ' + look.className + (it.id === sel ? ' sel' : '') + (it.kind === 'button' ? ' btn' : '') + (it.kind === 'field' ? (isMissing(it.field) ? ' missing' : '') : ' ' + it.kind) + (it.kind === 'group' ? ' grp' : '') + groupEdges(it, items)}
+                      style={{ gridColumn: `${it.x + 1} / span ${it.w}`, gridRow: `${it.y + 1} / span ${it.h}`, ...look.style }}
+                      onPointerDown={(e) => down(e, it, 'move')} onPointerMove={move} onPointerUp={up} onPointerCancel={up}
+                      onDoubleClick={() => { setSel(it.id); setMoreStyle(true) }}
+                    >
+                      {it.kind === 'button' ? (
+                        <span className="ed-btn" style={b?.color ? { background: b.color } : undefined}>{b?.label ?? '(deleted button)'}</span>
+                      ) : it.kind === 'group' ? (
+                        hasTitleRow(it) ? <div className="grp-title">{it.label}</div> : null
+                      ) : it.kind === 'spacer' ? (
+                        <span className="ed-space">space</span>
+                      ) : it.kind === 'field' && isMissing(it.field) ? (
+                        <>
+                          <dt>{it.label || it.field} (not in table yet)</dt>
+                          <dd>—</dd>
+                        </>
+                      ) : it.kind === 'field' ? (
+                        <>
+                          {!it.hideLabel && <dt>{it.label || it.field}</dt>}
+                          <dd className={it.size && it.size !== 'normal' ? it.size : undefined}>{sample ? <FieldValue v={sample[it.field ?? '']} col={colOf(it.field)} mode={it.imageMode} /> : colOf(it.field)?.uidt === 'Attachment' ? '🖼 pictures' : 'value'}</dd>
+                        </>
+                      ) : it.kind === 'history' ? (
+                        <div className="ed-hist"><b>🕘 Edit history</b><small>Shows who changed this record and when, like a chat. Make it tall enough for a few messages.</small></div>
+                      ) : (
+                        <PlainItem it={it} row={sample ?? {}} />
+                      )}
+                      {it.id === sel && (
+                        <span className="ed-tools" onPointerDown={(e) => e.stopPropagation()}>
+                          {(['text', 'divider', 'image', 'spacer', 'group'] as RecordItem['kind'][]).includes(it.kind) && <button type="button" title="Duplicate (⌘D)" aria-label="Duplicate" onClick={() => copy(it.id)}>⧉</button>}
+                          <button type="button" title="Remove (Delete)" aria-label="Remove" onClick={() => remove(it.id)}>✕</button>
+                        </span>
+                      )}
+                      <span className="resize" onPointerDown={(e) => down(e, it, 'resize')} onPointerMove={move} onPointerUp={up} onPointerCancel={up} />
+                    </div>
+                  )
+                })}
+              </div>
+              <div className="canvas-add">
+                <button type="button" className="plus round" title="Add a design element" aria-label="Add a design element" aria-haspopup="menu" aria-expanded={menu === 'canvas'}
+                  onPointerDown={(e) => e.stopPropagation()} onClick={() => setMenu(menu === 'canvas' ? null : 'canvas')}>＋</button>
+                {designMenu('canvas')}
+              </div>
             </div>
           </div>
 
           <div className="props-col">
-            <h4>Selected</h4>
-            {!selected && <small>Click an element to edit it.</small>}
+            <h4>{selected ? KIND_NAME[selected.kind] : 'Selected'}</h4>
+            {!selected && (
+              <div className="props-empty">
+                <small>Click an element to change it. Press <b>＋</b> for headings, notes, group boxes, dividers and space.</small>
+                <small className="hint">Shortcuts: Delete removes · arrows move · ⌘D duplicates · ⌘Z undoes.</small>
+              </div>
+            )}
             {selected && (
               <div className="stack">
                 {selected.kind === 'field' && (
                   <>
+                    <div className="props-field"><span className="ic">{typeIcon(colOf(selected.field)?.uidt)}</span>{selected.field}</div>
                     <label>Label<input value={selected.label ?? ''} placeholder={selected.field} onChange={(e) => patch(selected.id, { label: e.target.value || undefined })} /></label>
                     <label className="check"><input type="checkbox" checked={!!selected.hideLabel} onChange={(e) => patch(selected.id, { hideLabel: e.target.checked })} />Hide label</label>
                     {isMissing(selected.field) && <small className="rec-missing">This field is not in the table yet. It is shown here and in Preview only; the finished app leaves it out until the column exists.</small>}
-                    {!(columns.find((c) => c.title === selected.field)?.uidt === 'Attachment' || isAttachmentValue(sample?.[selected.field ?? ''])) && (
-                      <label>Size
-                        <select value={selected.size ?? 'normal'} onChange={(e) => patch(selected.id, { size: e.target.value === 'normal' ? undefined : e.target.value as RecordItem['size'] })}>
-                          {SIZES.map((s) => <option key={s.value} value={s.value}>{s.label}</option>)}
+                    {isPics(selected) && (
+                      <label>Show pictures as
+                        <select value={selected.imageMode ?? 'thumbs'} onChange={(e) => patch(selected.id, { imageMode: e.target.value as RecordItem['imageMode'] })}>
+                          <option value="thumbs">Thumbnails</option><option value="carousel">Carousel (one at a time)</option><option value="hero">Hero (big first picture)</option>
                         </select>
                       </label>
                     )}
                   </>
                 )}
-                {selected.kind === 'field' && (columns.find((c) => c.title === selected.field)?.uidt === 'Attachment' || isAttachmentValue(sample?.[selected.field ?? ''])) && (
-                  <label>Show pictures as
-                    <select value={selected.imageMode ?? 'thumbs'} onChange={(e) => patch(selected.id, { imageMode: e.target.value as RecordItem['imageMode'] })}>
-                      <option value="thumbs">Thumbnails</option><option value="carousel">Carousel (one at a time)</option><option value="hero">Hero (big first picture)</option>
-                    </select>
-                  </label>
+                {selected.kind === 'group' && (
+                  <>
+                    <label>Title<input value={selected.label ?? ''} placeholder="No title" onChange={(e) => patchGroup(selected.id, { label: e.target.value || undefined })} /></label>
+                    <label className="check"><input type="checkbox" checked={!!selected.hideLabel} onChange={(e) => patchGroup(selected.id, { hideLabel: e.target.checked || undefined })} />Hide title</label>
+                    <small className="hint">Drag fields and text into the box to group them; the box grows to fit and moving it moves them too. {membersOf(selected, items).length} inside now.</small>
+                  </>
                 )}
                 {selected.kind === 'text' && (
                   <>
                     <label>Text<textarea rows={4} value={selected.text ?? ''} onChange={(e) => patch(selected.id, { text: e.target.value })} /></label>
-                    <small>Type <code>{'{Field name}'}</code> to insert that field's value, e.g. <code>{'Order for {Customer}'}</code>.</small>
-                    <div className="row">
-                      <label>Size
-                        <select value={selected.size ?? 'normal'} onChange={(e) => patch(selected.id, { size: e.target.value as RecordItem['size'] })}>
-                          {SIZES.map((s) => <option key={s.value} value={s.value}>{s.label}</option>)}
-                        </select>
-                      </label>
-                      <label>Align
-                        <select value={selected.align ?? 'left'} onChange={(e) => patch(selected.id, { align: e.target.value as RecordItem['align'] })}>
-                          <option>left</option><option>center</option><option>right</option>
-                        </select>
-                      </label>
-                    </div>
-                    <label className="check"><input type="checkbox" checked={!!selected.bold} onChange={(e) => patch(selected.id, { bold: e.target.checked })} />Bold</label>
-                    <label className="row">Colour
-                      <input type="color" value={selected.color || '#1d2433'} onChange={(e) => patch(selected.id, { color: e.target.value })} />
-                      {selected.color && <button onClick={() => patch(selected.id, { color: undefined })}>reset</button>}
-                    </label>
+                    <small className="hint">Type <code>{'{Field name}'}</code> to insert that field's value, e.g. <code>{'Order for {Customer}'}</code>.</small>
                   </>
                 )}
                 {selected.kind === 'history' && (
                   <>
                     <label className="check"><input type="checkbox" checked={!!selected.nocodb} onChange={(e) => patch(selected.id, { nocodb: e.target.checked || undefined })} />Also show changes made in NocoDB itself</label>
-                    <small>Shows the email address of whoever changed it in NocoDB. NocoDB connections only. Use Settings → Test record history to check that your NocoDB allows it.</small>
+                    <small className="hint">Shows the email address of whoever changed it in NocoDB. NocoDB connections only. Use Settings → Test record history to check that your NocoDB allows it.</small>
                   </>
                 )}
                 {selected.kind === 'image' && (
                   <label>Picture address (https://…)<input value={selected.url ?? ''} onChange={(e) => patch(selected.id, { url: e.target.value || undefined })} /></label>
                 )}
+                {selected.kind === 'button' && <small className="hint">The button's label, colour and action are set in the block's "Buttons" section.</small>}
+
+                {styleable && (
+                  <div className="look">
+                    <h5>Look</h5>
+                    <div className="presets">
+                      {presets.map((p) => (
+                        <button type="button" key={p.id} className={'preset pv-' + p.id + (presetOf(selected) === p.id ? ' on' : '')} onClick={() => commit((x) => {
+                          // big text needs room: a one-row element grows to two rows
+                          const tall = (p.style.size === 'xl' || p.style.size === 'title') && selected.kind === 'field' && selected.h < 2
+                          const next = x.map((i) => (i.id === selected.id ? { ...applyStyle(i, p.style), ...(tall ? { h: 2 } : {}) } : i))
+                          return tall ? resolve(next, selected.id) : next
+                        })}>{p.label}</button>
+                      ))}
+                    </div>
+                    {(selected.kind === 'field' && !isPics(selected)) || selected.kind === 'text' ? (
+                      <label>Text size
+                        <select value={selected.size ?? 'normal'} onChange={(e) => patch(selected.id, { size: e.target.value === 'normal' ? undefined : e.target.value as RecordItem['size'] })}>
+                          {SIZES.map((s) => <option key={s.value} value={s.value}>{s.label}</option>)}
+                        </select>
+                      </label>
+                    ) : null}
+                    <button type="button" className={'more-style' + (moreStyle ? ' open' : '')} aria-expanded={moreStyle} onClick={() => setMoreStyle(!moreStyle)}>
+                      {moreStyle ? '−' : '＋'} Colours and styling{!moreStyle && hasStyle(selected) ? ' · set' : ''}
+                    </button>
+                    {moreStyle && (
+                      <div className="style-more">
+                        {selected.kind !== 'group' && selected.kind !== 'image' && (
+                          <>
+                            <span className="lbl">Text</span>
+                            <div className="row-tools">
+                              <button type="button" className={'tg' + (selected.bold ? ' on' : '')} aria-pressed={!!selected.bold} title="Bold" onClick={() => patch(selected.id, { bold: !selected.bold || undefined })}><b>B</b></button>
+                              <button type="button" className={'tg' + (selected.italic ? ' on' : '')} aria-pressed={!!selected.italic} title="Italic" onClick={() => patch(selected.id, { italic: !selected.italic || undefined })}><i>I</i></button>
+                              <Seg label="Align" value={selected.align ?? 'left'} onChange={(v) => patch(selected.id, { align: v === 'left' ? undefined : v })}
+                                options={[{ value: 'left', label: 'Left' }, { value: 'center', label: 'Centre' }, { value: 'right', label: 'Right' }]} />
+                            </div>
+                            <span className="lbl">Text colour</span>
+                            <Swatches label="Text colour" value={selected.color} colors={TEXT_COLORS} onChange={(c) => patch(selected.id, { color: c })} />
+                          </>
+                        )}
+                        {selected.kind === 'field' && !selected.hideLabel && (
+                          <>
+                            <span className="lbl">Label</span>
+                            <div className="row-tools">
+                              <button type="button" className={'tg' + (selected.labelCaps ? ' on' : '')} aria-pressed={!!selected.labelCaps} title="Small capitals" onClick={() => patch(selected.id, { labelCaps: !selected.labelCaps || undefined })}>AA</button>
+                            </div>
+                            <Swatches label="Label colour" value={selected.labelColor} colors={TEXT_COLORS} onChange={(c) => patch(selected.id, { labelColor: c })} />
+                          </>
+                        )}
+                        <span className="lbl">Background</span>
+                        <Swatches label="Background" value={selected.fill} colors={FILL_COLORS} onChange={(c) => patch(selected.id, { fill: c })} />
+                        <label>Box
+                          <select value={selected.frame ?? (isGroup(selected) ? 'card' : 'none')} onChange={(e) => patch(selected.id, { frame: e.target.value as RecordItem['frame'] })}>
+                            {FRAMES.filter((f) => f.value !== 'pill' || selected.kind === 'field').map((f) => <option key={f.value} value={f.value}>{f.label}</option>)}
+                          </select>
+                        </label>
+                        {(selected.frame === 'accent' || selected.frame === 'top') && (
+                          <>
+                            <span className="lbl">Bar colour</span>
+                            <Swatches label="Bar colour" value={selected.accent} colors={ACCENT_COLORS} onChange={(c) => patch(selected.id, { accent: c })} />
+                          </>
+                        )}
+                        {selected.h > 1 && selected.kind !== 'group' && (
+                          <>
+                            <span className="lbl">Sits at the</span>
+                            <Seg label="Vertical position" value={selected.valign ?? (selected.kind === 'text' ? 'center' : 'top')}
+                              onChange={(v) => patch(selected.id, { valign: v === (selected.kind === 'text' ? 'center' : 'top') ? undefined : v })}
+                              options={[{ value: 'top', label: 'Top' }, { value: 'center', label: 'Middle' }, { value: 'bottom', label: 'Bottom' }]} />
+                          </>
+                        )}
+                        {hasStyle(selected) && <button type="button" className="linkbtn" onClick={() => restyle(selected.id, (i) => applyStyle(i, { size: i.size }))}>Clear styling</button>}
+                      </div>
+                    )}
+                  </div>
+                )}
+
                 <div className="row">
-                  <label>Width<input type="number" min={1} max={COLS - selected.x} value={selected.w} onChange={(e) => setItems((x) => resolve(x.map((i) => (i.id === selected.id ? { ...i, w: clamp(+e.target.value || 1, 1, COLS - i.x) } : i)), selected.id))} /></label>
-                  <label>Height<input type="number" min={1} value={selected.h} onChange={(e) => setItems((x) => resolve(x.map((i) => (i.id === selected.id ? { ...i, h: Math.max(1, +e.target.value || 1) } : i)), selected.id))} /></label>
+                  <label>Width<input type="number" min={1} max={COLS - selected.x} value={selected.w} onChange={(e) => placeSize(selected.id, { w: clamp(+e.target.value || 1, 1, COLS - selected.x) })} /></label>
+                  <label>Height<input type="number" min={1} value={selected.h} onChange={(e) => placeSize(selected.id, { h: Math.max(1, +e.target.value || 1) })} /></label>
                 </div>
-                <button onClick={() => { setItems((x) => x.filter((i) => i.id !== selected.id)); setSel(undefined) }}>Remove from popup</button>
+                <div className="row">
+                  {(['text', 'divider', 'image', 'spacer', 'group'] as RecordItem['kind'][]).includes(selected.kind) && <button onClick={() => copy(selected.id)}>Duplicate</button>}
+                  <button onClick={() => remove(selected.id)}>Remove from popup</button>
+                </div>
               </div>
             )}
           </div>

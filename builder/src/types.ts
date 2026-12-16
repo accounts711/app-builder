@@ -82,7 +82,7 @@ export interface ActionButton {
 /** One element placed on the record popup's 12-column grid (Airtable-style). */
 export interface RecordItem {
   id: string
-  kind: 'field' | 'button' | 'text' | 'divider' | 'image' | 'history' // history = the record's edit history, shown like a chat
+  kind: 'field' | 'button' | 'text' | 'divider' | 'image' | 'history' | 'group' | 'spacer' // history = edit history like a chat; group = a box (with a title) other elements sit in; spacer = empty room
   field?: string
   buttonId?: string
   label?: string
@@ -91,8 +91,16 @@ export interface RecordItem {
   text?: string                                // text element; {Field name} is replaced by the record's value
   size?: 'small' | 'normal' | 'large' | 'title' | 'xl'   // xl: extra large, for the heading field of a popup
   bold?: boolean
+  italic?: boolean
   align?: 'left' | 'center' | 'right'
-  color?: string
+  valign?: 'top' | 'center' | 'bottom'          // where the content sits inside a tall element
+  color?: string                               // text colour (a field's value, a text element)
+  fill?: string                                // background colour of the element's box
+  frame?: 'none' | 'line' | 'card' | 'accent' | 'top' | 'pill'   // box style; accent / top = a colour bar (in `accent`); groups default to card
+  accent?: string                              // colour of the bar
+  labelColor?: string                          // a field's label colour
+  labelCaps?: boolean                          // a field's label in small capitals
+  group?: string                               // id of the group box this element sits in (moves with it)
   url?: string                                 // image element: picture address
   nocodb?: boolean                             // history element: also show changes made in NocoDB itself (shows NocoDB users' emails)
   x: number; y: number; w: number; h: number   // grid cells: x 0..11, w 1..12, rows of fixed height

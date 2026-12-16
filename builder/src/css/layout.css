@@ -1,0 +1,155 @@
+/* Record popup layout: element looks (colours, boxes, text style), group boxes, and the layout editor. The same classes are
+   used in the popup (.rec-item) and in the editor (.ed-item), so what the designer sees is what people get. */
+
+/* ---- element looks ---- */
+/* No z-index here: a stacking context per element would trap the picture viewer (a fixed overlay inside a field). Group boxes
+   are drawn first in the page order, so the elements in them paint on top. */
+.rec-look { box-sizing: border-box; }
+.rec-look dt { color: var(--label-c, var(--mute)); }
+.rec-look dd, .rec-look .rec-text { color: var(--text-c, inherit); }
+.rec-look.caps dt { text-transform: uppercase; letter-spacing: .07em; font-size: 10.5px; font-weight: 650; }
+.rec-look.b dd, .rec-look.b .rec-text { font-weight: 700; }
+.rec-look.i dd, .rec-look.i .rec-text { font-style: italic; }
+.rec-look.al-center, .rec-look.al-center .rec-text { text-align: center; }
+.rec-look.al-right, .rec-look.al-right .rec-text { text-align: right; }
+.rec-look.va-top, .rec-look.va-center, .rec-look.va-bottom { display: flex; flex-direction: column; justify-content: center; align-items: stretch; }
+.rec-look.va-top { justify-content: flex-start; }
+.rec-look.va-bottom { justify-content: flex-end; }
+
+/* Boxes. A light fill keeps dark text readable in dark mode too. */
+.rec-look.filled { background: var(--fill); color: #1d2433; --mute: #5b6475; border-radius: 10px; padding: 6px 12px; }
+.rec-look.fr-line { border: 1px solid var(--line); border-radius: 10px; padding: 6px 12px; }
+.rec-look.fr-card { background: var(--fill, var(--panel)); border: 1px solid var(--line); border-radius: 12px; padding: 6px 12px; box-shadow: 0 1px 2px rgba(16,24,40,.06), 0 2px 6px rgba(16,24,40,.06); }
+.rec-look.fr-accent { border-left: 4px solid var(--accent-c, var(--accent)); border-radius: 6px 10px 10px 6px; padding: 6px 12px; }
+.rec-look.fr-top { border: 1px solid var(--line); border-top: 4px solid var(--accent-c, var(--accent)); border-radius: 10px; padding: 6px 12px; background: var(--fill, var(--panel)); }
+/* Pill: the value sits in a rounded tag; the box itself stays clear. */
+.rec-look.fr-pill { background: none; padding: 0; }
+.rec-look.fr-pill dd { display: inline-block; max-width: 100%; background: var(--fill, #f3f4f6); color: var(--text-c, #1d2433); border-radius: 999px; padding: 2px 12px; }
+.rec-look.fr-pill.al-center dd { margin-inline: auto; }
+.rec-look.btn.filled, .rec-look.btn[class*=' fr-'] { padding: 4px 8px; }
+
+/* Group boxes: drawn behind the elements in them; the title fills the box's top row. */
+.rec-look.grp { padding: 0; overflow: hidden; }
+.rec-look.grp:not(.filled):not([class*=' fr-']) { border: 1px dashed var(--line); border-radius: 12px; }
+.grp-title { height: 52px; display: flex; align-items: center; padding: 0 14px; font-weight: 700; font-size: 15px; color: var(--text-c, inherit); letter-spacing: .01em; }
+.rec-look.grp.caps .grp-title { text-transform: uppercase; letter-spacing: .08em; font-size: 12px; color: var(--label-c, var(--mute)); }
+.rec-look.in-group.gl { margin-left: 12px; }
+.rec-look.in-group.gr { margin-right: 12px; }
+.rec-look.in-group.gb { margin-bottom: 10px; }
+/* On a filled (light) group box the text stays dark, in dark mode too. */
+.rec-look.on-fill:not(.filled) { color: #1d2433; --mute: #5b6475; --ink: #1d2433; }
+/* Box-style value editors on a light fill: light too, so the dark text stays readable. */
+.rec-look.filled .ed-val.box, .rec-look.on-fill .ed-val.box { background: #fff; color: #1d2433; }
+/* A button's cell is just room for the button (the general .btn look must not draw a box around it). */
+.rec-item.btn.rec-look:not(.filled):not([class*=' fr-']) { border: 0; background: none; padding: 0; border-radius: 0; }
+
+/* Dark mode: soft fills stay readable (they are light colours), cards use the panel colour. */
+@media (prefers-color-scheme: dark) { .rec-look.fr-card:not(.filled), .rec-look.fr-top:not(.filled) { background: var(--panel); } }
+
+/* ---- the layout editor ---- */
+.editor.lay { width: min(1240px, 97vw); height: min(840px, 94vh); }
+.editor.lay .editor-body { grid-template-columns: 230px 1fr 270px; }
+.editor.lay > header .icon { padding: 4px 10px; font-size: 13px; }
+.editor.lay .palette-col { gap: 3px; }
+.editor.lay .palette-col h4 { margin-top: 12px; }
+
+/* field list: icon, name, ✓ when placed */
+.palette-col button.fld { display: flex; align-items: center; gap: 8px; text-align: left; border: 1px solid transparent; background: none; padding: 5px 8px; border-radius: 8px; font-size: 13px; color: var(--ink); }
+.palette-col button.fld:hover { background: color-mix(in srgb, var(--accent) 8%, transparent); border-color: color-mix(in srgb, var(--accent) 25%, transparent); }
+.palette-col button.fld .ic { flex: none; width: 22px; height: 22px; display: grid; place-items: center; border-radius: 6px; background: var(--bg); color: var(--mute); font-size: 11px; font-weight: 700; }
+.palette-col button.fld .nm { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.palette-col button.fld .st { flex: none; color: var(--accent); font-weight: 700; opacity: 0; }
+.palette-col button.fld:hover .st { opacity: 1; }
+.palette-col button.fld.placed { color: var(--mute); }
+.palette-col button.fld.placed .st { opacity: 1; color: #16a34a; }
+.palette-col button.fld.missing { font-style: italic; color: var(--mute); }
+.pal-find { width: 100%; box-sizing: border-box; margin-top: 6px; }
+.pal-more summary { cursor: pointer; font-size: 12px; color: var(--mute); padding: 6px 2px; }
+.pal-more[open] summary { margin-bottom: 2px; }
+
+/* the ＋ button and its menu */
+.pal-add, .canvas-add { position: relative; }
+button.plus { width: 100%; border: 1px dashed color-mix(in srgb, var(--accent) 55%, var(--line)); color: var(--accent); background: color-mix(in srgb, var(--accent) 6%, var(--panel)); border-radius: 10px; padding: 8px 10px; font-weight: 600; text-align: center; }
+button.plus:hover, button.plus[aria-expanded=true] { background: color-mix(in srgb, var(--accent) 12%, var(--panel)); border-style: solid; }
+button.plus.round { width: 40px; height: 40px; padding: 0; border-radius: 50%; font-size: 20px; line-height: 1; }
+.canvas-add { display: flex; justify-content: center; padding: 14px 0 6px; }
+.design-menu { position: absolute; z-index: 20; display: grid; grid-template-columns: 1fr 1fr; gap: 6px; padding: 8px; width: 330px; background: var(--panel); border: 1px solid var(--line); border-radius: 12px; box-shadow: 0 12px 32px rgba(16,24,40,.18); }
+.design-menu.palette { top: calc(100% + 6px); left: 0; right: 0; width: auto; grid-template-columns: 1fr; gap: 4px; padding: 6px; }
+.design-menu.palette button { padding: 6px; }
+.design-menu.canvas { bottom: calc(100% - 4px); left: 50%; transform: translateX(-50%); }
+.cell-menu { position: absolute; z-index: 20; width: 0; height: 0; }
+.design-menu.cell { top: 0; left: 0; }
+.design-menu button { display: grid; grid-template-columns: 30px 1fr; grid-template-rows: auto auto; column-gap: 8px; align-items: center; text-align: left; padding: 8px; border-radius: 8px; border: 1px solid var(--line); background: var(--panel); }
+.design-menu button:hover:not(:disabled) { border-color: var(--accent); background: color-mix(in srgb, var(--accent) 6%, var(--panel)); }
+.design-menu .ic { grid-row: 1 / 3; width: 30px; height: 30px; display: grid; place-items: center; border-radius: 8px; background: color-mix(in srgb, var(--accent) 10%, var(--bg)); color: var(--accent); font-weight: 800; }
+.design-menu b { font-size: 13px; }
+.design-menu small { color: var(--mute); font-size: 11px; line-height: 1.25; }
+
+/* the canvas looks like the popup: a white sheet with a heading */
+.editor.lay .canvas-col { background: var(--bg); padding: 24px; }
+.ed-sheet { max-width: 720px; margin: 0 auto; background: var(--panel); border: 1px solid var(--line); border-radius: 14px; box-shadow: 0 10px 30px rgba(16,24,40,.08); padding: 16px 18px 8px; }
+.ed-sheet-head { display: flex; align-items: baseline; gap: 8px; padding: 2px 2px 12px; margin-bottom: 12px; border-bottom: 1px solid var(--line); font-size: 22px; font-weight: 700; }
+.ed-sheet-head small { font-size: 12px; font-weight: 400; color: var(--mute); }
+.ed-grid .ghost { border: 0; border-radius: 6px; background: radial-gradient(circle, color-mix(in srgb, var(--mute) 30%, transparent) 1px, transparent 1.5px) center / 100% 100% no-repeat; }
+.ed-grid.dragging .ghost { background: color-mix(in srgb, var(--accent) 5%, transparent); outline: 1px dashed color-mix(in srgb, var(--accent) 30%, transparent); }
+
+/* elements on the canvas: plain until hovered or chosen, like the real popup */
+.editor.lay .ed-item { background: transparent; border: 1px solid transparent; border-radius: 8px; padding: 4px 6px; transition: box-shadow .12s, border-color .12s; }
+.editor.lay .ed-item.filled, .editor.lay .ed-item[class*=' fr-'] { padding: 6px 12px; }
+.editor.lay .ed-item.filled { background: var(--fill); }
+.editor.lay .ed-item.fr-line { border-color: var(--line); }
+.editor.lay .ed-item.fr-card { background: var(--fill, var(--panel)); border-color: var(--line); }
+.editor.lay .ed-item.fr-accent { border-left: 4px solid var(--accent-c, var(--accent)); }
+.editor.lay .ed-item.fr-top { border-color: var(--line); border-top: 4px solid var(--accent-c, var(--accent)); }
+.editor.lay .ed-item.fr-pill { background: none; }
+.editor.lay .ed-item.grp { padding: 0; }
+.editor.lay .ed-item.grp:not(.filled):not([class*=' fr-']) { border: 1px dashed var(--line); }
+.editor.lay .ed-item:hover { box-shadow: 0 0 0 1px color-mix(in srgb, var(--accent) 45%, transparent); }
+.editor.lay .ed-item.sel { box-shadow: 0 0 0 2px var(--accent); }
+.editor.lay .ed-item.grp.sel { box-shadow: 0 0 0 2px var(--accent), inset 0 0 0 9999px color-mix(in srgb, var(--accent) 3%, transparent); }
+.editor.lay .ed-item.missing { border: 1px dashed var(--line); }
+.editor.lay .ed-item .resize { width: 12px; height: 12px; right: 2px; bottom: 2px; border-radius: 0 0 6px 0; opacity: 0; background: linear-gradient(135deg, transparent 55%, var(--accent) 55%); transition: opacity .12s; }
+.editor.lay .ed-item:hover .resize, .editor.lay .ed-item.sel .resize { opacity: 1; }
+.editor.lay .ed-item.spacer { border: 1px dashed color-mix(in srgb, var(--mute) 30%, transparent); display: grid; place-items: center; }
+.ed-space { color: var(--mute); font-size: 11px; letter-spacing: .08em; text-transform: uppercase; }
+.editor.lay .ed-item.sel { overflow: visible; z-index: 3; }
+/* a group box stays under its elements, even when chosen (its toolbar still shows above it) */
+.editor.lay .ed-item.grp, .editor.lay .ed-item.grp.sel { z-index: 0; }
+.ed-tools { position: absolute; top: -13px; right: 8px; display: flex; gap: 2px; padding: 2px; background: var(--panel); border: 1px solid var(--line); border-radius: 8px; box-shadow: 0 2px 8px rgba(16,24,40,.12); z-index: 4; }
+.ed-tools button { border: 0; background: none; padding: 1px 6px; font-size: 12px; line-height: 1.4; border-radius: 5px; cursor: pointer; }
+.ed-tools button:hover { background: var(--bg); }
+
+/* the properties column */
+.editor.lay .props-col { gap: 8px; }
+.props-empty { display: flex; flex-direction: column; gap: 8px; }
+.props-field { display: flex; align-items: center; gap: 8px; font-weight: 600; }
+.props-field .ic { width: 24px; height: 24px; display: grid; place-items: center; border-radius: 6px; background: var(--bg); color: var(--mute); font-size: 11px; font-weight: 700; }
+.look { display: flex; flex-direction: column; gap: 8px; border-top: 1px solid var(--line); padding-top: 10px; }
+.look h5 { margin: 0; font-size: 11px; text-transform: uppercase; letter-spacing: .06em; color: var(--mute); }
+.presets { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 5px; }
+.preset { font-size: 11.5px; padding: 6px 4px; border-radius: 8px; border: 1px solid var(--line); background: var(--panel); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.preset.on { border-color: var(--accent); box-shadow: 0 0 0 1px var(--accent); color: var(--accent); }
+.preset.pv-card { box-shadow: 0 1px 3px rgba(16,24,40,.15); }
+.preset.pv-tint { background: #eff6ff; color: #1d4ed8; }
+.preset.pv-accent { border-left: 3px solid #7c3aed; background: #f5f3ff; color: #1d2433; }
+.preset.pv-callout { border-left: 3px solid #d97706; background: #fffbeb; color: #1d2433; }
+.preset.pv-big { font-weight: 800; }
+.preset.pv-pill { border-radius: 999px; background: #ecfdf5; color: #166534; }
+.preset.pv-heading { font-weight: 800; }
+.preset.pv-banner { border-top: 3px solid #2563eb; }
+button.more-style { text-align: left; border: 1px dashed var(--line); background: none; border-radius: 8px; padding: 7px 10px; color: var(--accent); font-weight: 600; font-size: 12.5px; }
+button.more-style.open { border-style: solid; color: var(--ink); }
+.style-more { display: flex; flex-direction: column; gap: 6px; }
+.style-more .lbl { font-size: 12px; color: var(--mute); margin-top: 2px; }
+.row-tools { display: flex; gap: 4px; align-items: center; flex-wrap: wrap; }
+button.tg { width: 32px; height: 30px; padding: 0; border-radius: 7px; border: 1px solid var(--line); background: var(--panel); font-size: 13px; }
+button.tg.on, .seg button.on { background: color-mix(in srgb, var(--accent) 14%, var(--panel)); border-color: var(--accent); color: var(--accent); }
+.seg { display: inline-flex; border: 1px solid var(--line); border-radius: 8px; overflow: hidden; }
+.seg button { border: 0; border-right: 1px solid var(--line); border-radius: 0; background: var(--panel); padding: 5px 9px; font-size: 12px; }
+.seg button:last-child { border-right: 0; }
+.swatches { display: flex; flex-wrap: wrap; gap: 5px; align-items: center; }
+.sw { width: 22px; height: 22px; padding: 0; border-radius: 50%; border: 1px solid color-mix(in srgb, var(--ink) 18%, transparent); cursor: pointer; }
+.sw.on { box-shadow: 0 0 0 2px var(--panel), 0 0 0 4px var(--accent); }
+.sw.none { background: linear-gradient(135deg, transparent 45%, #dc2626 45%, #dc2626 55%, transparent 55%), var(--panel); }
+.sw.custom { position: relative; overflow: hidden; background: conic-gradient(#ef4444, #f59e0b, #22c55e, #3b82f6, #a855f7, #ef4444); }
+.sw.custom input { position: absolute; inset: -4px; opacity: 0; cursor: pointer; }
