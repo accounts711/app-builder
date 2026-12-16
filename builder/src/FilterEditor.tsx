@@ -66,6 +66,21 @@ export function FilterOpValue({ f, col, onChange }: { f: { op: FilterOp; value?:
   )
 }
 
+const TEXT_TYPES = ['SingleLineText', 'LongText']
+// 2026-12-16 (time allowed after it), 16/12/2026 or 16-12-26, and the words people type for days
+const DATE_LIKE = /^(\d{4}-\d{1,2}-\d{1,2}([ T].*)?|\d{1,2}[/-]\d{1,2}[/-](\d{2}|\d{4})|today|tomorrow|yesterday)$/i
+/** A field name that says it holds a date: the word "date" (Class Date, start_date, dueDate), "dob", "birthday", "deadline". */
+const DATE_NAME = (title: string) => title.split(/[\s_\-./]+|(?<=[a-z])(?=[A-Z])/).some((w) => /^(date|dated|dob|birthday|deadline)$/i.test(w))
+/**
+ * A text field that holds dates (by its name, or the value being compared) can only be compared as text, so the date picker and
+ * "is today" / "is within" are missing. Says why, and what to change in NocoDB.
+ */
+export function textDateHint(col: ColumnMeta | undefined, value?: string): string | undefined {
+  if (!col || !TEXT_TYPES.includes(col.uidt)) return undefined
+  if (!DATE_NAME(col.title) && !DATE_LIKE.test((value ?? '').trim())) return undefined
+  return `“${col.title}” is a text field, so it is compared as text. To filter by date (is today, is within, before or after), make it a Date field in the database (in NocoDB: Edit field → Date).`
+}
+
 /** The row for one filter in a list of fixed filters (AND): field, operator, value, and the "or" group editor. */
 export function FilterRow({ f, columns, onChange, onRemove, allowGroup }: { f: Filter; columns: ColumnMeta[]; onChange: (f: Filter) => void; onRemove: () => void; allowGroup?: boolean }) {
   const names = columns.map((x) => x.title)
@@ -84,8 +99,9 @@ export function FilterRow({ f, columns, onChange, onRemove, allowGroup }: { f: F
     )
   }
   const col = columns.find((x) => x.title === f.field)
+  const hint = textDateHint(col, f.value)
   return (
-    <div className={'frow' + (isDateCol(col) ? ' wrap dated' : '')}>
+    <div className={'frow filt' + (isDateCol(col) ? ' wrap dated' : '')}>
       <select value={f.field} aria-label="Field" onChange={(e) => {
         const c = columns.find((x) => x.title === e.target.value)
         const ops = opsFor(c)
@@ -98,6 +114,7 @@ export function FilterRow({ f, columns, onChange, onRemove, allowGroup }: { f: F
       <FilterOpValue f={f} col={col} onChange={(p) => onChange({ ...f, ...p })} />
       {allowGroup && <button type="button" title="Turn into an OR group" onClick={() => onChange({ field: '', op: 'eq', any: [{ ...f }, { field: f.field, op: f.op, value: '' }] })}>or</button>}
       <button type="button" onClick={onRemove} aria-label="Remove filter">✕</button>
+      {hint && <small className="hint filt-hint">{hint}</small>}
     </div>
   )
 }

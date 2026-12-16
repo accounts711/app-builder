@@ -64,7 +64,8 @@ table.grid { border-collapse: collapse; width: 100%; }
 .inspector { display: flex; flex-direction: column; gap: 10px; }
 .inspector label { display: flex; flex-direction: column; gap: 4px; color: var(--mute); font-size: 12px; }
 .inspector label.check { flex-direction: row; align-items: center; gap: 6px; color: var(--ink); font-size: 13px; }
-fieldset { border: 1px solid var(--line); border-radius: 6px; max-height: 180px; overflow: auto; }
+/* min-inline-size: browsers size a fieldset to its widest row by default, which pushed the side panel wider than the screen */
+fieldset { border: 1px solid var(--line); border-radius: 6px; max-height: 180px; overflow: auto; min-width: 0; min-inline-size: 0; }
 legend { color: var(--mute); font-size: 12px; }
 
 /* --- grid inspector, modal, pager --- */
@@ -88,7 +89,16 @@ legend { color: var(--mute); font-size: 12px; }
 .rule { display: flex; flex-direction: column; gap: 6px; }
 .frow { display: flex; gap: 4px; margin: 4px 0; }
 .frow select, .frow input { min-width: 0; flex: 1; }
+/* a labelled box in a row (Before / After …) shrinks with the panel too */
+.frow > label { min-width: 0; flex: 1; }
+.frow > label > input, .frow > label > select { width: 100%; min-width: 0; box-sizing: border-box; }
 .frow.wrap { flex-wrap: wrap; }
+/* a filter row in the side panel: the field on its own line, the condition, value and buttons below it */
+.props .frow.filt { flex-wrap: wrap; }
+.props .frow.filt > select:first-child { flex: 1 1 100%; }
+.frow.filt > button { flex: none; }
+.frow.filt:has(> .filt-hint) { flex-wrap: wrap; }
+.filt-hint { display: block; flex: 1 1 100%; margin: 0 0 2px; }
 /* "is any of" choices, and an "or" group of filters */
 .fvals { display: flex; flex-wrap: wrap; gap: 4px 10px; flex: 1 1 100%; padding: 2px 0 2px 4px; }
 .fvals .check { font-size: 12px; }
@@ -901,3 +911,6 @@ fieldset.tall { max-height: none; }
 .addbtns button.bulkadd { grid-column: 1 / -1; }
 .btn-where { display: flex; flex-direction: column; gap: 2px; }
 .btn-where > small { color: var(--mute); }
+
+/* Long unbroken text (a database filter, an address) wraps instead of widening the side panel. */
+.props code, .props button.linkish { overflow-wrap: anywhere; white-space: normal; max-width: 100%; text-align: left; }

@@ -81,6 +81,7 @@ export interface EditProps {
   onMove: (d: -1 | 1) => void
   onDelete: () => void
   onDragStart: () => void
+  onDragEnd?: () => void
   onDropOn: () => void
 }
 
@@ -237,7 +238,7 @@ function KnownLiveBlock({ block, pageName, popupViews, edit, onRows, getRows }: 
         at={openAt} count={shown.length} onStep={step}
         history={{ appId: ctx.appId ?? null, block, recordKey: keyField ? open[keyField] : undefined, version: JSON.stringify(open) }} />}
       {(edit || (!bare && block.title)) && (
-        <header draggable={!!edit} onDragStart={edit?.onDragStart} title={edit ? 'Drag to move this element' : undefined}>
+        <header draggable={!!edit} onDragStart={edit?.onDragStart} onDragEnd={edit?.onDragEnd} title={edit ? 'Drag to move this element' : undefined}>
           <span>{edit ? '⋮⋮' : ''}{!bare && <> {block.title}</>}</span>
           {live}
           {editing && <span className="editchip" title="Double-click a value to edit it. Changes save straight to the database.">✎ Editable</span>}

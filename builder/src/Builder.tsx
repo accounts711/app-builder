@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { Toasts } from './Actions'
 import { loadApps, saveApp } from './api'
 import { AppFrame, DEFAULT_COLOR, DEFAULT_ICON, useAppTheme } from './AppFrame'
@@ -31,7 +31,11 @@ export function Builder({ appId }: { appId: number | 'new' }) {
   const [selViews, setSelViews] = useState<ViewMeta[]>([])
   const [dragId, setDragId] = useState<string>()
   const [status, setStatus] = useState('Loading…')
-  const [dirty, setDirty] = useState(false)
+  // "Unsaved changes" means the layout differs from what was last loaded or saved, so an edit that changes nothing (a box
+  // re-saving the same value when it loses focus, ↑ on the first element) does not count.
+  const [savedJson, setSavedJson] = useState(() => JSON.stringify(app.layout))
+  const layoutJson = useMemo(() => JSON.stringify(app.layout), [app.layout])
+  const dirty = layoutJson !== savedJson
   const [loaded, setLoaded] = useState(false)
   const [upgrade, setUpgrade] = useState<AppRow['upgrade']>()   // what was repaired or is newer than this builder, for the banner
   const [reloadKey, setReloadKey] = useState(0)          // bumps to reload a portal page's frame
@@ -53,6 +57,7 @@ export function Builder({ appId }: { appId: number | 'new' }) {
           // Work on the draft if there is one, otherwise on the published version.
           const working = f.draft ?? f.layout
           setApp({ rowId: f.rowId, layout: working }); setPageId(working.pages[0]?.id)
+          setSavedJson(JSON.stringify(working))
           setMeta({ published: f.published !== false, hasDraft: !!f.draft })
           setUpgrade(f.upgrade)
         }
@@ -76,17 +81,21 @@ export function Builder({ appId }: { appId: number | 'new' }) {
   const [isFolded, toggleFold] = useFolded('edit-' + String(app.rowId ?? 'new'), cleanGroup(page?.group))
 
   useEffect(() => {
-    if (sel?.tableId) getColumns(sel.tableId, sel.connectionId).then(setSelCols).catch(() => setSelCols([]))
-    else setSelCols([])
-    if (sel?.tableId) listViews(sel.tableId, sel.connectionId).then(setSelViews).catch(() => setSelViews([]))
-    else setSelViews([])
+    // Clear first and ignore late answers, so a panel never shows the previous element's columns while the new ones load.
+    let live = true
+    setSelCols([]); setSelViews([])
+    if (sel?.tableId) {
+      getColumns(sel.tableId, sel.connectionId).then((c) => live && setSelCols(c)).catch(() => {})
+      listViews(sel.tableId, sel.connectionId).then((v) => live && setSelViews(v)).catch(() => {})
+    }
+    return () => { live = false }
   }, [sel?.tableId, sel?.connectionId])
+  useEffect(() => setDragId(undefined), [pageId])
 
   const edit = (fn: (pages: Page[]) => Page[]) => {
     setApp((a) => ({ ...a, layout: { ...a.layout, pages: fn(a.layout.pages) } }))
-    setDirty(true)
   }
-  const editLayout = (p: Partial<AppRow['layout']>) => { setApp((a) => ({ ...a, layout: { ...a.layout, ...p } })); setDirty(true) }
+  const editLayout = (p: Partial<AppRow['layout']>) => setApp((a) => ({ ...a, layout: { ...a.layout, ...p } }))
   const editBlocks = (fn: (b: Block[]) => Block[]) =>
     edit((ps) => ps.map((p) => (p.id === page.id ? { ...p, blocks: fn(p.blocks) } : p)))
   const setViews = (v: PopupView[]) => editLayout({ popupViews: v })
@@ -112,20 +121,25 @@ export function Builder({ appId }: { appId: number | 'new' }) {
     if (p.id === page.id) { setPageId(rest[0].id); setSelId(undefined) }
   }
 
+  const saving = useRef(false)   // one save at a time: a second click on a new app would otherwise create a second app
   const save = async (how: SaveMode): Promise<boolean> => {
+    if (saving.current) return false
+    saving.current = true
     setStatus(how === 'publish' ? 'Publishing…' : 'Saving…')
     try {
       const saved = await saveApp(app, how)
       setMeta({ published: saved.published !== false, hasDraft: !!saved.draft })
       // Keep the working copy on screen; after discarding, go back to the published version.
-      setApp(how === 'discard' ? { rowId: saved.rowId, layout: saved.layout } : { ...app, rowId: saved.rowId })
+      // (functional, so changes made while the save was on its way stay on screen, and show as unsaved)
+      setApp((a) => (how === 'discard' ? { rowId: saved.rowId, layout: saved.layout } : { ...a, rowId: saved.rowId }))
       if (how === 'discard') setPageId(saved.layout.pages[0]?.id)
-      setDirty(false)
+      setSavedJson(JSON.stringify(how === 'discard' ? saved.layout : app.layout))
       setReloadKey((k) => k + 1)
       setStatus(how === 'publish' ? 'Published' : how === 'discard' ? 'Draft discarded' : 'Draft saved')
       if (appId === 'new' && saved.rowId != null) go(`/edit/${saved.rowId}`, true)
       return true
     } catch (e) { setStatus('⚠ ' + String((e as Error).message)); return false }
+    finally { saving.current = false }
   }
   const publish = async () => {
     const ok = await askConfirm(
@@ -267,13 +281,17 @@ export function Builder({ appId }: { appId: number | 'new' }) {
                       onSelect: () => setSelId(b.id),
                       onMove: (d) => move(b.id, d),
                       onDragStart: () => setDragId(b.id),
+                      onDragEnd: () => setDragId(undefined),
+                      // only an element dragged by its header on this page moves; other drops (a picture, text, a file) do nothing
                       onDropOn: () => {
-                        if (!dragId || dragId === b.id) return
+                        const id = dragId
+                        setDragId(undefined)
+                        if (!id || id === b.id) return
                         editBlocks((bs) => {
-                          const from = bs.findIndex((x) => x.id === dragId), to = bs.findIndex((x) => x.id === b.id)
+                          const from = bs.findIndex((x) => x.id === id), to = bs.findIndex((x) => x.id === b.id)
+                          if (from < 0 || to < 0) return bs
                           const n = [...bs]; const [m] = n.splice(from, 1); n.splice(to, 0, m); return n
                         })
-                        setDragId(undefined)
                       },
                       onDelete: () => { editBlocks((bs) => bs.filter((x) => x.id !== b.id)); setSelId(undefined) },
                     }} />

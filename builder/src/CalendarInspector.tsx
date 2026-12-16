@@ -1,5 +1,5 @@
 import { FiltersEditor } from './FilterEditor'
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { ActionsInspector } from './Actions'
 import { getConnections, isDb } from './api'
 import { EditingInspector, sourceAsBlock } from './editing'
@@ -110,6 +110,7 @@ function SourceCard({ src, index, conns, popupViews, blockAllowsHide, onChange, 
   }, [src.tableId, src.connectionId, src.viewId])
 
   const set = (p: Partial<CalSource>) => onChange({ ...src, ...p })
+  const typedName = useRef(false)   // the name is filled back in on leaving the box only after the person cleared it
   /** This table seen as a block of its own, for the Buttons and Editing sections (which work per block). */
   const pseudo: Block = { id: `cal-${src.id}`, type: 'calendar', title: displayName(src, index), span: 12, tableId: src.tableId, connectionId: src.connectionId, config: { actions: src.actions } }
   const names = columns.map((c) => c.title)
@@ -140,8 +141,8 @@ function SourceCard({ src, index, conns, popupViews, blockAllowsHide, onChange, 
       <div className="stack">
         <label>Calendar name
           <input value={src.label} placeholder={tables.find((t) => t.id === src.tableId)?.title ?? 'The table’s own name'}
-            onChange={(e) => set({ label: e.target.value })}
-            onBlur={() => { if (!src.label.trim()) set({ label: nameAfterTableChange('', undefined, tables.find((t) => t.id === src.tableId)?.title, index) }) }} />
+            onChange={(e) => { typedName.current = true; set({ label: e.target.value }) }}
+            onBlur={() => { const typed = typedName.current; typedName.current = false; if (typed && !(src.label ?? '').trim()) set({ label: nameAfterTableChange('', undefined, tables.find((t) => t.id === src.tableId)?.title, index) }) }} />
           <small>Starts as the table’s name; type your own nickname to change it. Only you can set names, people using the app can’t rename a calendar.</small>
         </label>
         <label className="check"><input type="checkbox" checked={src.allowHide ?? true} disabled={!blockAllowsHide} onChange={(e) => set({ allowHide: e.target.checked ? undefined : false })} />People can hide/show this calendar{!blockAllowsHide ? ' (switched off for the whole calendar block, below)' : ''}</label>

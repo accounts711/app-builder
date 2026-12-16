@@ -101,7 +101,7 @@ export function HexInput({ value, onChange, fallback = '#2563eb', placeholder = 
   return (
     <span className="hexin">
       <input type="color" value={hex.slice(0, 7)} onChange={(e) => onChange(e.target.value)} />
-      <input className={bad ? 'bad' : ''} value={value ?? ''} placeholder={placeholder} spellCheck={false} onChange={(e) => onChange(e.target.value || undefined)} onBlur={() => { if (value !== undefined) onChange(cleanHex(value)) }} />
+      <input className={bad ? 'bad' : ''} value={value ?? ''} placeholder={placeholder} spellCheck={false} onChange={(e) => onChange(e.target.value || undefined)} onBlur={() => { if (value === undefined) return; const c = cleanHex(value); if (c !== value) onChange(c) }} />
     </span>
   )
 }
