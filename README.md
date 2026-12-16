@@ -282,7 +282,8 @@ For a simple change like "Mark as paid" you don't need a workflow. In a block's 
   timestamps) and then applies the values you set, so an extra piece for the same customer starts filled in and "New".
 - **Who may press it:** roles and/or named people (admins always can). People who aren't ticked don't see the button.
 - Like n8n buttons it can sit on table rows / cards, in the record popup, or as an element in the record layout, and in a
-  record review's record panel. An optional "Ask before changing" question adds a confirm step.
+  record review's record panel, or only in the bar for ticked records (always with a warning first, see Bulk select). An
+  optional "Ask before changing" question adds a confirm step.
 
 **Safety:** the browser only says *which button* and *which record*. The server looks the button up in the saved, published
 app and applies **its** fields and values, so nothing in the page can change other fields or other values. The button is its own
@@ -620,6 +621,11 @@ rules; a failed save puts the card back). Column order and hidden columns are se
 take the option's own colour from NocoDB and show a count. **Grid and Gallery** can **group by** a field (collapsible groups
 with counts). **Bulk select** (tick it on in Properties) adds tick boxes to rows and cards and a bar with the block's buttons,
 which run on every ticked record one after another (records a button's conditions rule out are skipped and counted).
+Each button says where it **shows**: on each row / card, in the record popup, and/or **when several records are ticked**.
+**"+ Changes several ticked records at once"** adds a button that appears only in that bar (it also turns ticking on). Before any
+button runs for ticked records, a **warning** lists what will change (e.g. *Status → "Ready"*), how many records, and how many
+are skipped, and nothing happens until the person confirms. Your own "Ask before changing" question appears at the top of it.
+Buttons made before this follow "On table rows / cards" for the bar, as they did.
 Grids can **freeze the first column**. Single-select badges use NocoDB's option colours.
 
 **Relative dates, like Airtable.** On a date field, *is / is not / is before / is after / is on or before / is on or after* compare

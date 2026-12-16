@@ -1,5 +1,5 @@
 import { useContext, useState } from 'react'
-import { canPress, holds } from './action-core'
+import { bulkWarning, canPress, holds, inBulkBar } from './action-core'
 import { copyRecord, runRecordAction } from './api'
 import { askConfirm, askText } from './dialogs'
 import { ActionCtx, EditCtx } from './editing'
@@ -60,7 +60,7 @@ export function BulkBar({ block, rows, selected, keyField, onClear }: {
   const [busy, setBusy] = useState<string>()   // id of the button that is running
   const picked = rows.filter((r) => selected.has(r[keyField]))
   if (!picked.length) return null
-  const buttons = (block.config.actions ?? []).filter((a) => a.inGrid !== false && a.kind !== 'duplicate' && canPress(a, ctx.role, ctx.user))
+  const buttons = (block.config.actions ?? []).filter((a) => inBulkBar(a) && canPress(a, ctx.role, ctx.user))
   const source = scope.sourceId ? { id: scope.sourceId } : undefined
 
   const run = async (b: ActionButton) => {
@@ -70,7 +70,9 @@ export function BulkBar({ block, rows, selected, keyField, onClear }: {
     const skipped = picked.length - fit.length
     if (!fit.length) { notify(`None of the ${picked.length} selected records can take “${b.label}” right now.`, 'error'); return }
     const noun = fit.length === 1 ? 'record' : 'records'
-    if (b.confirm && !(await askConfirm(`${b.confirm} (${fit.length} ${noun})`, { ok: b.label || 'OK' }))) return
+    // Always a warning first: several records change at once (the designer's question, if any, comes first in it)
+    const w = bulkWarning(b, fit.length, skipped)
+    if (!(await askConfirm(w.message, { title: w.title, ok: w.ok, danger: b.kind === 'update' }))) return
     let input: string | undefined
     if (b.kind === 'update' && b.prompt?.field) {
       // asked once, and the same answer is written to every record
@@ -85,6 +87,8 @@ export function BulkBar({ block, rows, selected, keyField, onClear }: {
         if (b.kind === 'update') {
           const res = await runRecordAction(ctx.appId!, scope.blockId!, b, key, block.tableId, source, input)
           scope.applyRow?.(key, res.row)
+          // like the button on one record: the saved record then goes to its n8n workflow (a failure there counts as failed)
+          if (b.webhook) await runAction(b, block, res.row)
         } else if (b.kind === 'copy') {
           const res = await copyRecord(ctx.appId!, scope.blockId!, b, key, block.tableId, source)
           scope.addRow?.(res.row)
@@ -108,7 +112,7 @@ export function BulkBar({ block, rows, selected, keyField, onClear }: {
             {busy === b.id ? '…' : b.label}
           </button>
         ))
-        : <small>No buttons to run. Add one under Buttons and tick “On table rows / cards”.</small>}
+        : <small>No buttons to run. Add one under Buttons and tick “When several are ticked”.</small>}
       <button type="button" className="linkbtn" disabled={!!busy} onClick={onClear}>Clear</button>
     </div>
   )

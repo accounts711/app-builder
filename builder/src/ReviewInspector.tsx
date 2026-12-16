@@ -212,7 +212,7 @@ function SourceCard({ block, src, index, conns, popupViews, onViewsChange, onCha
               onChange={(b) => set({ record: b.config.record, recordViewId: b.config.recordViewId, actions: b.config.actions })} />
             <EditingInspector block={editBlock} columns={columns} panelOnly
               onChange={(b) => set({ editable: b.config.editable || undefined, editRoles: b.config.editRoles, editFields: b.config.editFields, editStyle: b.config.editStyle })} />
-            <ActionsInspector block={pseudo} sample={sample} onChange={(b) => set({ actions: b.config.actions })} />
+            <ActionsInspector block={pseudo} sample={sample} noBulk onChange={(b) => set({ actions: b.config.actions })} />
             <label>Most records loaded
               <input type="number" min={20} max={1000} step={20} value={src.limit ?? 300} onChange={(e) => set({ limit: Math.max(20, Math.min(1000, +e.target.value || 300)) })} />
             </label>

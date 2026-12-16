@@ -73,3 +73,33 @@ export function conditionText(c?: ButtonCondition | (ButtonCondition | undefined
     return `${x.field} ${o.label}${o.needsValue ? ` “${x.value ?? ''}”` : ''}`
   }).join(' and ')
 }
+
+/** Is the button offered in the bar for ticked records? Older buttons follow "On table rows / cards". Duplicating never is. */
+export const inBulkBar = (a: ActionButton): boolean => a.kind !== 'duplicate' && (a.inBulk ?? a.inGrid !== false)
+
+/** Only in the bar for ticked records (not on rows, cards or the record popup). */
+export const bulkOnly = (a: ActionButton): boolean => inBulkBar(a) && a.inGrid === false && a.inRecord === false
+
+/**
+ * The warning shown before a button runs for several ticked records: what it will do, to how many, and what is skipped.
+ * Plain text; lines are separated by \n.
+ */
+export function bulkWarning(b: ActionButton, count: number, skipped = 0): { title: string; message: string; ok: string } {
+  const noun = count === 1 ? 'record' : 'records'
+  const sets = (b.set ?? []).filter((s) => s.field)
+  const said = (v: string) => (v === '' ? 'empty' : `“${v}”`)
+  let what: string
+  if (b.kind === 'update') {
+    const parts = sets.map((s) => `${s.field} → ${said(s.value)}`)
+    if (b.prompt?.field) parts.push(`${b.prompt.field} → the value you type next`)
+    what = parts.length ? `This will change ${count} ${noun}:\n${parts.map((p) => '• ' + p).join('\n')}` : `This will update ${count} ${noun}.`
+    if (b.webhook) what += '\nEach one is then sent to n8n.'
+  } else if (b.kind === 'copy') {
+    what = `This will make ${count} new ${count === 1 ? 'record' : 'records'}, one copy of each selected record.`
+    if (sets.length) what += `\nOn each copy:\n${sets.map((s) => `• ${s.field} → ${said(s.value)}`).join('\n')}`
+  }
+  else what = `This will send ${count} ${noun} to n8n, one at a time.`
+  const lines = [b.confirm?.trim(), what, skipped ? `${skipped} selected ${skipped === 1 ? 'record does' : 'records do'} not meet the button's rules and will be left alone.` : '', b.kind === 'update' ? 'This cannot be undone in one step.' : '']
+  const verb = b.kind === 'update' ? 'Change' : b.kind === 'copy' ? 'Copy' : 'Send'
+  return { title: `${b.label || verb} — ${count} ${noun}?`, message: lines.filter(Boolean).join('\n\n'), ok: `${verb} ${count} ${noun}` }
+}

@@ -76,6 +76,7 @@ export interface ActionButton {
   confirm?: string           // if set, asks this question before sending
   inGrid?: boolean           // default true
   inRecord?: boolean         // default true
+  inBulk?: boolean           // in the bar that appears when people tick several records. Missing = same as inGrid (older apps)
 }
 
 /** One element placed on the record popup's 12-column grid (Airtable-style). */

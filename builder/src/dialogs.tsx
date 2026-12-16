@@ -47,6 +47,7 @@ export function DialogHost() {
   })
   if (!cur) return null
   const primary = cur.choices.find((c) => c.primary) ?? cur.choices.find((c) => c.danger)
+  const danger = cur.choices.some((c) => c.danger) && cur.choices.some((c) => c.value === 'no')
   return (
     <div className="dialog-bg" onClick={() => done('esc')}>
       <form className="dialog" role="dialog" aria-modal="true" onClick={(e) => e.stopPropagation()} onSubmit={(e) => { e.preventDefault(); if (primary) done(primary.value) }}>
@@ -55,7 +56,7 @@ export function DialogHost() {
         {cur.input && <input autoFocus value={text} placeholder={cur.input.placeholder} onChange={(e) => setText(e.target.value)} />}
         <div className="dialog-btns">
           {cur.choices.map((c) => (
-            <button key={c.value} type="button" className={c.primary ? 'primary' : c.danger ? 'danger' : ''} autoFocus={!cur.input && c === primary}
+            <button key={c.value} type="button" className={c.primary ? 'primary' : c.danger ? 'danger' : ''} autoFocus={!cur.input && (danger ? c.value === 'no' : c === primary)}
               onClick={() => done(c.value)}>{c.label}</button>
           ))}
         </div>

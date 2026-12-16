@@ -1,7 +1,7 @@
 import { useContext, useEffect, useState } from 'react'
 import { copyRecord, duplicatePlan, duplicateRecord, getConnections, linkOptions, runRecordAction } from './api'
 import type { ConnInfo } from './api'
-import { canPress, conditionText, holdsAll, isCopy, isUpdate, OPS, rulesOf, summary, writes } from './action-core'
+import { bulkOnly, canPress, conditionText, holdsAll, inBulkBar, isCopy, isUpdate, OPS, rulesOf, summary, writes } from './action-core'
 import { uid } from './data'
 import { askChoice, askConfirm, askText } from './dialogs'
 import { askDuplicate } from './Duplicate'
@@ -607,11 +607,21 @@ const labelHint = (a: ActionButton) => isUpdate(a) ? 'Button label, e.g. Mark as
 const confirmHint = (a: ActionButton) => isUpdate(a) ? 'Ask before changing (optional)' : isCopy(a) ? 'Ask before copying (optional)' : 'Ask before sending (optional)'
 
 /** The "Buttons" section: buttons that change or copy the record, or send it to an n8n workflow. */
-export function ActionsInspector({ block, sample, onChange }: { block: Block; sample?: NcRecord; onChange: (b: Block) => void }) {
+export function ActionsInspector({ block, sample, onChange, noBulk }: { block: Block; sample?: NcRecord; onChange: (b: Block) => void; noBulk?: boolean }) {
   const c = block.config
   const list = c.actions ?? []
   const set = (actions: ActionButton[]) => onChange({ ...block, config: { ...c, actions } as BlockConfig })
   const upd = (i: number, p: Partial<ActionButton>) => set(list.map((a, j) => (j === i ? { ...a, ...p } : a)))
+  // Grids, kanbans and galleries can tick several records; a button for them turns ticking on.
+  // (A record review's table sources look like grids here but cannot tick records: they pass noBulk.)
+  const canBulk = !noBulk && (block.type === 'grid' || block.type === 'kanban' || block.type === 'gallery')
+  // Older buttons follow "On table rows / cards" for the bar; once a place is changed, the bar keeps its own setting.
+  const pinBulk = (a: ActionButton) => (a.inBulk === undefined && canBulk && !isDuplicate(a) ? { inBulk: inBulkBar(a) } : {})
+  const change = (actions: ActionButton[], p: Partial<BlockConfig>) => onChange({ ...block, config: { ...c, ...p, actions } as BlockConfig })
+  const setBulk = (i: number, on: boolean) => {
+    const next = list.map((a, j) => (j === i ? { ...a, inBulk: on } : a))
+    on ? change(next, { bulk: true }) : set(next)
+  }
   const [cols, setCols] = useState<ColumnMeta[]>([])
   useEffect(() => {
     setCols([])
@@ -659,9 +669,17 @@ export function ActionsInspector({ block, sample, onChange }: { block: Block; sa
                 <N8nPicker value={a.connectionId} onChange={(v) => upd(i, { connectionId: v })} />
               </>
             )}
-            <div className="row">
-              {block.type !== 'calendar' && <label className="check"><input type="checkbox" checked={a.inGrid !== false} onChange={(e) => upd(i, { inGrid: e.target.checked })} />On table rows / cards</label>}
-              <label className="check"><input type="checkbox" checked={a.inRecord !== false} onChange={(e) => upd(i, { inRecord: e.target.checked })} />In record popup</label>
+            <div className="btn-where">
+              <small>Shows</small>
+              {block.type !== 'calendar' && <label className="check"><input type="checkbox" checked={a.inGrid !== false} onChange={(e) => upd(i, { ...pinBulk(a), inGrid: e.target.checked })} />On each table row / card</label>}
+              <label className="check"><input type="checkbox" checked={a.inRecord !== false} onChange={(e) => upd(i, { inRecord: e.target.checked })} />In the record popup</label>
+              {canBulk && !isDuplicate(a) && (
+                <label className="check"><input type="checkbox" checked={inBulkBar(a)} onChange={(e) => setBulk(i, e.target.checked)} />When several records are ticked</label>
+              )}
+              {canBulk && !isDuplicate(a) && inBulkBar(a) && (
+                <small className="hint">{bulkOnly(a) ? 'Only in the bar that appears once people tick several records. ' : ''}Before it runs for the ticked records, a warning shows what will change and how many records, and people must confirm.</small>
+              )}
+              {canBulk && !isDuplicate(a) && a.inGrid === false && a.inRecord === false && !inBulkBar(a) && <small className="hint">Not shown anywhere: tick at least one place.</small>}
             </div>
             <div className="row">
               <input type="color" value={a.color || '#2563eb'} onChange={(e) => upd(i, { color: e.target.value })} />
@@ -673,12 +691,21 @@ export function ActionsInspector({ block, sample, onChange }: { block: Block; sa
             </div>
           </div>
         ))}
-        <div className="row">
-          <button onClick={() => set([...list, { id: uid(), kind: 'update', label: 'Update record', webhook: '', set: [], inGrid: true, inRecord: true }])}>+ Button that changes the record</button>
-          <button onClick={() => set([...list, newCopy()])}>+ Button that copies the record</button>
-          <button onClick={() => set([...list, { id: uid(), kind: 'duplicate', label: 'Duplicate', webhook: '', copy: defaultSetup(cols), inGrid: true, inRecord: true }])}>+ Button that duplicates the record</button>
-          <button onClick={() => set([...list, { id: uid(), label: 'Run automation', webhook: '', inGrid: true, inRecord: true }])}>+ n8n button</button>
+        <div className="addbtns">
+          <button onClick={() => set([...list, { id: uid(), kind: 'update', label: 'Update record', webhook: '', set: [], inGrid: true, inRecord: true }])}>+ Changes the record</button>
+          <button onClick={() => set([...list, newCopy()])}>+ Copies the record</button>
+          <button onClick={() => set([...list, { id: uid(), kind: 'duplicate', label: 'Duplicate', webhook: '', copy: defaultSetup(cols), inGrid: true, inRecord: true }])}>+ Duplicates the record</button>
+          <button onClick={() => set([...list, { id: uid(), label: 'Run automation', webhook: '', inGrid: true, inRecord: true }])}>+ Sends to n8n</button>
+          {canBulk && (
+            <button className="bulkadd" title="A button that only appears once people tick several records, and warns before changing them"
+              onClick={() => change([...list, { id: uid(), kind: 'update', label: 'Change selected', webhook: '', set: [], inGrid: false, inRecord: false, inBulk: true }], { bulk: true })}>
+              + Changes several ticked records at once
+            </button>
+          )}
         </div>
+        {canBulk && !c.bulk && list.some((a) => a.inBulk === true) && (
+          <small className="hint">People cannot tick records yet, so buttons for ticked records do not show. <button type="button" className="linkbtn" onClick={() => change(list, { bulk: true })}>Let people tick several records</button></small>
+        )}
       </div>
     </details>
   )
