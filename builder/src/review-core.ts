@@ -2,7 +2,7 @@
 // (No relative runtime imports: the tests run this file straight from the TypeScript source.)
 import type { Filter, NcRecord, ReviewBadge, ReviewSource, Sort } from './types'
 
-interface Col { title: string; uidt?: string; pk?: boolean }
+interface Col { title: string; uidt?: string; pk?: boolean; options?: string[]; colors?: Record<string, string> }
 
 /** Colours handed to tables as they are added. */
 export const REVIEW_PALETTE = ['#2563eb', '#16a34a', '#ea580c', '#9333ea', '#0891b2', '#dc2626', '#ca8a04', '#db2777']
@@ -133,6 +133,28 @@ export function rowKey(row: NcRecord, cols: Col[], index: number): string {
   const pk = cols.find((c) => c.pk)?.title
   const v = pk ? row[pk] : undefined
   return v == null || v === '' ? `#${index}` : String(v)
+}
+
+/**
+ * The fields of several tables as one list, for the filters people can change above a record review: each field name once
+ * (the first table that has it decides its type; the choices of a choice field shared by several tables are all offered). A filter on a field a table does not have treats that table's records as empty
+ * there, so "Status is Ready" leaves out tables with no Status, while "Status is empty" keeps them.
+ */
+export function mergeColumns<C extends Col>(lists: C[][]): C[] {
+  const at = new Map<string, number>()
+  const out: C[] = []
+  for (const list of lists) for (const c of list) {
+    if (!c?.title) continue
+    const i = at.get(c.title)
+    if (i === undefined) { at.set(c.title, out.length); out.push(c); continue }
+    // The same choice field in another table: offer the choices of both (and keep each option's colour).
+    const first = out[i]
+    if (c.options?.length && first.options) {
+      const more = c.options.filter((o) => !first.options!.includes(o))
+      if (more.length) out[i] = { ...first, options: [...first.options, ...more], colors: first.colors || c.colors ? { ...c.colors, ...first.colors } : undefined }
+    }
+  }
+  return out
 }
 
 /** Everything a person might search for in a record, in one lower-case string. */

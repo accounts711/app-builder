@@ -106,8 +106,16 @@ export interface RecordItem {
 }
 
 export interface RecordField { field: string; label?: string; span?: 1 | 2; hidden?: boolean }
+/** A picture field shown as a thumbnail beside the record's fields (stacks above them when the space is narrow). */
+export interface SidePhoto {
+  field: string                           // an Attachment field; its first picture is the thumbnail, the rest a small strip
+  side?: 'left' | 'right'                 // default left
+  size?: 'small' | 'medium' | 'large'     // default medium
+  fit?: 'cover' | 'contain'               // cover = fill the square (crops), contain = whole picture; default cover
+}
 export interface RecordLayout {
   titleField?: string        // big heading of the popup
+  sidePhoto?: SidePhoto      // a picture field as a thumbnail on the side of the fields
   headerButtons?: boolean    // the popup's buttons sit beside the heading in a sticky header (default on, like Airtable); off = where the layout places them
   columns?: 1 | 2            // field grid columns
   showEmpty?: boolean        // show fields with no value (default true)

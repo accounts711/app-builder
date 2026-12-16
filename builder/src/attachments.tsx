@@ -53,15 +53,21 @@ export function Lightbox({ items, start, onClose }: { items: Att[]; start: numbe
   const [i, setI] = useState(start)
   const n = items.length
   useEffect(() => {
+    // Captured first and kept here: Esc and the arrows belong to the picture viewer, not to the record popup behind it
+    // (which would otherwise close, or step to another record, at the same time).
     const k = (e: KeyboardEvent) => {
+      if ((e.key !== 'Escape' && e.key !== 'ArrowRight' && e.key !== 'ArrowLeft') || n === 0) return
+      e.stopPropagation()
       if (e.key === 'Escape') onClose()
       if (e.key === 'ArrowRight') setI((x) => (x + 1) % n)
       if (e.key === 'ArrowLeft') setI((x) => (x - 1 + n) % n)
     }
-    document.addEventListener('keydown', k)
-    return () => document.removeEventListener('keydown', k)
+    document.addEventListener('keydown', k, true)
+    return () => document.removeEventListener('keydown', k, true)
   }, [n, onClose])
   const cur = items[i]
+  // The pictures changed under the viewer (a live reload removed some): close it rather than stay open invisibly, holding the keys.
+  useEffect(() => { if (!cur) onClose() }, [cur, onClose])
   if (!cur) return null
   return (
     <div className="lightbox" onClick={(e) => { e.stopPropagation(); onClose() }}>

@@ -42,3 +42,39 @@
 
 /* Calendar entry popup when editing is on: same cue as the record popup. */
 .cal-edit-hint { color: var(--mute); font-size: 12px; margin: 0 0 6px; }
+
+/* A picture field on the side of the record's fields. .rec-body is a size container, so the photo moves above the fields when
+   the space is narrow (phones, the inspector preview, a narrow record review panel), whatever the window size. */
+.rec-body.side { container-type: inline-size; }
+.rec-body-in { display: flex; gap: 16px; align-items: flex-start; }
+.rec-body.side-right .rec-body-in { flex-direction: row-reverse; }
+.rec-main { flex: 1 1 auto; min-width: 0; }
+.rec-side { flex: none; display: flex; flex-direction: column; gap: 6px; max-width: 100%; }
+.rec-side.editing { width: min(320px, 100%); }
+.rec-side-main { display: block; padding: 0; border: 1px solid var(--line); border-radius: 10px; overflow: hidden; background: var(--bg); cursor: zoom-in; width: 100%; aspect-ratio: 1 / 1; }
+.rec-side-main img { display: block; width: 100%; height: 100%; object-fit: cover; }
+.rec-side.fit-contain .rec-side-main { aspect-ratio: auto; }
+.rec-side.fit-contain .rec-side-main img { height: auto; max-height: 360px; object-fit: contain; }
+.rec-side-empty { display: grid; place-items: center; width: 100%; aspect-ratio: 1 / 1; border: 1px dashed var(--line); border-radius: 10px; color: var(--mute); font-size: 12px; text-align: center; padding: 6px; background: none; }
+button.rec-side-empty.add { cursor: pointer; }
+button.rec-side-empty.add:hover { border-color: var(--accent); color: var(--accent); }
+.rec-side-strip { display: flex; flex-wrap: wrap; gap: 4px; }
+.rec-side-strip button { padding: 0; width: 36px; height: 36px; border: 1px solid var(--line); border-radius: 6px; overflow: hidden; background: var(--bg); cursor: zoom-in; font-size: 12px; }
+.rec-side-strip img { display: block; width: 100%; height: 100%; object-fit: cover; }
+.rec-side-strip .more { cursor: pointer; color: var(--mute); }
+.rec-side-edit { font-size: 12px; padding: 4px 8px; }
+@container (max-width: 420px) {
+  .rec-body-in, .rec-body.side-right .rec-body-in { flex-direction: column; align-items: stretch; }
+  .rec-side { width: 100% !important; }
+  .rec-side-main, .rec-side-empty { aspect-ratio: 16 / 9; max-height: 220px; }
+  .rec-side.fit-contain .rec-side-main { aspect-ratio: auto; }
+}
+/* The record popup grows a little so the fields keep their room beside the photo. */
+.modal:has(> .rec-body.side) { width: min(680px, 94vw); }
+
+/* The side photo's options in the inspector: three small selects in a row. */
+.side-opts { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 6px; }
+.side-opts label { font-size: 12px; }
+.side-opts select { width: 100%; min-width: 0; }
+/* "Whole" keeps the entire picture when the photo sits above the fields too (no 220px cap, which would cut it off). */
+@container (max-width: 420px) { .rec-side.fit-contain .rec-side-main { max-height: none; } }

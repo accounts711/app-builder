@@ -412,7 +412,11 @@ An emoji badge follows the same rule: in full colour with a ring in the badge co
 
 The list and the record always sit side by side (stacked, list above record, when the element is narrow). Tick **Fill the screen height** for a full-page record review.
 
-Things people can do: search across every table, click a table chip to hide or show it, click a record, step with **‹ ›** or the **↑ ↓** keys (or **j / k**) when the list has focus. The list reloads by itself when a table changes, like the other elements.
+**Filters people can change** work here like on a grid, kanban or gallery: set up filters in the inspector (and/or tick "Let
+people add their own filters") and the bar shows under the search box. The fields of every table in the review are offered, each
+name once. A table without the field counts as empty there: "Status is Ready" leaves it out, "Status is empty" keeps it.
+
+Things people can do: search across every table, filter, click a table chip to hide or show it, click a record, step with **‹ ›** or the **↑ ↓** keys (or **j / k**) when the list has focus. The list reloads by itself when a table changes, like the other elements.
 
 **Editing in the record panel.** Each table has its own **Editing** section in the inspector: switch it on, choose who may edit (admins always can; supervisors and floor staff only if ticked) and tick exactly which fields may be changed. Nothing is editable until fields are ticked. In the finished app and Preview, double-click a value in the record panel (an **✎ Editable** tag shows when you can), change it, press Enter or click away. It saves straight to the database, the badges and the list update at once, and the change is recorded in the audit log under the review's name and the table. Like every other element, the server checks the rules again on every save, so a table that is not switched on, a field that is not ticked, or a role that is not allowed is refused even if someone tries to bypass the page. IDs, pictures, lists, formulas and timestamps are never editable, and the database connection must have "Allow editing" on in Settings.
 
@@ -667,7 +671,10 @@ served through the app server so your NocoDB token stays private. With editing o
 (turn it off per layout), **‹ ›** to step through the records of the list (← → keys too). Fields can be *extra large*; a field
 that is not in the table yet shows its name in grey in the editor and Preview, and nothing in the finished app. Link fields show
 the linked record's name and, with editing on, a search box to pick another. Drag and resize fields and buttons on a 12-column
-grid like Airtable. Add **Heading, Text, Divider and Picture** elements too. Text can include `{Field name}` to insert a value (e.g. `Order for {Customer}`). Save a layout as a
+grid like Airtable. **Photo on the side** (in "Record popup layout") shows a picture field as a thumbnail beside the fields:
+left or right, small / medium / large, cropped to a square or the whole picture; more pictures sit in a strip under it, a click
+opens them full size, and with editing on "Change pictures" (or "+ Add photo") edits them there. On a phone, or anywhere narrow,
+it moves above the fields. Add **Heading, Text, Divider and Picture** elements too. Text can include `{Field name}` to insert a value (e.g. `Order for {Customer}`). Save a layout as a
 **reusable popup view** and pick it from any block (editing it updates every block that uses it; "Detach copy" makes a
 private copy). Views are per-schema: fields missing from another table show as blank.
 

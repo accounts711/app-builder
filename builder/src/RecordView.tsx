@@ -1,4 +1,5 @@
-import { useEffect, useState } from 'react'
+import { useContext, useEffect, useState } from 'react'
+import type { ReactNode } from 'react'
 import { ActionBtn } from './Actions'
 import { askConfirm, askText } from './dialogs'
 import { CellEditor } from './editing'
@@ -6,12 +7,13 @@ import type { EditApi } from './editing'
 import { notify } from './n8n'
 import { RecordHistory } from './RecordHistory'
 import type { HistoryCtx } from './RecordHistory'
-import { AttachmentView, ConnContext, isAttachmentValue } from './attachments'
+import { AttachmentView, ConnContext, Lightbox, attachments, isAttachmentValue } from './attachments'
 import { cellText, fillTemplate } from './data'
 import { GAP, LayoutEditor, ROW_H, defaultItems } from './LayoutEditor'
 import { uid } from './data'
+import { SIDE_SIZE, photoFields, setSidePhoto, sidePhotoOf } from './record-core'
 import { isLinkType } from './types'
-import type { ActionButton, Block, BlockConfig, ColumnMeta, NcRecord, PopupView, RecordField, RecordItem, RecordLayout } from './types'
+import type { ActionButton, Block, BlockConfig, ColumnMeta, NcRecord, PopupView, RecordField, RecordItem, RecordLayout, SidePhoto } from './types'
 import './css/record.css'
 
 export function recordFields(layout: RecordLayout | undefined, cols: ColumnMeta[], row: NcRecord): RecordField[] {
@@ -87,6 +89,57 @@ function PopupValue({ row, field, col, mode, editing, block, sourceId }: { row: 
 }
 
 /**
+ * The picture field beside the fields: its first picture as a thumbnail (click for the full-size viewer), the rest as a small
+ * strip. With editing on, a button under it changes the pictures. A record with no pictures shows nothing in the finished app
+ * (an "Add photo" box when it may be edited); the editor and the inspector preview show an empty frame so the space is visible.
+ */
+function SidePhotoBox({ photo, missing, row, col, editing, block, sourceId, preview }: {
+  photo: Required<SidePhoto>; missing: boolean; row: NcRecord; col?: ColumnMeta; editing?: EditApi; block?: Block; sourceId?: string; preview?: boolean
+}) {
+  const conn = useContext(ConnContext)
+  const [open, setOpen] = useState<number>()
+  const [ed, setEd] = useState(false)
+  const value = row[photo.field]
+  const imgs = attachments(value, conn).filter((a) => a.image)
+  const canEdit = !preview && !!col && !!editing?.can(photo.field)
+  const box = { width: SIDE_SIZE[photo.size] }
+  if (missing) return preview ? <aside className="rec-side" style={box}><div className="rec-side-empty rec-missing">{photo.field} (not in table yet)</div></aside> : null
+  if (ed && col && editing) {
+    return (
+      <aside className="rec-side editing">
+        <CellEditor col={col} value={value} block={block} sourceId={sourceId} onCancel={() => setEd(false)} onCommit={async (v) => {
+          setEd(false)
+          try { await editing.save(row, photo.field, v) } catch (e) { notify((e as Error).message, 'error') }
+        }} />
+      </aside>
+    )
+  }
+  if (!imgs.length && !canEdit && !preview) return null
+  const more = imgs.slice(1, 5)
+  return (
+    <aside className={'rec-side fit-' + photo.fit} style={box}>
+      {imgs.length ? (
+        <button type="button" className="rec-side-main" onClick={() => setOpen(0)} title={imgs[0].title || 'Open picture'}>
+          <img src={photo.size === 'large' || photo.fit === 'contain' ? imgs[0].url : imgs[0].thumb} alt={imgs[0].title} />
+        </button>
+      ) : canEdit ? (
+        <button type="button" className="rec-side-empty add" onClick={() => setEd(true)}>+ Add photo</button>
+      ) : (
+        <div className="rec-side-empty">No photo</div>
+      )}
+      {more.length > 0 && (
+        <div className="rec-side-strip">
+          {more.map((a, k) => <button type="button" key={k} onClick={() => setOpen(k + 1)} title={a.title || 'Open picture'}><img src={a.thumb} alt={a.title} loading="lazy" /></button>)}
+          {imgs.length > 5 && <button type="button" className="more" onClick={() => setOpen(5)}>+{imgs.length - 5}</button>}
+        </div>
+      )}
+      {canEdit && imgs.length > 0 && <button type="button" className="rec-side-edit" onClick={() => setEd(true)}>Change pictures</button>}
+      {open !== undefined && <Lightbox items={imgs} start={open} onClose={() => setOpen(undefined)} />}
+    </aside>
+  )
+}
+
+/**
  * Shared by the popup and the live preview. `block` enables the buttons; `preview` renders them inert (and shows fields the table
  * does not have yet, in grey). `onClose` adds a ✕ to the header, so a popup needs no header of its own. `sourceId` names the
  * table inside a calendar or record review block, for editors that need to ask the server about it.
@@ -121,12 +174,25 @@ function RecordViewInner({ row, cols, layout, block, preview, editing, history, 
   ) : (title && <h3 className="rec-title">{title}</h3>)
   /** A field the table does not have (yet): named in grey while designing, left out in the finished app. */
   const missing = (field?: string) => cols.length > 0 && !cols.some((c) => c.title === field)
+  // A picture field on the side: the fields sit beside it (above it when the space is narrow, see .rec-body in record.css).
+  const side = sidePhotoOf(layout, cols)
+  // A new record starts the side photo afresh: an open picture editor or viewer never carries over to the next record.
+  const pkField = cols.find((c) => c.pk)?.title
+  const recKey = pkField ? String(row[pkField] ?? '') : undefined
+  const withSide = (main: ReactNode) => !side ? main : (
+    <div className={`rec-body side side-${side.photo.side}`}>
+      <div className="rec-body-in">
+        <SidePhotoBox key={recKey} photo={side.photo} missing={side.missing} row={row} col={cols.find((c) => c.title === side.photo.field)} editing={editing} block={block} sourceId={sourceId} preview={preview} />
+        <div className="rec-main">{main}</div>
+      </div>
+    </div>
+  )
 
   if (items?.length) {
     return (
       <>
         {header}
-        <div className="rec-canvas" style={{ gridAutoRows: ROW_H, gap: GAP }}>
+        {withSide(<div className="rec-canvas" style={{ gridAutoRows: ROW_H, gap: GAP }}>
           {items.map((it) => {
             const pos = { gridColumn: `${it.x + 1} / span ${it.w}`, gridRow: `${it.y + 1} / span ${it.h}` }
             if (it.kind === 'button') {
@@ -155,17 +221,20 @@ function RecordViewInner({ row, cols, layout, block, preview, editing, history, 
               </div>
             )
           })}
-        </div>
+        </div>)}
       </>
     )
   }
 
   // Legacy simple list.
   const n = layout?.columns ?? 1
-  const fields = recordFields(layout, cols, row).filter((f) => layout?.showEmpty !== false || cellText(row[f.field]) !== '' || isAttachmentValue(row[f.field]))
+  const fields = recordFields(layout, cols, row)
+    .filter((f) => f.field !== side?.photo.field) // already on the side
+    .filter((f) => layout?.showEmpty !== false || cellText(row[f.field]) !== '' || isAttachmentValue(row[f.field]))
   return (
     <>
       {header}
+      {withSide(<>
       <dl className="rec-grid" style={{ gridTemplateColumns: `repeat(${n}, 1fr)` }}>
         {fields.map((f) => {
           if (missing(f.field)) return preview ? <div key={f.field}><dt className="rec-missing">{f.label || f.field} (not in table yet)</dt></div> : null
@@ -180,6 +249,7 @@ function RecordViewInner({ row, cols, layout, block, preview, editing, history, 
       {block && !headOn && buttons.length > 0 && (
         <div className="rec-actions">{buttons.map((a) => <ActionBtn key={a.id} button={a} block={block} row={row} disabled={preview} />)}</div>
       )}
+      </>)}
     </>
   )
 }
@@ -228,6 +298,8 @@ export function RecordInspector({ block, columns, sample, popupViews, onViewsCha
   }
   // The heading field may have been removed from the table: keep it listed so a save cannot silently drop it.
   const titleGone = layout.titleField && columns.length > 0 && !columns.some((x) => x.title === layout.titleField)
+  const pictureFields = photoFields(columns)
+  const sideGone = !!layout.sidePhoto && columns.length > 0 && !pictureFields.includes(layout.sidePhoto.field)
 
   return (
     <details className="sect">
@@ -247,6 +319,34 @@ export function RecordInspector({ block, columns, sample, popupViews, onViewsCha
             {columns.map((x) => <option key={x.title}>{x.title}</option>)}
           </select>
         </label>
+        <label>Photo on the side
+          <select value={layout.sidePhoto?.field ?? ''} onChange={(e) => setL(setSidePhoto(layout, { field: e.target.value }))}>
+            <option value="">— none —</option>
+            {sideGone && <option value={layout.sidePhoto!.field}>{layout.sidePhoto!.field} (not in table yet)</option>}
+            {pictureFields.map((n) => <option key={n}>{n}</option>)}
+          </select>
+        </label>
+        {!pictureFields.length && !layout.sidePhoto && <small>This table has no picture (attachment) field to show on the side.</small>}
+        {layout.sidePhoto && (
+          <div className="side-opts">
+            <label>Side
+              <select value={layout.sidePhoto.side ?? 'left'} onChange={(e) => setL(setSidePhoto(layout, { side: e.target.value as SidePhoto['side'] }))}>
+                <option value="left">Left</option><option value="right">Right</option>
+              </select>
+            </label>
+            <label>Size
+              <select value={layout.sidePhoto.size ?? 'medium'} onChange={(e) => setL(setSidePhoto(layout, { size: e.target.value as SidePhoto['size'] }))}>
+                <option value="small">Small</option><option value="medium">Medium</option><option value="large">Large</option>
+              </select>
+            </label>
+            <label>Picture
+              <select value={layout.sidePhoto.fit ?? 'cover'} onChange={(e) => setL(setSidePhoto(layout, { fit: e.target.value as SidePhoto['fit'] }))}>
+                <option value="cover">Crop</option><option value="contain">Whole</option>
+              </select>
+            </label>
+          </div>
+        )}
+        {layout.sidePhoto && <small>The first picture is the thumbnail; click it to see it full size. “Crop” fills a square, “Whole” shows the entire picture. On a phone it sits above the fields.</small>}
         <label className="check"><input type="checkbox" checked={layout.headerButtons !== false} onChange={(e) => setL({ headerButtons: e.target.checked ? undefined : false })} />Header: title and buttons at the top (sticky)</label>
         <small>Like Airtable: the heading stays in view while scrolling, with this record’s buttons beside it. Buttons you place on the layout itself stay where you put them.</small>
         <button className="primary" onClick={() => setEditing(true)}>

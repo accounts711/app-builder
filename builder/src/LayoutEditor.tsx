@@ -13,7 +13,8 @@ const hit = (a: Rect, b: Rect) => a.x < b.x + b.w && b.x < a.x + a.w && a.y < b.
 
 /** Starting arrangement built from the simple list settings (so nothing is lost when switching). */
 export function defaultItems(layout: RecordLayout, columns: ColumnMeta[], block: Block): RecordItem[] {
-  const fields = layout.fields?.length ? layout.fields.filter((f) => !f.hidden) : columns.map((c) => ({ field: c.title, label: undefined as string | undefined, span: 1 as 1 | 2 }))
+  const fields = (layout.fields?.length ? layout.fields.filter((f) => !f.hidden) : columns.map((c) => ({ field: c.title, label: undefined as string | undefined, span: 1 as 1 | 2 })))
+    .filter((f) => f.field !== layout.sidePhoto?.field) // already shown as the photo on the side
   const two = layout.columns === 2
   const items: RecordItem[] = []
   let row = 0, col = 0

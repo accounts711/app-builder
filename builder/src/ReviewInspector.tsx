@@ -6,9 +6,10 @@ import { ActionsInspector } from './Actions'
 import { getColumns, getRecords, listTables, listViews } from './nocodb'
 import { EditingInspector, sourceAsBlock } from './editing'
 import { FiltersEditor } from './FilterEditor'
+import { FilterBarInspector } from './FilterBar'
 import { TablePicker } from './TablePicker'
 import { RecordInspector } from './RecordView'
-import { BADGE_SLOTS, badgeUsed, cleanEmoji, fiveBadges, newReviewSource, REVIEW_PALETTE } from './review-core'
+import { BADGE_SLOTS, badgeUsed, cleanEmoji, fiveBadges, mergeColumns, newReviewSource, REVIEW_PALETTE } from './review-core'
 import { Badge, BADGE_ICON_KEYS, BADGE_ICONS, BadgeGlyph } from './review-icons'
 import { FILTER_OPS, OP_LABELS } from './types'
 import type { Block, BlockConfig, ColumnMeta, Filter, NcRecord, PopupView, ReviewBadge, ReviewConfig, ReviewSource, TableMeta, ViewMeta } from './types'
@@ -230,6 +231,17 @@ export function ReviewInspector({ block, popupViews, onViewsChange, onChange }: 
   const setRv = (p: Partial<ReviewConfig>) => onChange({ ...block, config: { ...c, review: { ...rv, ...p } } as BlockConfig })
   const setC = (p: Partial<BlockConfig>) => onChange({ ...block, config: { ...c, ...p } })
   const sources = rv.sources
+  // Every table's fields, for the filters people can change (one bar above the list, over all the tables).
+  const [allCols, setAllCols] = useState<ColumnMeta[]>([])
+  const colsKey = sources.map((s) => `${s.connectionId ?? ''}|${s.tableId ?? ''}`).join(',')
+  useEffect(() => {
+    let off = false
+    const used = sources.filter((s) => s.tableId)
+    Promise.all(used.map((s) => getColumns(s.tableId!, s.connectionId).catch(() => [] as ColumnMeta[])))
+      .then((lists) => { if (!off) setAllCols(mergeColumns(lists)) })
+    return () => { off = true }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [colsKey])
 
   return (
     <>
@@ -240,6 +252,9 @@ export function ReviewInspector({ block, popupViews, onViewsChange, onChange }: 
           onRemove={() => setRv({ sources: sources.filter((x) => x.id !== s.id) })} />
       ))}
       <button type="button" onClick={() => setRv({ sources: [...sources, newReviewSource(sources.length)] })}>+ Add a table</button>
+
+      {sources.some((s) => s.tableId) && <FilterBarInspector block={block} columns={allCols} onChange={onChange} />}
+      {sources.length > 1 && (c.filterBar?.length || c.allowFilters) ? <small className="hint">With several tables, the filters work on fields by name. A table without that field counts as empty there: “Status is Ready” leaves it out, “Status is empty” keeps it.</small> : null}
 
       <details className="sect" open>
         <summary>Review options</summary>

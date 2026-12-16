@@ -7,10 +7,12 @@ import type { EditApi } from './editing'
 import { startLive } from './live'
 import { getColumns, getRecords, getSignature } from './nocodb'
 import { RecordHistory } from './RecordHistory'
+import { applyBar, emptyBar, FilterBar } from './FilterBar'
+import type { BarState } from './FilterBar'
 import type { HistoryCtx } from './RecordHistory'
 import { RecordView, resolveRecord } from './RecordView'
 import { Badge } from './review-icons'
-import { badgeStates, clampLimit, rowKey, searchText, subtitlesOf, titleOf } from './review-core'
+import { badgeStates, clampLimit, mergeColumns, rowKey, searchText, subtitlesOf, titleOf } from './review-core'
 import type { Block, ColumnMeta, NcRecord, PopupView, ReviewSource } from './types'
 
 interface Loaded { rows: NcRecord[]; cols: ColumnMeta[]; err?: string }
@@ -38,6 +40,7 @@ export function ReviewBlock({ block, popupViews }: { block: Block; popupViews: P
   const [data, setData] = useState<Record<string, Loaded>>({})
   const [hidden, setHidden] = useState<Set<string>>(new Set())
   const [query, setQuery] = useState('')
+  const [bar, setBar] = useState<BarState>(emptyBar)   // the filters people can change, as this person has set them
   const [sel, setSel] = useState<string>()
   const [histOpen, setHistOpenRaw] = useState(() => { try { return localStorage.getItem('rv-history') === '1' } catch { return false } }) // remembered on this device
   const setHistOpen = (v: boolean) => { setHistOpenRaw(v); try { localStorage.setItem('rv-history', v ? '1' : '0') } catch { /* ignore */ } }
@@ -90,16 +93,30 @@ export function ReviewBlock({ block, popupViews }: { block: Block; popupViews: P
     return m
   }, [all])
 
+  // Filters people can change (the same bar as grids, kanbans and galleries), over the fields of every table in the review.
+  const barOn = !!(block.config.filterBar?.length || block.config.allowFilters)
+  const barCols = useMemo(() => mergeColumns(sources.map((s) => data[s.id]?.cols ?? [])), [sources, data])
+  const allRows = useMemo(() => all.map((it) => it.row), [all])
+  const passing = useMemo(() => {
+    if (!barOn) return null
+    const kept = applyBar(allRows, block.config, bar, barCols)
+    return kept.length === allRows.length ? null : new Set(kept)
+  }, [barOn, allRows, block.config, bar, barCols])
+
   const q = query.trim().toLowerCase()
   const items = useMemo(() => all.filter((it) => {
     if (hidden.has(it.src.id)) return false
+    if (passing && !passing.has(it.row)) return false
     if (!q) return true
     return it.title.toLowerCase().includes(q) || searchText(it.row).includes(q)
-  }), [all, hidden, q])
+  }), [all, hidden, q, passing])
 
   // Keep a valid record selected: the first one in the list when nothing (or something that is no longer listed) is chosen.
+  // When the chosen record leaves the list (an edit made it fail a filter, say), the one that took its place is chosen, not the top.
   const current = items.find((it) => it.key === sel)
-  useEffect(() => { if (!current && items.length) setSel(items[0].key) }, [current, items])
+  const lastPos = useRef(0)
+  if (current) lastPos.current = items.indexOf(current)
+  useEffect(() => { if (!current && items.length) setSel(items[Math.min(lastPos.current, items.length - 1)].key) }, [current, items])
   useEffect(() => { listRef.current?.querySelector('[aria-selected="true"]')?.scrollIntoView({ block: 'nearest' }) }, [current?.key])
 
   // Editing the record panel: only in the finished app and Preview (never on the builder canvas), only for tables that allow it.
@@ -138,7 +155,8 @@ export function ReviewBlock({ block, popupViews }: { block: Block; popupViews: P
   const pos = current ? items.findIndex((it) => it.key === current.key) : -1
   const go = (n: number) => { const next = items[Math.max(0, Math.min(items.length - 1, (pos < 0 ? 0 : pos) + n))]; if (next) setSel(next.key) }
   const onKey = (e: React.KeyboardEvent) => {
-    if (e.target instanceof HTMLInputElement) return
+    // Keys typed in the search box or the filter controls (selects, buttons) belong to them, not to the list.
+    if ((e.target as HTMLElement).closest('input, select, textarea, button, .filterbar')) return
     if (e.key === 'ArrowDown' || e.key === 'j') { e.preventDefault(); go(1) }
     else if (e.key === 'ArrowUp' || e.key === 'k') { e.preventDefault(); go(-1) }
   }
@@ -175,6 +193,7 @@ export function ReviewBlock({ block, popupViews }: { block: Block; popupViews: P
         {cfg?.search !== false && (
           <input className="rv-search" type="search" placeholder="Search records…" value={query} onChange={(e) => setQuery(e.target.value)} aria-label="Search records" />
         )}
+        {barOn && <FilterBar block={block} columns={barCols} rows={allRows} state={bar} onChange={setBar} />}
         {cfg?.legend !== false && sources.length > 1 && (
           <div className="cal-legend">
             {sources.map((s, i) => {
@@ -202,7 +221,7 @@ export function ReviewBlock({ block, popupViews }: { block: Block; popupViews: P
               </div>
             )
           })}
-          {items.length === 0 && <div className="empty">{all.length === 0 && !errors.length ? 'Loading…' : q ? 'No records match your search.' : 'No records.'}</div>}
+          {items.length === 0 && <div className="empty">{all.length === 0 && !errors.length ? 'Loading…' : q && passing ? 'No records match your search and filters.' : q ? 'No records match your search.' : passing ? 'No records match these filters.' : 'No records.'}</div>}
         </div>
         <div className="rv-foot">
           {items.length} record{items.length === 1 ? '' : 's'}
