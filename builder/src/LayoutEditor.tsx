@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { isAttachmentValue } from './attachments'
-import { uid, cellText } from './data'
+import { uid } from './data'
 import { FieldValue, PlainItem } from './RecordView'
 import type { Block, ColumnMeta, NcRecord, RecordItem, RecordLayout } from './types'
 
@@ -54,6 +54,11 @@ function resolve(items: RecordItem[], fixedId: string): RecordItem[] {
 
 const clamp = (n: number, lo: number, hi: number) => Math.max(lo, Math.min(hi, n))
 
+/** Text sizes for text elements and field values; "extra large" is for the heading fields of a popup (an event's name and date). */
+const SIZES: { value: NonNullable<RecordItem['size']>; label: string }[] = [
+  { value: 'small', label: 'Small' }, { value: 'normal', label: 'Normal' }, { value: 'large', label: 'Large' }, { value: 'title', label: 'Heading' }, { value: 'xl', label: 'Extra large' },
+]
+
 export function LayoutEditor({ block, columns, sample, initial, onSave, onCancel }: {
   block: Block; columns: ColumnMeta[]; sample?: NcRecord; initial: RecordItem[]
   onSave: (items: RecordItem[]) => void; onCancel: () => void
@@ -106,6 +111,8 @@ export function LayoutEditor({ block, columns, sample, initial, onSave, onCancel
   }
   const patch = (id: string, p: Partial<RecordItem>) => setItems((x) => x.map((i) => (i.id === id ? { ...i, ...p } : i)))
   const placedFields = new Set(items.filter((i) => i.kind === 'field').map((i) => i.field))
+  /** A field the table does not have (yet). Only judged once the columns have loaded, so nothing flashes as missing. */
+  const isMissing = (field?: string) => columns.length > 0 && !columns.some((c) => c.title === field)
   const placedButtons = new Set(items.filter((i) => i.kind === 'button').map((i) => i.buttonId))
 
   return (
@@ -129,6 +136,10 @@ export function LayoutEditor({ block, columns, sample, initial, onSave, onCancel
                 </button>
               )
             })}
+            {/* fields on the layout that the table does not have (yet): kept, shown in grey, so a renamed column is not lost */}
+            {[...placedFields].filter((f) => isMissing(f)).map((f) => (
+              <button key={`missing-${f}`} className="missing" disabled title="This field is not in the table yet. It stays on the layout and is hidden in the finished app.">{f} (not in table yet)</button>
+            ))}
             <h4>Design</h4>
             <button onClick={() => add({ kind: 'text', text: 'Heading', size: 'title', w: 12, h: 1 })}>+ Heading</button>
             <button onClick={() => add({ kind: 'text', text: 'Some text. Use {Field name} to insert a value.', w: 12, h: 1 })}>+ Text</button>
@@ -154,16 +165,21 @@ export function LayoutEditor({ block, columns, sample, initial, onSave, onCancel
                 return (
                   <div
                     key={it.id}
-                    className={'ed-item' + (it.id === sel ? ' sel' : '') + (it.kind === 'button' ? ' btn' : '') + (it.kind === 'field' ? '' : ' ' + it.kind)}
+                    className={'ed-item' + (it.id === sel ? ' sel' : '') + (it.kind === 'button' ? ' btn' : '') + (it.kind === 'field' ? (isMissing(it.field) ? ' missing' : '') : ' ' + it.kind)}
                     style={{ gridColumn: `${it.x + 1} / span ${it.w}`, gridRow: `${it.y + 1} / span ${it.h}` }}
                     onPointerDown={(e) => down(e, it, 'move')} onPointerMove={move} onPointerUp={up} onPointerCancel={up}
                   >
                     {it.kind === 'button' ? (
                       <span className="ed-btn" style={b?.color ? { background: b.color } : undefined}>{b?.label ?? '(deleted button)'}</span>
+                    ) : it.kind === 'field' && isMissing(it.field) ? (
+                      <>
+                        <dt>{it.label || it.field} (not in table yet)</dt>
+                        <dd>—</dd>
+                      </>
                     ) : it.kind === 'field' ? (
                       <>
                         {!it.hideLabel && <dt>{it.label || it.field}</dt>}
-                        <dd>{sample ? <FieldValue v={sample[it.field ?? '']} col={columns.find((c) => c.title === it.field)} mode={it.imageMode} /> : columns.find((c) => c.title === it.field)?.uidt === 'Attachment' ? '🖼 pictures' : 'value'}</dd>
+                        <dd className={it.size && it.size !== 'normal' ? it.size : undefined}>{sample ? <FieldValue v={sample[it.field ?? '']} col={columns.find((c) => c.title === it.field)} mode={it.imageMode} /> : columns.find((c) => c.title === it.field)?.uidt === 'Attachment' ? '🖼 pictures' : 'value'}</dd>
                       </>
                     ) : it.kind === 'history' ? (
                       <div className="ed-hist"><b>🕘 Edit history</b><small>Shows who changed this record and when, like a chat. Make it tall enough for a few messages.</small></div>
@@ -186,6 +202,14 @@ export function LayoutEditor({ block, columns, sample, initial, onSave, onCancel
                   <>
                     <label>Label<input value={selected.label ?? ''} placeholder={selected.field} onChange={(e) => patch(selected.id, { label: e.target.value || undefined })} /></label>
                     <label className="check"><input type="checkbox" checked={!!selected.hideLabel} onChange={(e) => patch(selected.id, { hideLabel: e.target.checked })} />Hide label</label>
+                    {isMissing(selected.field) && <small className="rec-missing">This field is not in the table yet. It is shown here and in Preview only; the finished app leaves it out until the column exists.</small>}
+                    {!(columns.find((c) => c.title === selected.field)?.uidt === 'Attachment' || isAttachmentValue(sample?.[selected.field ?? ''])) && (
+                      <label>Size
+                        <select value={selected.size ?? 'normal'} onChange={(e) => patch(selected.id, { size: e.target.value === 'normal' ? undefined : e.target.value as RecordItem['size'] })}>
+                          {SIZES.map((s) => <option key={s.value} value={s.value}>{s.label}</option>)}
+                        </select>
+                      </label>
+                    )}
                   </>
                 )}
                 {selected.kind === 'field' && (columns.find((c) => c.title === selected.field)?.uidt === 'Attachment' || isAttachmentValue(sample?.[selected.field ?? ''])) && (
@@ -202,7 +226,7 @@ export function LayoutEditor({ block, columns, sample, initial, onSave, onCancel
                     <div className="row">
                       <label>Size
                         <select value={selected.size ?? 'normal'} onChange={(e) => patch(selected.id, { size: e.target.value as RecordItem['size'] })}>
-                          <option value="small">Small</option><option value="normal">Normal</option><option value="large">Large</option><option value="title">Heading</option>
+                          {SIZES.map((s) => <option key={s.value} value={s.value}>{s.label}</option>)}
                         </select>
                       </label>
                       <label>Align

@@ -10,14 +10,38 @@ import { AttachmentView, ConnContext, isAttachmentValue } from './attachments'
 import { cellText, fillTemplate } from './data'
 import { GAP, LayoutEditor, ROW_H, defaultItems } from './LayoutEditor'
 import { uid } from './data'
+import { isLinkType } from './types'
 import type { ActionButton, Block, BlockConfig, ColumnMeta, NcRecord, PopupView, RecordField, RecordItem, RecordLayout } from './types'
+import './css/record.css'
 
 export function recordFields(layout: RecordLayout | undefined, cols: ColumnMeta[], row: NcRecord): RecordField[] {
   if (layout?.fields?.length) return layout.fields.filter((f) => !f.hidden)
   return (cols.length ? cols.map((c) => c.title) : Object.keys(row)).map((field) => ({ field }))
 }
 
-const TEXT_SIZE = { small: 12, normal: 14, large: 18, title: 24 }
+const TEXT_SIZE = { small: 12, normal: 14, large: 18, title: 24, xl: 32 }
+
+/**
+ * The name of a linked record (or several, joined with commas), never raw JSON. NocoDB sends linked records as objects: we show
+ * their title / name, else the first text in them, else their number.
+ */
+export function linkText(v: unknown): string {
+  if (v == null) return ''
+  if (Array.isArray(v)) return v.map(linkText).filter(Boolean).join(', ')
+  if (typeof v === 'object') {
+    const o = v as Record<string, unknown>
+    const named = o.title ?? o.name ?? o.Title ?? o.Name
+    if (named != null && named !== '') return String(named)
+    const text = Object.entries(o).find(([k, x]) => typeof x === 'string' && x.trim() !== '' && !/^_?id$/i.test(k))
+    if (text) return text[1] as string
+    const id = o.Id ?? o.id
+    return id != null ? `Record ${String(id)}` : ''
+  }
+  return String(v)
+}
+
+/** A field's value as text: linked records by name, everything else as the grid shows it. */
+export const valueText = (v: unknown, col?: ColumnMeta) => ((col && isLinkType(col.uidt)) || (typeof v === 'object' && v !== null && !isAttachmentValue(v)) ? linkText(v) : cellText(v))
 
 /** Text, divider and picture elements: same rendering in the editor, the preview and the live popup. */
 export function PlainItem({ it, row }: { it: RecordItem; row: NcRecord }) {
@@ -25,27 +49,29 @@ export function PlainItem({ it, row }: { it: RecordItem; row: NcRecord }) {
   if (it.kind === 'image') return it.url ? <img className="rec-img" src={it.url} alt="" /> : <div className="rec-img-empty">Picture address needed</div>
   const size = it.size ?? 'normal'
   return (
-    <div className="rec-text" style={{ fontSize: TEXT_SIZE[size], fontWeight: it.bold || size === 'title' ? 700 : 400, textAlign: it.align, color: it.color }}>
+    <div className="rec-text" style={{ fontSize: TEXT_SIZE[size], fontWeight: it.bold || size === 'title' || size === 'xl' ? 700 : 400, textAlign: it.align, color: it.color }}>
       {fillTemplate(it.text ?? '', row) || <span className="hint">Empty text</span>}
     </div>
   )
 }
 
-/** Value of a field: pictures for attachment fields, text for the rest. */
+/** Value of a field: pictures for attachment fields, linked records by name, text for the rest. */
 export function FieldValue({ v, col, mode }: { v: unknown; col?: ColumnMeta; mode?: RecordItem['imageMode'] }) {
   if (col?.uidt === 'Attachment' || isAttachmentValue(v)) return <AttachmentView value={v} mode={mode} />
-  return <>{cellText(v) || '—'}</>
+  return <>{valueText(v, col) || '—'}</>
 }
 
 /** A field value in the popup. When editing is on, double-click it to change it. */
-function PopupValue({ row, field, col, mode, editing }: { row: NcRecord; field: string; col?: ColumnMeta; mode?: RecordItem['imageMode']; editing?: EditApi }) {
+function PopupValue({ row, field, col, mode, editing, block, sourceId }: { row: NcRecord; field: string; col?: ColumnMeta; mode?: RecordItem['imageMode']; editing?: EditApi; block?: Block; sourceId?: string }) {
   const [ed, setEd] = useState(false)
   const [flash, setFlash] = useState(false)
   const view = <FieldValue v={row[field]} col={col} mode={mode} />
   if (!editing?.can(field) || !col) return view
   if (ed) {
+    // block and sourceId let the editor offer pickers for link and picture fields (optional props of CellEditor)
+    const extra = { block, sourceId }
     return (
-      <CellEditor col={col} value={row[field]} onCancel={() => setEd(false)} onCommit={async (v) => {
+      <CellEditor col={col} value={row[field]} {...extra} onCancel={() => setEd(false)} onCommit={async (v) => {
         setEd(false)
         try { await editing.save(row, field, v); setFlash(true); window.setTimeout(() => setFlash(false), 1200) } catch (e) { notify((e as Error).message, 'error') }
       }} />
@@ -60,27 +86,48 @@ function PopupValue({ row, field, col, mode, editing }: { row: NcRecord; field: 
   return <span className={'ed-val' + (flash ? ' flash' : '')} title="Double-click to edit" onDoubleClick={() => setEd(true)}>{view}</span>
 }
 
-/** Shared by the popup and the live preview. `block` enables the n8n buttons; `preview` renders them inert. */
+/**
+ * Shared by the popup and the live preview. `block` enables the buttons; `preview` renders them inert (and shows fields the table
+ * does not have yet, in grey). `onClose` adds a ✕ to the header, so a popup needs no header of its own. `sourceId` names the
+ * table inside a calendar or record review block, for editors that need to ask the server about it.
+ */
 export function RecordView(props: {
   row: NcRecord; cols: ColumnMeta[]; layout?: RecordLayout; block?: Block; preview?: boolean; editing?: EditApi
   history?: HistoryCtx   // where to find this record's edit history (for a History element in the layout)
+  onClose?: () => void
+  sourceId?: string
 }) {
   return <ConnContext.Provider value={props.block?.connectionId}><RecordViewInner {...props} /></ConnContext.Provider>
 }
 
-function RecordViewInner({ row, cols, layout, block, preview, editing, history }: {
-  row: NcRecord; cols: ColumnMeta[]; layout?: RecordLayout; block?: Block; preview?: boolean; editing?: EditApi; history?: HistoryCtx
+function RecordViewInner({ row, cols, layout, block, preview, editing, history, onClose, sourceId }: {
+  row: NcRecord; cols: ColumnMeta[]; layout?: RecordLayout; block?: Block; preview?: boolean; editing?: EditApi; history?: HistoryCtx; onClose?: () => void; sourceId?: string
 }) {
-  const title = layout?.titleField ? cellText(row[layout.titleField]) : ''
+  const title = layout?.titleField ? valueText(row[layout.titleField], cols.find((c) => c.title === layout.titleField)) : ''
   const buttons = (block?.config.actions ?? []).filter((a) => a.inRecord !== false)
-  const header = title && <h3 className="rec-title">{title}</h3>
+  const items = layout?.items
+  // Like Airtable: the title and this record's buttons sit in a sticky header. Buttons placed on the layout itself stay where they are.
+  const headOn = layout?.headerButtons !== false
+  const placed = new Set((items ?? []).filter((i) => i.kind === 'button').map((i) => i.buttonId))
+  const headButtons = headOn && block ? buttons.filter((a) => !placed.has(a.id)) : []
+  const header = headOn || onClose ? (
+    (title || headButtons.length > 0 || onClose) && (
+      <div className="rec-head">
+        <h3 className={'rec-title' + (headOn ? ' xl' : '')}>{title}</h3>
+        {headButtons.length > 0 && <div className="rec-head-btns">{headButtons.map((a) => <ActionBtn key={a.id} button={a} block={block!} row={row} disabled={preview} />)}</div>}
+        {onClose && <button type="button" className="rec-close" onClick={onClose} aria-label="Close">✕</button>}
+      </div>
+    )
+  ) : (title && <h3 className="rec-title">{title}</h3>)
+  /** A field the table does not have (yet): named in grey while designing, left out in the finished app. */
+  const missing = (field?: string) => cols.length > 0 && !cols.some((c) => c.title === field)
 
-  if (layout?.items?.length) {
+  if (items?.length) {
     return (
       <>
         {header}
         <div className="rec-canvas" style={{ gridAutoRows: ROW_H, gap: GAP }}>
-          {layout.items.map((it) => {
+          {items.map((it) => {
             const pos = { gridColumn: `${it.x + 1} / span ${it.w}`, gridRow: `${it.y + 1} / span ${it.h}` }
             if (it.kind === 'button') {
               const b = block?.config.actions?.find((a) => a.id === it.buttonId)
@@ -95,11 +142,16 @@ function RecordViewInner({ row, cols, layout, block, preview, editing, history }
               return <div key={it.id} style={pos} className="rec-item plain"><PlainItem it={it} row={row} /></div>
             }
             const col = cols.find((c) => c.title === it.field)
+            if (!col && missing(it.field)) {
+              if (!preview) return null
+              return <div key={it.id} style={pos} className="rec-item"><dt className="rec-missing">{it.label || it.field} (not in table yet)</dt></div>
+            }
             const pics = col?.uidt === 'Attachment' || isAttachmentValue(row[it.field ?? ''])
+            const size = it.size && it.size !== 'normal' ? it.size : undefined
             return (
               <div key={it.id} style={pos} className={'rec-item' + (pics ? ' pics' : '')}>
                 {!it.hideLabel && <dt>{it.label || it.field}</dt>}
-                <dd><PopupValue row={row} field={it.field ?? ''} col={col} mode={it.imageMode} editing={editing} /></dd>
+                <dd className={size}><PopupValue row={row} field={it.field ?? ''} col={col} mode={it.imageMode} editing={editing} block={block} sourceId={sourceId} /></dd>
               </div>
             )
           })}
@@ -115,14 +167,17 @@ function RecordViewInner({ row, cols, layout, block, preview, editing, history }
     <>
       {header}
       <dl className="rec-grid" style={{ gridTemplateColumns: `repeat(${n}, 1fr)` }}>
-        {fields.map((f) => (
-          <div key={f.field} style={{ gridColumn: n === 2 && f.span === 2 ? '1 / -1' : undefined }}>
-            <dt>{f.label || f.field}</dt>
-            <dd><PopupValue row={row} field={f.field} col={cols.find((c) => c.title === f.field)} editing={editing} /></dd>
-          </div>
-        ))}
+        {fields.map((f) => {
+          if (missing(f.field)) return preview ? <div key={f.field}><dt className="rec-missing">{f.label || f.field} (not in table yet)</dt></div> : null
+          return (
+            <div key={f.field} style={{ gridColumn: n === 2 && f.span === 2 ? '1 / -1' : undefined }}>
+              <dt>{f.label || f.field}</dt>
+              <dd><PopupValue row={row} field={f.field} col={cols.find((c) => c.title === f.field)} editing={editing} block={block} sourceId={sourceId} /></dd>
+            </div>
+          )
+        })}
       </dl>
-      {block && buttons.length > 0 && (
+      {block && !headOn && buttons.length > 0 && (
         <div className="rec-actions">{buttons.map((a) => <ActionBtn key={a.id} button={a} block={block} row={row} disabled={preview} />)}</div>
       )}
     </>
@@ -171,6 +226,8 @@ export function RecordInspector({ block, columns, sample, popupViews, onViewsCha
     if (!linked) return
     onChange({ ...block, config: { ...c, recordViewId: undefined, record: structuredClone(linked.layout), actions: effBlock.config.actions } as BlockConfig })
   }
+  // The heading field may have been removed from the table: keep it listed so a save cannot silently drop it.
+  const titleGone = layout.titleField && columns.length > 0 && !columns.some((x) => x.title === layout.titleField)
 
   return (
     <details className="sect">
@@ -185,9 +242,13 @@ export function RecordInspector({ block, columns, sample, popupViews, onViewsCha
         {linked && <small>Shared layout. Editing it changes every block that uses "{linked.name}".</small>}
         <label>Heading field
           <select value={layout.titleField ?? ''} onChange={(e) => setL({ titleField: e.target.value || undefined })}>
-            <option value="">— none —</option>{columns.map((x) => <option key={x.title}>{x.title}</option>)}
+            <option value="">— none —</option>
+            {titleGone && <option value={layout.titleField}>{layout.titleField} (not in table yet)</option>}
+            {columns.map((x) => <option key={x.title}>{x.title}</option>)}
           </select>
         </label>
+        <label className="check"><input type="checkbox" checked={layout.headerButtons !== false} onChange={(e) => setL({ headerButtons: e.target.checked ? undefined : false })} />Header: title and buttons at the top (sticky)</label>
+        <small>Like Airtable: the heading stays in view while scrolling, with this record’s buttons beside it. Buttons you place on the layout itself stay where you put them.</small>
         <button className="primary" onClick={() => setEditing(true)}>
           {layout.items?.length ? 'Edit layout (drag & drop)' : 'Design layout (drag & drop)'}
         </button>

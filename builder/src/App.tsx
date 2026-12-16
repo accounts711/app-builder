@@ -5,12 +5,13 @@ import { Builder } from './Builder'
 import { Home } from './Home'
 import { Login } from './Login'
 import { DialogHost } from './dialogs'
+import { DuplicateHost } from './Duplicate'
 import { go, usePath } from './router'
 import { Settings } from './Settings'
 import { Viewer } from './Viewer'
 
 export default function App() {
-  return <><DialogHost /><Routes /></>
+  return <><DialogHost /><DuplicateHost /><Routes /></>
 }
 
 function Routes() {

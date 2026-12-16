@@ -88,6 +88,14 @@ legend { color: var(--mute); font-size: 12px; }
 .rule { display: flex; flex-direction: column; gap: 6px; }
 .frow { display: flex; gap: 4px; margin: 4px 0; }
 .frow select, .frow input { min-width: 0; flex: 1; }
+.frow.wrap { flex-wrap: wrap; }
+/* "is any of" choices, and an "or" group of filters */
+.fvals { display: flex; flex-wrap: wrap; gap: 4px 10px; flex: 1 1 100%; padding: 2px 0 2px 4px; }
+.fvals .check { font-size: 12px; }
+.forgroup { border-left: 3px solid var(--accent); padding: 4px 0 4px 8px; margin: 4px 0; display: flex; flex-direction: column; gap: 2px; }
+.forgroup > small { color: var(--mute); }
+.basepick { display: flex; flex-direction: column; gap: 4px; }
+.basepick .check small { color: var(--mute); }
 textarea.code { font: 12px/1.45 ui-monospace, Menlo, monospace; white-space: pre; width: 100%; tab-size: 2; }
 .grid-search { width: 100%; margin-bottom: 6px; }
 .pager { display: flex; justify-content: center; align-items: center; gap: 10px; padding-top: 6px; color: var(--mute); }
@@ -97,6 +105,10 @@ tr.clickable:hover { background-color: rgba(127,127,127,.12) !important; }
 .modal-bg { position: fixed; inset: 0; background: rgba(0,0,0,.4); display: grid; place-items: center; z-index: 10; }
 .modal { background: var(--panel); border-radius: 12px; padding: 16px; width: min(480px, 92vw); max-height: 80vh; overflow: auto; cursor: default; }
 .modal header { display: flex; justify-content: space-between; margin-bottom: 8px; }
+.modal header.modal-nav { margin-bottom: 4px; align-items: center; }
+.modal-steps { display: inline-flex; align-items: center; gap: 6px; color: var(--mute); }
+.modal-steps button { padding: 0 8px; line-height: 22px; }
+.incoming-filter { font-size: 12px; color: var(--mute); background: var(--bg); border: 1px dashed var(--line); border-radius: 6px; padding: 4px 8px; margin-bottom: 6px; }
 .modal dl { margin: 0; display: grid; gap: 8px; }
 .modal dt { color: var(--mute); font-size: 12px; }
 .modal dd { margin: 0; }
@@ -828,3 +840,42 @@ em.rv-hto { font-weight: 400; color: var(--mute); background: transparent; }
 .who-gone { color: var(--mute); font-size: 13px; text-decoration: line-through; }
 .who-gone small { text-decoration: none; }
 .who-people .lbl { color: var(--mute); font-size: 12px; }
+
+/* duplicate a record: pick the days on a small month, then name each copy */
+/* held near the top, so the calendar stays put while the list under it grows (a centred window would move days from under the pointer) */
+.dialog-bg.dup-bg { place-items: start center; padding-top: 5vh; }
+.dialog.dup { width: min(460px, 100%); max-height: calc(95vh - 16px); overflow: auto; text-align: left; white-space: normal; cursor: default; }
+.dup-cal { display: flex; flex-direction: column; gap: 6px; }
+.dup-cal small, .dialog.dup > small { color: var(--mute); }
+.dup-nav { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.dup-nav button { min-width: 36px; }
+.dup-grid { display: grid; grid-template-columns: repeat(7, minmax(0, 1fr)); gap: 4px; }
+.dup-wd { text-align: center; font-size: 11px; color: var(--mute); }
+.dup-day { padding: 7px 0; text-align: center; }
+.dup-day.today { font-weight: 700; text-decoration: underline; text-underline-offset: 3px; }
+.dup-day.orig { box-shadow: 0 0 0 2px var(--accent); }
+.dup-day.on { background: var(--accent); border-color: var(--accent); color: #fff; }
+.dup-day:disabled { opacity: .4; cursor: default; }
+.dup-list { display: flex; flex-direction: column; gap: 6px; max-height: 220px; overflow: auto; flex-shrink: 0; padding: 2px; }
+.dup-row { display: grid; grid-template-columns: 118px minmax(0, 1fr) auto; gap: 6px; align-items: center; font-size: 13px; }
+.dup-row input.missing { border-color: #dc2626; }
+.dup-error { background: #ffe3e3; color: #7f1d1d; border-radius: 6px; padding: 8px 10px; font-size: 13px; }
+.dup-warn { background: #fff4d6; color: #5c3d00; border: 1px solid #f0c36d; border-radius: 8px; padding: 10px 12px; font-size: 13px; line-height: 1.4; display: flex; flex-direction: column; gap: 6px; flex-shrink: 0; }
+.dup-warn strong { color: #9f1239; }
+.dup-money { border: 0; padding: 0; margin: 0; display: flex; flex-wrap: wrap; gap: 4px 14px; }
+.dup-money legend { padding: 0; margin-bottom: 4px; }
+.dialog.dup .dup-money label.check { display: inline-flex; flex-direction: row; align-items: center; gap: 6px; color: inherit; font-weight: 600; }
+.dup-links { border: 1px solid var(--line); border-radius: 8px; padding: 8px 10px; margin: 0; display: flex; flex-direction: column; gap: 6px; flex-shrink: 0; max-height: none; overflow: visible; }
+.dup-money { max-height: none; }
+fieldset.tall { max-height: none; }
+.dialog.dup .dialog-btns { position: sticky; bottom: -20px; background: var(--panel); margin: 0 -2px -20px; padding: 10px 2px 20px; }
+.dup-links legend { font-size: 12px; color: var(--mute); padding: 0 4px; }
+.dup-links small { color: var(--mute); }
+.dialog.dup .dup-link { display: grid; grid-template-columns: 118px minmax(0, 1fr); gap: 6px; align-items: center; font-size: 13px; text-transform: none; }
+.dup-link span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.dup-link i { color: var(--mute); font-style: normal; }
+.dup-linked { border-top: 1px solid var(--line); margin-top: 12px; padding-top: 10px; }
+.dup-linked h4 { margin: 0 0 6px; font-size: 13px; color: var(--mute); }
+.dup-linked dl { display: grid; grid-template-columns: minmax(90px, max-content) minmax(0, 1fr); gap: 4px 12px; margin: 0; font-size: 13px; }
+.dup-linked dt { color: var(--mute); }
+.dup-linked dd { margin: 0; overflow-wrap: anywhere; }

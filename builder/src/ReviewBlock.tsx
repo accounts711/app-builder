@@ -113,13 +113,15 @@ export function ReviewBlock({ block, popupViews }: { block: Block; popupViews: P
   const editFor = (it: Item): EditApi | undefined => {
     if (ctx.appId == null) return undefined
     const sb = sourceAsBlock(block, it.src)
-    return canEditBlock(sb, ctx.role, ctx.user) ? makeEditApi(sb, it.cols, (r, f, v) => save(it.src, it.cols, r, f, v), 'popup') : undefined
+    return canEditBlock(sb, ctx.role, ctx.user) ? makeEditApi(sb, it.cols, (r, f, v) => save(it.src, it.cols, r, f, v), 'popup', it.src.id) : undefined
   }
 
   /** Record buttons that change a record: which table the server should look in, and how the list and panel show the new values. */
   const actionScope = (it: Item) => ({
     blockId: block.id,
     sourceId: it.src.id,
+    reload: () => { void loadOne(it.src) },
+    next: () => go(1),   // "then go to the next record" buttons step down the list
     applyRow: (key: unknown, row: NcRecord) => {
       const k = it.cols.find((c) => c.pk)?.title
       if (!k) return
@@ -247,7 +249,7 @@ function Detail({ item, views, editing, pos, total, labels, onPrev, onNext, hist
           {item.badges.map(({ badge, on }) => <Badge key={badge.id} icon={badge.icon} emoji={badge.emoji} label={badge.label} color={badge.color} on={on} size={26} showLabel={labels} />)}
         </div>
       )}
-      <RecordView row={item.row} cols={item.cols} layout={r.layout} block={r.block} editing={editing} history={historyCtx} />
+      <RecordView row={item.row} cols={item.cols} layout={r.layout} block={r.block} editing={editing} history={historyCtx} sourceId={item.src.id} />
     </ConnContext.Provider>
   )
 }

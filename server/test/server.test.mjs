@@ -17,6 +17,12 @@ const BASE = `http://127.0.0.1:${PORT}`
 // ---- fake NocoDB: one table "orders" with a primary key, text, number and dropdown ----
 const rows = [{ Id: 1, Item: 'Mug', Qty: 2, Status: 'New' }, { Id: 2, Item: 'Bowl', Qty: 5, Status: 'Ready' }]
 const hits = { patch: 0, audit: 0 }
+let dateColumn = false // the duplicate-button test gives the table a date column for a while
+let moneyColumn = false // and the money tests a price column
+let richColumns = false // the handover tests add a date-time, a picture and a link column
+const dayRows = []       // a table of extra days that point back at orders
+const linksOf = {}       // orders key -> [day keys] (the fake's links API)
+const seen = { count: [], upload: [], links: [] }
 // NocoDB's own record audit, as the fake serves it (see the 'NocoDB history' test). `auditMode` can switch it to an error.
 const nocoAudits = []
 let auditMode = 200
@@ -31,9 +37,43 @@ const nocodb = createServer((req, res) => {
     return send({ list, pageInfo: { isLastPage: true } })
   }
   if (u.pathname === '/api/v2/meta/bases/b1/tables') return send({ list: [{ id: 'orders', title: 'Orders' }] })
-  if (u.pathname === '/api/v2/meta/tables/orders') return send({ columns: [
-    { title: 'Id', uidt: 'ID', pk: true }, { title: 'Item', uidt: 'SingleLineText' }, { title: 'Qty', uidt: 'Number' },
-    { title: 'Status', uidt: 'SingleSelect', colOptions: { options: [{ title: 'New' }, { title: 'Ready' }] } }] })
+  if (u.pathname === '/api/v2/meta/bases/b2/tables') return send({ list: [{ id: 'days', title: 'Event days' }] })
+  if (u.pathname === '/api/v2/tables/orders/records/count') { seen.count.push(u.searchParams.get('where')); return send({ count: rows.filter((r) => !u.searchParams.get('where') || r.Status === 'New').length }) }
+  if (u.pathname === '/api/v2/storage/upload' && req.method === 'POST') {
+    const chunks = []; req.on('data', (c) => chunks.push(c)); req.on('end', () => {
+      const body = Buffer.concat(chunks).toString('latin1')
+      const names = [...body.matchAll(/filename="([^"]+)"/g)].map((m) => m[1])
+      seen.upload.push({ path: u.searchParams.get('path'), names, bytes: body.length })
+      send(names.map((n) => ({ title: n, mimetype: 'image/png', size: 3, path: `download/${n}`, url: `http://files/${n}` })))
+    })
+    return
+  }
+  const link = u.pathname.match(/^\/api\/v2\/tables\/orders\/links\/c_days\/records\/(\d+)$/)
+  if (link) {
+    const cur = linksOf[link[1]] ?? []
+    if (req.method === 'GET') return send({ list: cur.map((k) => ({ Id: k, Name: dayRows.find((d) => d.Id === k)?.Name })) })
+    let b = ''; req.on('data', (c) => (b += c)); req.on('end', () => {
+      const keys = JSON.parse(b).map((x) => Number(x.Id))
+      seen.links.push({ method: req.method, key: link[1], keys })
+      if (req.method === 'POST') { if (keys.some((k) => !dayRows.some((d) => d.Id === k))) return send({ msg: 'no such record' }, 404); linksOf[link[1]] = [...cur, ...keys] }
+      if (req.method === 'DELETE') linksOf[link[1]] = cur.filter((k) => !keys.includes(k))
+      send(true)
+    })
+    return
+  }
+  if (u.pathname === '/api/v2/meta/tables/days') return send({ title: 'Event days', columns: [
+    { title: 'Id', uidt: 'ID', pk: true }, { title: 'Main', uidt: 'Number' }, { title: 'Name', uidt: 'SingleLineText' }, { title: 'Date', uidt: 'Date' }, { title: 'Qty', uidt: 'Number' }, { title: 'Note', uidt: 'SingleLineText' }] })
+  if (u.pathname === '/api/v2/tables/days/records' && req.method === 'GET') return send({ list: dayRows })
+  const oneDay = u.pathname.match(/^\/api\/v2\/tables\/days\/records\/(\d+)$/)
+  if (oneDay) { const row = dayRows.find((r) => r.Id === Number(oneDay[1])); return send(row ?? {}, row ? 200 : 404) }
+  if (u.pathname === '/api/v2/tables/days/records' && req.method === 'POST') {
+    let b = ''; req.on('data', (c) => (b += c)); req.on('end', () => send([].concat(JSON.parse(b)).map((one) => { const row = { Id: dayRows.length + 1, ...one }; dayRows.push(row); return { Id: row.Id } })))
+    return
+  }
+  if (u.pathname === '/api/v2/meta/tables/orders') return send({ title: 'Orders', columns: [
+    { title: 'Id', uidt: 'ID', pk: true }, { title: 'Item', uidt: 'SingleLineText', pv: true }, { title: 'Qty', uidt: 'Number' }, ...(dateColumn ? [{ title: 'Due', uidt: 'Date' }] : []), ...(moneyColumn ? [{ title: 'Price', uidt: 'Currency' }] : []),
+    ...(richColumns ? [{ title: 'When', uidt: 'DateTime' }, { title: 'Photo', uidt: 'Attachment', id: 'c_photo' }, { title: 'Days', uidt: 'Links', id: 'c_days', colOptions: { type: 'hm', fk_related_model_id: 'days' } }] : []),
+    { title: 'Status', uidt: 'SingleSelect', colOptions: { options: [{ title: 'New', color: '#cfdffe' }, { title: 'Ready', color: '#d1f7c4' }] } }] })
   if (u.pathname === '/api/v2/tables/orders/records' && req.method === 'GET') return send({ list: rows, pageInfo: { totalRows: rows.length, isLastPage: true } })
   const one = u.pathname.match(/^\/api\/v2\/tables\/orders\/records\/(\d+)$/)
   if (one) return send(rows.find((r) => r.Id === Number(one[1])) ?? {}, rows.some((r) => r.Id === Number(one[1])) ? 200 : 404)
@@ -42,7 +82,7 @@ const nocodb = createServer((req, res) => {
     return
   }
   if (u.pathname === '/api/v2/tables/orders/records' && req.method === 'POST') {
-    let b = ''; req.on('data', (c) => (b += c)); req.on('end', () => { const d = JSON.parse(b); const row = { Id: Math.max(0, ...rows.map((r) => r.Id)) + 1, ...d }; rows.push(row); send({ Id: row.Id }) })
+    let b = ''; req.on('data', (c) => (b += c)); req.on('end', () => { const d = JSON.parse(b); const add = (one) => { const row = { Id: Math.max(0, ...rows.map((r) => r.Id)) + 1, ...one }; rows.push(row); return { Id: row.Id } }; send(Array.isArray(d) ? d.map(add) : add(d)) })
     return
   }
   send({ msg: 'nope' }, 404)
@@ -498,6 +538,233 @@ test('record buttons: a button changes the record under its own rules, with no n
   assert.equal((await press(sup, 'ready')).status, 403)
   await admin('PUT', `/api/connections/${connId}`, { writable: true })
   rows.splice(rows.indexOf(row), 1)
+})
+
+test('duplicate buttons: one copy per chosen day, only the name and date change, under the button\'s own rules', async () => {
+  rows.push({ Id: 80, Item: 'Vase', Qty: 7, Status: 'Ready', Due: '2026-12-01' })
+  const dup = { id: 'dup', kind: 'duplicate', label: 'Duplicate', webhook: '', copy: { nameField: 'Item', dateField: 'Due' }, roles: ['supervisor'], onlyWhen: { field: 'Status', op: 'is', value: 'Ready' } }
+  const layout = { name: 'Copies', pages: [{ id: 'p', name: 'Orders', blocks: [{ id: 'cp', type: 'grid', title: 'Orders', tableId: 'orders', config: { actions: [dup] } }] }] }
+  const saved = await admin('PUT', '/api/apps', { mode: 'publish', layout })
+  const id = saved.json.rowId
+  assert.equal((await admin('POST', '/api/users', { username: 'dee', password: 'dee-pass-1', role: 'supervisor', apps: [id] })).status, 200)
+  assert.equal((await admin('POST', '/api/users', { username: 'fin', password: 'fin-pass-1', role: 'floor', apps: [id] })).status, 200)
+  const dee = client(), fin = client()
+  await dee('POST', '/api/login', { username: 'dee', password: 'dee-pass-1' })
+  await fin('POST', '/api/login', { username: 'fin', password: 'fin-pass-1' })
+  const send = (c, body) => c('POST', '/api/records/duplicate', { appId: id, blockId: 'cp', buttonId: 'dup', key: 80, timeZone: 'Europe/Dublin', ...body })
+  const copies = [{ date: '2026-12-08', name: 'Vase two', Qty: 999 }, { date: '2026-12-15', name: 'Vase three' }]
+  const before = rows.length
+
+  // the fake table has no Due column yet, so the button names a field that is not there
+  assert.match((await send(admin, { copies })).json.error, /“Due”/)
+  dateColumn = true
+  assert.equal((await send(fin, { copies })).status, 403)                       // floor staff are not on the button
+  assert.equal((await send(client(), { copies })).status, 401)
+  assert.equal((await send(dee, { copies: [] })).status, 400)
+  assert.equal((await send(dee, { copies: [{ date: '08/12/2026', name: 'x' }] })).status, 400)
+  assert.equal((await send(dee, { copies, buttonId: 'nope' })).status, 404)
+  assert.equal((await send(dee, { copies, key: 999 })).status, 404)             // no such record
+  assert.equal((await send(dee, { copies, key: 1 })).status, 409)               // "only when Status is Ready"
+  assert.equal((await dee('POST', '/api/records/action', { appId: id, blockId: 'cp', buttonId: 'dup', key: 80 })).status, 404) // not an update button
+  assert.equal(rows.length, before)                                             // nothing was created by any refusal
+
+  const done = await send(dee, { copies, values: { Qty: 1 } })
+  assert.equal(done.status, 200, done.text)
+  assert.equal(done.json.created, 2)
+  assert.deepEqual(rows.slice(before).map(({ Id, ...r }) => r), [
+    { Item: 'Vase two', Qty: 7, Status: 'Ready', Due: '2026-12-08' },
+    { Item: 'Vase three', Qty: 7, Status: 'Ready', Due: '2026-12-15' },
+  ])
+  assert.equal(rows.find((r) => r.Id === 80).Item, 'Vase')                      // the original is untouched
+  const logged = readAudit().filter((e) => e.via === 'duplicate')
+  assert.equal(logged.length, 2)
+  assert.deepEqual([logged[0].who, logged[0].action, logged[0].copyOf, logged[0].created], ['dee', 'create', 80, { Item: 'Vase two', Due: '2026-12-08' }])
+  assert.ok(readAudit().some((e) => e.kind === 'denied' && e.who === 'fin'))
+  dateColumn = false
+})
+
+test('money stays on the original: copies leave it empty unless ticked, and extra days never get it', async () => {
+  dateColumn = true; moneyColumn = true
+  rows.push({ Id: 90, Item: 'Fair', Qty: 30, Status: 'Ready', Due: '2026-12-01', Price: 500 })
+  const days = { connectionId: connId, tableId: 'days', linkField: 'Main', nameField: 'Name', dateField: 'Date', connect: { Qty: 'Qty' } }
+  const buttons = [
+    { id: 'copy', kind: 'duplicate', label: 'Duplicate', webhook: '', copy: { nameField: 'Item', dateField: 'Due' }, roles: ['supervisor'] },
+    { id: 'days', kind: 'duplicate', label: 'Add days', webhook: '', copy: { nameField: 'Item', dateField: 'Due', days }, roles: ['supervisor'] },
+    { id: 'fixed', kind: 'duplicate', label: 'Add days', webhook: '', copy: { nameField: 'Item', dateField: 'Due', days: { ...days, locked: true } }, roles: ['supervisor'] },
+  ]
+  const layout = { version: 2, popupViews: [], name: 'Fairs', pages: [{ id: 'p', name: 'Fairs', blocks: [{ id: 'fg', type: 'grid', title: 'Fairs', connectionId: connId, tableId: 'orders', config: { actions: buttons } }] }] }
+  const app = (await admin('PUT', '/api/apps', { mode: 'publish', layout })).json.rowId
+  assert.equal((await admin('POST', '/api/users', { username: 'max', password: 'max-pass-1', role: 'supervisor', apps: [app] })).status, 200)
+  const max = client(); await max('POST', '/api/login', { username: 'max', password: 'max-pass-1' })
+  const call = (path, buttonId, extra = {}) => max('POST', path, { appId: app, blockId: 'fg', buttonId, key: 90, timeZone: 'Europe/Dublin', copies: [{ date: '2026-12-02', name: 'Fair day 2' }], ...extra })
+  const plan = (id) => call('/api/records/duplicate/plan', id)
+  const make = (id, extra) => call('/api/records/duplicate', id, extra)
+
+  assert.deepEqual((await plan('copy')).json, { money: ['Price'] })
+  let before = rows.length
+  assert.equal((await make('copy', { keepMoney: ['Qty'] })).status, 400)
+  assert.equal(rows.length, before)
+  assert.equal((await make('copy')).status, 200)
+  assert.equal(rows.at(-1).Price, undefined)                       // left empty
+  assert.equal(rows.at(-1).Qty, 30)
+  assert.equal((await make('copy', { keepMoney: ['Price'] })).status, 200)
+  assert.equal(rows.at(-1).Price, 500)                             // only because it was ticked
+  assert.deepEqual(readAudit().filter((e) => e.via === 'duplicate').at(-1).moneyCopied, ['Price'])
+
+  const p = (await plan('days')).json
+  assert.deepEqual([p.money, p.days.table, p.days.locked], [['Price'], 'Event days', false])
+  assert.deepEqual(p.days.targets.find((t) => t.field === 'Qty'), { field: 'Qty', from: 'Qty', options: ['Qty'] })
+  assert.ok(!JSON.stringify(p.days).includes('Price'))
+  before = rows.length
+  assert.equal((await make('days', { connect: { Qty: 'Price' } })).status, 400)
+  assert.equal((await make('days', { connect: { Main: 'Qty' } })).status, 400)
+  assert.equal(dayRows.length, 0)
+  assert.equal((await make('days', { keepMoney: ['Price'] })).status, 200) // there is nowhere for money to go
+  assert.deepEqual(dayRows.at(-1), { Id: 1, Main: 90, Name: 'Fair day 2', Date: '2026-12-02', Qty: 30 })
+  assert.equal(rows.length, before)                                 // nothing was copied in the record's own table
+  assert.equal((await make('days', { connect: { Note: 'Item' } })).status, 200)
+  assert.deepEqual(dayRows.at(-1), { Id: 2, Main: 90, Name: 'Fair day 2', Date: '2026-12-02', Note: 'Fair' })
+  assert.equal((await make('fixed', { connect: { Note: 'Item' } })).status, 200) // locked: the admin's connections stand
+  assert.deepEqual(dayRows.at(-1), { Id: 3, Main: 90, Name: 'Fair day 2', Date: '2026-12-02', Qty: 30 })
+  assert.equal(readAudit().filter((e) => e.via === 'duplicate').at(-1).table, 'days')
+})
+
+test('a calendar of extra days: its buttons work, and it shows only the ticked fields of the main record', async () => {
+  const src = { id: 's1', label: 'Days', connectionId: connId, tableId: 'days', startField: 'Date', fill: { mode: 'fixed' }, border: { mode: 'none' }, text: { mode: 'auto' },
+    linked: { linkField: 'Main', connectionId: connId, tableId: 'orders', fields: ['Item', 'Qty', 'Gone'] },
+    actions: [{ id: 'again', kind: 'duplicate', label: 'Duplicate', webhook: '', copy: { nameField: 'Name', dateField: 'Date' }, roles: ['floor'] }] }
+  const cal = { id: 'cal', type: 'calendar', title: 'Cal', span: 12, config: { calendar: { sources: [src, { ...src, id: 's2', linked: undefined, actions: [] }] } } }
+  const app = (await admin('PUT', '/api/apps', { mode: 'publish', layout: { version: 2, popupViews: [], name: 'Days calendar', pages: [{ id: 'p', name: 'P', blocks: [cal] }] } })).json.rowId
+  assert.equal((await admin('POST', '/api/users', { username: 'cy', password: 'cy-pass-12', role: 'floor', apps: [app] })).status, 200)
+  const cy = client(); await cy('POST', '/api/login', { username: 'cy', password: 'cy-pass-12' })
+  const ask = (c, extra) => c('POST', '/api/records/linked', { appId: app, blockId: 'cal', sourceId: 's1', keys: ['90', '999', "90)~or(Id,gt,0"], ...extra })
+
+  // the main table, where the money is, stays closed to this person
+  assert.equal((await cy('GET', `/nocodb/@${connId}/api/v2/tables/orders/records`)).status, 403)
+  const got = await ask(cy)
+  assert.equal(got.status, 200, got.text)
+  assert.deepEqual(got.json, { fields: ['Item', 'Qty'], records: { 90: { Item: 'Fair', Qty: 30 } } })
+  assert.equal((await ask(cy, { sourceId: 's2' })).status, 404)
+  assert.equal((await ask(cy, { blockId: 'nope' })).status, 404)
+  assert.equal((await ask(client())).status, 401)
+
+  const n = dayRows.length
+  const press = (extra) => cy('POST', '/api/records/duplicate', { appId: app, blockId: 'cal', sourceId: 's1', buttonId: 'again', key: 1, copies: [{ date: '2026-12-09', name: 'Again' }], ...extra })
+  assert.equal((await press({ sourceId: 's2' })).status, 404)      // that table of the calendar has no such button
+  assert.equal((await press({})).status, 200)
+  assert.deepEqual([dayRows.length, dayRows.at(-1).Name, dayRows.at(-1).Date, dayRows.at(-1).Main], [n + 1, 'Again', '2026-12-09', 90])
+  dateColumn = false; moneyColumn = false
+})
+
+test('one token, several bases: a connection lists every base it covers, and the proxy reaches all of them', async () => {
+  const r = await admin('PUT', `/api/connections/${connId}`, { bases: [{ id: 'b1', title: 'Main' }, { id: 'b2', title: 'Second' }] })
+  assert.equal(r.status, 200, r.text)
+  const list = (await admin('GET', '/api/connections')).json
+  const c = list.find((x) => x.id === connId)
+  assert.equal(c.baseId, 'b1'); assert.deepEqual(c.bases.map((b) => b.id), ['b1', 'b2'])
+  assert.equal((await admin('GET', `/nocodb/@${connId}/api/v2/meta/bases/b2/tables`)).json.list[0].id, 'days')
+  assert.equal((await admin('PUT', `/api/connections/${connId}`, { bases: [{ id: 'b1' }, { id: 'bad id!' }] })).status, 400)
+  // the main base can be changed without losing the others
+  assert.equal((await admin('PUT', `/api/connections/${connId}`, { baseId: 'b2' })).status, 200)
+  const swapped = (await admin('GET', '/api/connections')).json.find((x) => x.id === connId)
+  assert.equal(swapped.baseId, 'b2'); assert.deepEqual(swapped.bases.map((b) => b.id), ['b2', 'b1'])
+  await admin('PUT', `/api/connections/${connId}`, { baseId: 'b1', bases: [{ id: 'b1', title: 'Main' }] })
+})
+
+test('counting on the server: the count route goes through the proxy with the filter code', async () => {
+  const r = await admin('GET', `/nocodb/@${connId}/api/v2/tables/orders/records/count?where=${encodeURIComponent('(Status,eq,New)')}`)
+  assert.equal(r.status, 200, r.text)
+  assert.equal(r.json.count, rows.filter((x) => x.Status === 'New').length)
+  assert.equal(seen.count.at(-1), '(Status,eq,New)')
+})
+
+test('date & time, pictures, links, copies, prompts and several conditions: the handover\'s new record writes', async () => {
+  richColumns = true
+  dayRows.push({ Id: 101, Main: 1, Name: 'Monday', Date: '2026-12-14' }, { Id: 102, Main: 1, Name: 'Tuesday', Date: '2026-12-15' })
+  const fld = (field, extra = {}) => ({ id: field, field, ...extra })
+  const form = { id: 'f2', type: 'form', title: 'With picture', span: 6, connectionId: connId, tableId: 'orders',
+    config: { form: { roles: ['supervisor'], fields: [fld('Item'), fld('Photo'), fld('When', { hidden: true, default: 'now' }), fld('Days')] } } }
+  const grid = { id: 'g2', type: 'grid', title: 'Orders', span: 12, connectionId: connId, tableId: 'orders',
+    config: { editable: true, editRoles: ['supervisor'], editFields: ['When', 'Photo', 'Days'], actions: [
+      { id: 'stamp', kind: 'update', label: 'Stamp now', webhook: '', roles: ['supervisor'], set: [{ field: 'When', value: 'now' }], conditions: [{ field: 'Status', op: 'is', value: 'New' }, { field: 'Qty', op: 'nempty' }] },
+      { id: 'ask', kind: 'update', label: 'Set quantity', webhook: '', roles: ['supervisor'], set: [], prompt: { field: 'Qty', label: 'How many?' } },
+      { id: 'linkit', kind: 'update', label: 'Link Monday', webhook: '', roles: ['supervisor'], set: [{ field: 'Days', value: '101' }] },
+      { id: 'copy', kind: 'copy', label: 'Copy', webhook: '', roles: ['supervisor'], copyFields: ['Item', 'Qty', 'Id', 'Days'], set: [{ field: 'Status', value: 'New' }], onlyWhen: { field: 'Status', op: 'is', value: 'Ready' } },
+    ] } }
+  const pub = await admin('PUT', '/api/apps', { mode: 'publish', layout: { version: 2, name: 'Rich app', pages: [{ id: 'p', name: 'P', blocks: [form, grid] }], popupViews: [] } })
+  assert.equal(pub.status, 200, pub.text)
+  const id = pub.json.Id ?? pub.json.rowId ?? pub.json.id
+  const png = Buffer.from('png').toString('base64')
+
+  // Uploading: only through a block that may write that field, only pictures, then named in the record.
+  const up = await sup('POST', '/api/records/upload', { appId: id, blockId: 'f2', field: 'Photo', files: [{ name: 'cup.png', type: 'image/png', data: png }] })
+  assert.equal(up.status, 200, up.text)
+  assert.ok(up.json.upload); assert.equal(up.json.files[0].title, 'cup.png')
+  assert.deepEqual(seen.upload.at(-1).names, ['cup.png']); assert.equal(seen.upload.at(-1).path, 'noco/b1/orders/c_photo')
+  assert.equal((await sup('POST', '/api/records/upload', { appId: id, blockId: 'f2', field: 'Item', files: [{ name: 'x', data: png }] })).status, 400)   // not a picture field
+  assert.equal((await sup('POST', '/api/records/upload', { appId: id, blockId: 'f2', field: 'When', files: [{ name: 'x', data: png }] })).status, 403)  // hidden field of the form
+  assert.equal((await floor('POST', '/api/records/upload', { appId: id, blockId: 'f2', field: 'Photo', files: [{ name: 'x', data: png }] })).status, 403)
+  assert.equal((await sup('POST', '/api/records/upload', { appId: id, blockId: 'f2', field: 'Photo', files: [] })).status, 400)
+  assert.equal((await sup('POST', '/api/records/upload', { appId: id, blockId: 'f2', field: 'Photo', files: Array.from({ length: 11 }, () => ({ name: 'x', data: png })) })).status, 400)
+  const before = rows.length
+  const made = await sup('POST', '/api/records', { appId: id, blockId: 'f2', values: { Item: 'Cup', Photo: { upload: up.json.upload }, Days: '102' } })
+  assert.equal(made.status, 200, made.text)
+  const row = rows[rows.length - 1]
+  assert.equal(rows.length, before + 1)
+  assert.deepEqual(row.Photo.map((a) => a.title), ['cup.png'])
+  assert.match(String(row.When), /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/)   // "now" became a real moment
+  assert.deepEqual(linksOf[row.Id], [102])                                             // linked through the links API, not the record
+  assert.equal((await sup('POST', '/api/records', { appId: id, blockId: 'f2', values: { Item: 'Cup', Photo: { upload: 'nope' } } })).status, 400)
+  assert.equal((await sup('POST', '/api/records', { appId: id, blockId: 'f2', values: { Item: 'Cup', Photo: 'typed' } })).status, 400)
+  assert.equal((await sup('POST', '/api/records', { appId: id, blockId: 'f2', values: { Item: 'Cup', Days: '999' } })).status, 400)  // no such record to link
+
+  // Editing a record: a date-time with a zone is kept as that moment; pictures are added and removed; a link is swapped.
+  const edit = (changes) => sup('PATCH', '/api/records', { appId: id, blockId: 'g2', key: row.Id, changes })
+  const t = await edit({ When: '2026-12-16T10:00:00+01:00' })
+  assert.equal(t.status, 200, t.text); assert.equal(row.When, '2026-12-16T09:00:00.000Z')
+  assert.equal((await edit({ When: 'soon' })).status, 400)
+  const up2 = await sup('POST', '/api/records/upload', { appId: id, blockId: 'g2', field: 'Photo', where: 'popup', files: [{ name: 'bowl.png', type: 'image/png', data: png }] })
+  assert.equal(up2.status, 200, up2.text)
+  assert.equal((await edit({ Photo: { upload: up2.json.upload, remove: ['cup.png'] } })).status, 200)
+  assert.deepEqual(row.Photo.map((a) => a.title), ['bowl.png'])
+  assert.equal((await edit({ Photo: { upload: up2.json.upload } })).status, 400)   // an upload is used once
+  assert.equal((await edit({ Photo: null })).status, 200); assert.deepEqual(row.Photo, [])
+  assert.equal((await edit({ Days: '101' })).status, 200); assert.deepEqual(linksOf[row.Id], [101])
+  assert.equal((await edit({ Days: null })).status, 200); assert.deepEqual(linksOf[row.Id], [])
+
+  // Picking a linked record: the choices come from the other table, narrowed by what was typed.
+  const opts = await sup('GET', `/api/records/link-options?appId=${id}&blockId=g2&field=Days&q=Mon`)
+  assert.equal(opts.status, 200, opts.text)
+  const titles = opts.json.options.map((o) => o.title)
+  assert.ok(titles.includes('Monday') && titles.includes('Tuesday'), titles.join()) // the fake ignores the filter; the shape is what matters
+  assert.equal(opts.json.options.find((o) => o.title === 'Monday').key, '101')
+  assert.equal((await sup('GET', `/api/records/link-options?appId=${id}&blockId=g2&field=Item`)).status, 403)   // not a field this block lets them edit
+  assert.equal((await admin('GET', `/api/records/link-options?appId=${id}&blockId=g2&field=Item`)).status, 400) // not a link field
+  assert.equal((await floor('GET', `/api/records/link-options?appId=${id}&blockId=g2&field=Days`)).status, 403)
+
+  // Buttons: several conditions all hold, "now" is stamped, a prompt's value lands in its field, a link is set, a copy is made.
+  const press = (buttonId, extra = {}) => sup('POST', '/api/records/action', { appId: id, blockId: 'g2', buttonId, key: row.Id, ...extra })
+  Object.assign(row, { Status: 'New', Qty: null })
+  const no = await press('stamp'); assert.equal(no.status, 409); assert.match(no.json.error, /“Status” is “New” and “Qty” is not empty/)
+  row.Qty = 4
+  const yes = await press('stamp'); assert.equal(yes.status, 200, yes.text); assert.match(String(row.When), /Z$/)
+  assert.equal((await press('ask')).status, 400)                              // needs the value
+  assert.equal((await press('ask', { input: 'many' })).status, 400)           // a number field
+  assert.equal((await press('ask', { input: ' 7 ' })).json.row.Qty, 7)
+  assert.equal((await press('linkit')).status, 200); assert.deepEqual(linksOf[row.Id], [101])
+  row.Status = 'New'
+  assert.equal((await sup('POST', '/api/records/copy', { appId: id, blockId: 'g2', buttonId: 'copy', key: row.Id })).status, 409) // only when Ready
+  row.Status = 'Ready'
+  const n = rows.length
+  const cp = await sup('POST', '/api/records/copy', { appId: id, blockId: 'g2', buttonId: 'copy', key: row.Id })
+  assert.equal(cp.status, 200, cp.text)
+  const copy = rows[rows.length - 1]
+  assert.equal(rows.length, n + 1); assert.notEqual(copy.Id, row.Id)
+  assert.deepEqual([copy.Item, copy.Qty, copy.Status, copy.Days, copy.Photo], ['Cup', 7, 'New', undefined, undefined]) // keys and links never copied
+  assert.ok(readAudit().some((a) => a.via === 'copy' && a.copyOf === row.Id && a.who === 'sue'))
+  assert.equal((await floor('POST', '/api/records/copy', { appId: id, blockId: 'g2', buttonId: 'copy', key: row.Id })).status, 403)
+  richColumns = false
+  dayRows.splice(dayRows.findIndex((d) => d.Name === 'Monday'), 2)
 })
 
 test('specific people: pages, apps, edits, buttons and forms can name a person, not just a role', async () => {

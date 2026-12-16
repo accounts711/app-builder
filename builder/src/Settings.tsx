@@ -8,9 +8,9 @@ import { askConfirm } from './dialogs'
 import { Link } from './router'
 import type { Who } from './types'
 
-type Draft = Required<Pick<ConnBody, 'type' | 'name' | 'url' | 'secret' | 'baseId' | 'headerName' | 'host' | 'database' | 'user' | 'schema'>> & { port: string; sslMode: SslMode; sslCa: string; friendlyNames: boolean; writable: boolean; pollSeconds: string }
+type Draft = Required<Pick<ConnBody, 'type' | 'name' | 'url' | 'secret' | 'baseId' | 'headerName' | 'host' | 'database' | 'user' | 'schema'>> & { port: string; sslMode: SslMode; sslCa: string; friendlyNames: boolean; writable: boolean; pollSeconds: string; bases: { id: string; title: string }[] }
 const NAMES: Record<ConnType, string> = { nocodb: 'My NocoDB', postgres: 'My Postgres', n8n: 'My n8n' }
-const blank = (type: ConnType): Draft => ({ type, name: NAMES[type], url: '', secret: '', baseId: '', headerName: '', host: '', port: '5432', database: '', user: '', schema: 'public', sslMode: 'off', sslCa: '', friendlyNames: false, writable: false, pollSeconds: '5' })
+const blank = (type: ConnType): Draft => ({ type, name: NAMES[type], url: '', secret: '', baseId: '', headerName: '', host: '', port: '5432', database: '', user: '', schema: 'public', sslMode: 'off', sslCa: '', friendlyNames: false, writable: false, pollSeconds: '5', bases: [] })
 
 function Result({ r }: { r?: ProbeResult }) {
   if (!r) return null
@@ -19,9 +19,9 @@ function Result({ r }: { r?: ProbeResult }) {
 
 function ConnForm({ conn, initialType, onDone }: { conn?: ConnFull; initialType: ConnType; onDone: (saved: boolean) => void }) {
   const [d, setD] = useState<Draft>(conn
-    ? { type: conn.type, name: conn.name, url: conn.url, secret: '', baseId: conn.baseId ?? '', headerName: conn.headerName ?? '', host: conn.host ?? '', port: String(conn.port || 5432), database: conn.database ?? '', user: conn.user ?? '', schema: conn.schema || 'public', sslMode: conn.sslMode ?? (conn.ssl ? 'require' : 'off'), sslCa: conn.sslCa ?? '', friendlyNames: !!conn.friendlyNames, writable: !!conn.writable, pollSeconds: String(conn.pollSeconds ?? 5) }
+    ? { type: conn.type, name: conn.name, url: conn.url, secret: '', baseId: conn.baseId ?? '', bases: conn.bases ?? [], headerName: conn.headerName ?? '', host: conn.host ?? '', port: String(conn.port || 5432), database: conn.database ?? '', user: conn.user ?? '', schema: conn.schema || 'public', sslMode: conn.sslMode ?? (conn.ssl ? 'require' : 'off'), sslCa: conn.sslCa ?? '', friendlyNames: !!conn.friendlyNames, writable: !!conn.writable, pollSeconds: String(conn.pollSeconds ?? 5) }
     : blank(initialType))
-  const [bases, setBases] = useState<{ id: string; title: string }[]>([])
+  const [bases, setBases] = useState<{ id: string; title: string }[]>(conn?.bases ?? [])
   const [res, setRes] = useState<ProbeResult>()
   const [busy, setBusy] = useState('')
   const [err, setErr] = useState('')
@@ -113,16 +113,30 @@ function ConnForm({ conn, initialType, onDone }: { conn?: ConnFull; initialType:
               </label>
               <div className="row"><button type="button" onClick={test} disabled={!canTest || !!busy}>{busy === 'test' ? 'Testing…' : 'Test and load bases'}</button></div>
               <Result r={res} />
-              <label>Base (project)
-                {bases.length > 0 ? (
-                  <select value={d.baseId} onChange={(e) => set({ baseId: e.target.value })}>
-                    <option value="">Choose a base…</option>
-                    {bases.map((b) => <option key={b.id} value={b.id}>{b.title} ({b.id})</option>)}
-                  </select>
-                ) : (
-                  <input value={d.baseId} onChange={(e) => set({ baseId: e.target.value })} placeholder="e.g. p1abcd2efgh3ijk (or press “Test and load bases”)" />
-                )}
-              </label>
+              {bases.length > 0 ? (
+                <fieldset className="basepick"><legend>Bases (projects) this connection covers</legend>
+                  {bases.map((b) => {
+                    const on = d.baseId === b.id || d.bases.some((x) => x.id === b.id)
+                    return (
+                      <label key={b.id} className="check">
+                        <input type="checkbox" checked={on} onChange={(e) => {
+                          const rest = d.bases.filter((x) => x.id !== b.id)
+                          const next = e.target.checked ? [...rest, { id: b.id, title: b.title }] : rest
+                          const main = e.target.checked && !d.baseId ? b.id : !e.target.checked && d.baseId === b.id ? next[0]?.id ?? '' : d.baseId
+                          set({ bases: next, baseId: main })
+                        }} />
+                        {b.title} <small>({b.id})</small>{d.baseId === b.id && <small> · main</small>}
+                      </label>
+                    )
+                  })}
+                  <small className="hint">Tick every base whose tables your apps should see: one token, no more pasting it per base. Tables are grouped by base in the builder’s pickers. The first ticked base is the main one (where apps are stored when saving to the database).</small>
+                </fieldset>
+              ) : (
+                <label>Base (project)
+                  <input value={d.baseId} onChange={(e) => set({ baseId: e.target.value, bases: d.bases.filter((x) => x.id !== d.baseId) })} placeholder="e.g. p1abcd2efgh3ijk (or press “Test and load bases”)" />
+                  {d.bases.length > 1 && <small>Also covers {d.bases.filter((x) => x.id !== d.baseId).map((x) => x.title).join(', ')}. Press “Test and load bases” to change which.</small>}
+                </label>
+              )}
             </>
           ) : (
             <>
@@ -194,7 +208,7 @@ function Section({ title, hint, kind, list, onChanged, onEdit }: {
               {kind === 'database' && (c.writable ? <span className="tag warn">Editing allowed</span> : <span className="tag mute">Read only</span>)}
               {c.readonly && <span className="tag mute">From server settings</span>}
             </div>
-            <small>{c.url}{c.type === 'nocodb' && c.baseId ? ` · base ${c.baseId}` : ''}{c.type === 'postgres' ? ` · schema ${c.schema}` : ''}</small>
+            <small>{c.url}{c.type === 'nocodb' && c.baseId ? (c.bases && c.bases.length > 1 ? ` · ${c.bases.length} bases` : ` · base ${c.baseId}`) : ''}{c.type === 'postgres' ? ` · schema ${c.schema}` : ''}</small>
             <Result r={results[c.id]} />
           </div>
           <div className="row">

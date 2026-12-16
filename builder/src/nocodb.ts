@@ -1,6 +1,7 @@
-import { errorText, getBaseId } from './api'
+import { errorText, getBaseIds } from './api'
 import { firstImage } from './attachments'
 import { DEMO, demoColumns, demoRows, demoTables, demoViewFilter } from './demo'
+import { filterMatches, filtersWhere } from './filter-core'
 import type { ColumnMeta, Filter, NcRecord, Sort, TableMeta, ViewMeta } from './types'
 import { parseWhere, whereFields, whereMatches } from './where'
 
@@ -21,15 +22,52 @@ const columnCache = new Map<string, ColumnMeta[]>()
 const tableCache = new Map<string, TableMeta[]>()
 if (typeof window !== 'undefined') window.addEventListener('connections-changed', () => { columnCache.clear(); tableCache.clear(); noUpdatedAt.clear() })
 
+/**
+ * Every table of a connection. A NocoDB connection can hold several bases: their tables are listed together, each tagged with
+ * its base (`base`, `baseTitle`) so pickers can group them. Postgres connections have one "base" (the schema).
+ */
 export async function listTables(conn?: string): Promise<TableMeta[]> {
   if (DEMO) return demoTables
   const key = conn ?? ''
   const hit = tableCache.get(key)
   if (hit) return hit
-  const res = await req<{ list: { id: string; title: string }[] }>(`/api/v2/meta/bases/${await getBaseId(conn)}/tables`, conn)
-  const tables = res.list.filter((t) => t.title !== LAYOUT_TABLE).map((t) => ({ id: t.id, title: t.title }))
+  const bases = await getBaseIds(conn)
+  const tables: TableMeta[] = []
+  for (const b of bases) {
+    const res = await req<{ list: { id: string; title: string }[] }>(`/api/v2/meta/bases/${encodeURIComponent(b.id)}/tables`, conn)
+    for (const t of res.list) if (t.title !== LAYOUT_TABLE) tables.push(bases.length > 1 ? { id: t.id, title: t.title, base: b.id, baseTitle: b.title } : { id: t.id, title: t.title })
+  }
   tableCache.set(key, tables)
   return tables
+}
+
+const titleCache = new Map<string, Promise<string>>()
+/** The name of a table that is not in the picker's list (another base, or one the connection no longer lists), from its id. */
+export function getTableTitle(tableId: string, conn?: string): Promise<string> {
+  if (DEMO) return Promise.resolve(demoTables.find((t) => t.id === tableId)?.title ?? tableId)
+  const k = (conn ?? '') + '|' + tableId
+  let p = titleCache.get(k)
+  if (!p) {
+    p = req<{ title?: string }>(`/api/v2/meta/tables/${encodeURIComponent(tableId)}`, conn).then((r) => r.title || tableId)
+    p.catch(() => titleCache.delete(k))
+    titleCache.set(k, p)
+  }
+  return p
+}
+
+interface NcColumn { id?: string; title: string; uidt: string; pk?: boolean; colOptions?: { options?: { title: string; color?: string }[]; fk_related_model_id?: string; type?: string } }
+/** Columns as the builder sees them: title, type, key, the choices (and their NocoDB colours) of select fields, and where link fields point. */
+export function toColumnMeta(c: NcColumn): ColumnMeta {
+  const out: ColumnMeta = { title: c.title, uidt: c.uidt, pk: c.pk }
+  if (c.id) out.id = c.id
+  const opts = c.colOptions?.options
+  if (opts) {
+    out.options = opts.map((o) => o.title)
+    const colors = Object.fromEntries(opts.filter((o) => o.color).map((o) => [o.title, o.color!]))
+    if (Object.keys(colors).length) out.colors = colors
+  }
+  if (c.colOptions?.fk_related_model_id) { out.linkTo = c.colOptions.fk_related_model_id; out.linkType = c.colOptions.type }
+  return out
 }
 
 export async function getColumns(tableId: string, conn?: string): Promise<ColumnMeta[]> {
@@ -37,43 +75,32 @@ export async function getColumns(tableId: string, conn?: string): Promise<Column
   const hit = columnCache.get(ck)
   if (hit) return hit
   if (DEMO) return demoColumns[tableId] ?? []
-  const res = await req<{ columns: { title: string; uidt: string; pk?: boolean; colOptions?: { options?: { title: string }[] } }[] }>(`/api/v2/meta/tables/${tableId}`, conn)
-  const cols = (res.columns ?? []).map((c) => ({ title: c.title, uidt: c.uidt, pk: c.pk, options: c.colOptions?.options?.map((o) => o.title) }))
+  const res = await req<{ columns: NcColumn[] }>(`/api/v2/meta/tables/${tableId}`, conn)
+  const cols = (res.columns ?? []).map(toColumnMeta)
   columnCache.set(ck, cols)
   return cols
 }
 
 /**
  * NocoDB where syntax: (Field,op,value)~and(Field2,op,value). `code` is extra filter code typed by hand
- * (any valid where text); it is added to the filters with ~and.
+ * (any valid where text); it is added to the filters with ~and. Presets such as "today" are worked out as of now.
  */
-export function buildWhere(filters: Filter[] = [], code?: string): string {
-  const built = filters
-    .filter((f) => f.field && (['blank', 'notblank'].includes(f.op) || f.value !== undefined && f.value !== ''))
-    .map((f) => `(${f.field},${f.op === 'blank' ? 'is,blank' : f.op === 'notblank' ? 'is,notblank' : `${f.op},${f.value}`})`)
-    .join('~and')
-  const extra = code?.trim()
-  if (!extra) return built
-  return built ? `(${built})~and(${extra})` : extra
+export const buildWhere = (filters: Filter[] = [], code?: string): string => filtersWhere(filters, code)
+
+/** How many rows match, counted by the database itself (so a tile needs no rows). Postgres connections answer the same request. */
+export async function countRecords(tableId: string, opts: QueryOpts = {}): Promise<number> {
+  if (DEMO) return (await getRecords(tableId, 100000, opts)).length
+  const where = buildWhere(opts.filters, opts.where)
+  const r = await req<{ count?: number }>(`/api/v2/tables/${tableId}/records/count?` +
+    (opts.viewId ? `viewId=${encodeURIComponent(opts.viewId)}&` : '') + (where ? `where=${encodeURIComponent(where)}` : ''), opts.conn)
+  if (typeof r.count !== 'number') throw new Error('No count')
+  return r.count
 }
 
 function demoFilter(rows: NcRecord[], opts: QueryOpts): NcRecord[] {
   const code = opts.where?.trim() ? parseWhere(opts.where) : undefined
-  const active = (opts.filters ?? []).filter((f) => f.field && (f.op === 'blank' || f.op === 'notblank' || (f.value ?? '') !== ''))
-  let out = rows.filter((r) => (!code || whereMatches(code, r)) && active.every((f) => {
-    const v = r[f.field], s = String(v ?? ''), n = Number(v), x = Number(f.value)
-    switch (f.op) {
-      case 'eq': return s === f.value
-      case 'neq': return s !== f.value
-      case 'like': return s.toLowerCase().includes((f.value ?? '').toLowerCase())
-      case 'gt': return n > x
-      case 'lt': return n < x
-      case 'gte': return n >= x
-      case 'lte': return n <= x
-      case 'blank': return s === ''
-      case 'notblank': return s !== ''
-    }
-  }))
+  const active = opts.filters ?? []
+  let out = rows.filter((r) => (!code || whereMatches(code, r)) && active.every((f) => filterMatches(r, f)))
   const so = opts.sort
   if (so) out = [...out].sort((a, b) => (String(a[so.field]).localeCompare(String(b[so.field]), undefined, { numeric: true })) * (so.dir === 'desc' ? -1 : 1))
   return out

@@ -83,20 +83,30 @@ export function contrastOn(bg: string): string {
   return L > 0.4 ? '#111827' : '#ffffff'
 }
 
-/** The colour a CalColor gives for this record (undefined = nothing chosen, caller falls back). */
-export function pick(spec: CalColor | undefined, row: NcRecord): string | undefined {
+/**
+ * "Colour per choice": the colour set in the builder for this value, else the colour NocoDB itself gives that choice (so a select
+ * field's own colours show up with nothing to set), else nothing.
+ */
+export function optionColor(spec: Pick<CalColor, 'field' | 'map'>, value: unknown, cols?: Pick<ColumnMeta, 'title' | 'colors'>[]): string | undefined {
+  if (!spec.field) return undefined
+  const key = cellText(value)
+  return cleanColor(spec.map?.[key]) ?? cleanColor(cols?.find((c) => c.title === spec.field)?.colors?.[key])
+}
+
+/** The colour a CalColor gives for this record (undefined = nothing chosen, caller falls back). `cols` lets choices fall back to their NocoDB colours. */
+export function pick(spec: CalColor | undefined, row: NcRecord, cols?: ColumnMeta[]): string | undefined {
   if (!spec) return undefined
   switch (spec.mode) {
     case 'fixed': return cleanColor(spec.color)
     case 'field': return spec.field ? cleanColor(row[spec.field]) : undefined
-    case 'option': return spec.field ? cleanColor(spec.map?.[cellText(row[spec.field])]) : undefined
+    case 'option': return spec.field ? optionColor(spec, row[spec.field], cols) : undefined
     default: return undefined
   }
 }
 
 /** Everything about how one entry looks: fill (solid / soft / outline), border (colour, width, style, side) and text. */
-export function styleFor(src: CalSource, row: NcRecord, index: number, radius?: number): { style: CSSProperties; accent: string } {
-  let fill = pick(src.fill, row) ?? pick(src.border, row) ?? CAL_PALETTE[index % CAL_PALETTE.length]
+export function styleFor(src: CalSource, row: NcRecord, index: number, radius?: number, cols?: ColumnMeta[]): { style: CSSProperties; accent: string } {
+  let fill = pick(src.fill, row, cols) ?? pick(src.border, row, cols) ?? CAL_PALETTE[index % CAL_PALETTE.length]
   let border: string | undefined
   let text: string | undefined
   // Conditional rules: later ones win
@@ -110,12 +120,12 @@ export function styleFor(src: CalSource, row: NcRecord, index: number, radius?: 
   fill = ruleFill ?? fill
   const mode = src.border.mode
   if (mode === 'same') border = fill
-  else if (mode !== 'none' && mode !== 'auto') border = pick(src.border, row) ?? fill
+  else if (mode !== 'none' && mode !== 'auto') border = pick(src.border, row, cols) ?? fill
   border = ruleBorder ?? border
   const kind = src.fillStyle ?? 'solid'
   const background = kind === 'solid' ? fill : kind === 'soft' ? `color-mix(in srgb, ${fill} 16%, var(--panel))` : 'var(--panel)'
   const auto = kind === 'solid' ? contrastOn(fill) : `color-mix(in srgb, ${fill} 55%, var(--ink))`
-  text = ruleText ?? (src.text.mode === 'auto' ? auto : pick(src.text, row) ?? auto)
+  text = ruleText ?? (src.text.mode === 'auto' ? auto : pick(src.text, row, cols) ?? auto)
 
   const w = Math.max(0, Math.min(8, src.borderWidth ?? 1))
   const style: CSSProperties = { background, color: text, fontWeight: src.bold ? 700 : undefined, borderRadius: radius }
@@ -146,7 +156,7 @@ export function buildEntries(src: CalSource, srcIndex: number, rows: NcRecord[],
     let lastDay = e ? startOfDay(e.date) : firstDay
     if (lastDay < firstDay) lastDay = firstDay
     if (+lastDay - +firstDay > 366 * 86400000) lastDay = addDays(firstDay, 366) // a runaway end date can't flood the calendar
-    const { style, accent } = styleFor(src, row, srcIndex, radius)
+    const { style, accent } = styleFor(src, row, srcIndex, radius, cols)
     out.push({ key: `${src.id}:${pk ? cellText(row[pk]) : i}`, src, srcIndex, row, cols, title: titleOf(src, row, cols), start: s.date, hasTime: s.hasTime, firstDay, lastDay, style, accent })
   })
   return out

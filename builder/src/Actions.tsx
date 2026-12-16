@@ -1,53 +1,229 @@
 import { useContext, useEffect, useState } from 'react'
-import { getConnections, runRecordAction } from './api'
+import { copyRecord, duplicatePlan, duplicateRecord, getConnections, linkOptions, runRecordAction } from './api'
 import type { ConnInfo } from './api'
-import { canPress, conditionText, holds, isUpdate, OPS, summary } from './action-core'
+import { canPress, conditionText, holdsAll, isCopy, isUpdate, OPS, rulesOf, summary, writes } from './action-core'
 import { uid } from './data'
-import { askConfirm } from './dialogs'
+import { askChoice, askConfirm, askText } from './dialogs'
+import { askDuplicate } from './Duplicate'
+import { autoConnect, dateColumns, dayTargets, defaultSetup, guessDays, isDuplicate, linkColumns, moneyFields, nameColumns, setupProblem, sourcesFor, whenOf } from './duplicate-core'
 import { ActionCtx, EditCtx, isEditableType } from './editing'
 import { checkN8n, notify, runAction, webhookPath } from './n8n'
-import { getColumns } from './nocodb'
-import type { ActionButton, Block, BlockConfig, ColumnMeta, NcRecord } from './types'
+import { getColumns, listTables } from './nocodb'
+import { isLinkType } from './types'
+import type { ActionButton, Block, BlockConfig, ButtonCondition, ColumnMeta, DaysSetup, NcRecord, TableMeta } from './types'
 import { WhoPicker } from './Who'
+import './css/record.css'
 
 const blankButton = (): ActionButton => ({ id: uid(), label: 'Run automation', webhook: '' })
 
-/** Runtime button: an "update" button changes the record itself; any other POSTs the row to n8n. */
+/** Runtime button: "update" changes the record itself, "duplicate" copies it onto days, "copy" makes one new record; any other POSTs the row to n8n. */
 export function ActionBtn(props: { button: ActionButton; block: Block; row: NcRecord; disabled?: boolean }) {
-  return isUpdate(props.button) ? <UpdateBtn {...props} /> : <N8nBtn {...props} />
+  return isUpdate(props.button) ? <UpdateBtn {...props} /> : isDuplicate(props.button) ? <DuplicateBtn {...props} /> : isCopy(props.button) ? <CopyBtn {...props} /> : <N8nBtn {...props} />
 }
 
-/** Changes the record in this app: asks to confirm if needed, the server applies the button's saved changes, the row updates on screen. */
-function UpdateBtn({ button, block, row, disabled }: { button: ActionButton; block: Block; row: NcRecord; disabled?: boolean }) {
+/** Why a button cannot be used right now (or what it does): shown as its tooltip. */
+const titleFor = (button: ActionButton, fits: boolean, appId: number | undefined, does: string) =>
+  !fits ? `Only works when ${conditionText(rulesOf(button))}` : appId == null ? 'Works in the finished app and in Preview' : does
+
+const btnStyle = (b: ActionButton) => (b.color ? { background: b.color, borderColor: b.color, color: '#fff' } : undefined)
+
+type LinkOption = { key: string; title: string }
+
+/** A small window to pick one record of the table a link field points at (searches as you type). */
+export function LinkPickDialog({ appId, block, field, sourceId, onPick, onCancel }: {
+  appId?: number; block: Block; field: string; sourceId?: string; onPick: (o: LinkOption) => void; onCancel: () => void
+}) {
+  const [q, setQ] = useState('')
+  const [opts, setOpts] = useState<LinkOption[]>()
+  const [more, setMore] = useState(false)
+  const [err, setErr] = useState('')
+  useEffect(() => {
+    let on = true
+    const t = window.setTimeout(() => {
+      linkOptions(appId, block, field, q, sourceId ? { id: sourceId } : undefined)
+        .then((r) => { if (on) { setOpts(r.options); setMore(r.more); setErr('') } })
+        .catch((e) => { if (on) { setOpts([]); setErr(String((e as Error).message)) } })
+    }, 150) // wait for the person to stop typing
+    return () => { on = false; window.clearTimeout(t) }
+  }, [appId, block, field, sourceId, q])
+  useEffect(() => {
+    const k = (e: KeyboardEvent) => { if (e.key === 'Escape') { e.stopPropagation(); onCancel() } }
+    document.addEventListener('keydown', k)
+    return () => document.removeEventListener('keydown', k)
+  }, [onCancel])
+  return (
+    <div className="dialog-bg" onClick={(e) => { e.stopPropagation(); onCancel() }}>
+      <div className="dialog linkpick" role="dialog" aria-modal="true" onClick={(e) => e.stopPropagation()} onDoubleClick={(e) => e.stopPropagation()}>
+        <h3>Choose {field}</h3>
+        <input autoFocus value={q} placeholder="Search…" onChange={(e) => setQ(e.target.value)} onKeyDown={(e) => e.stopPropagation()} />
+        <div className="linkpick-list">
+          {!opts && !err && <small className="hint">Loading…</small>}
+          {err && <small className="hint">{err}</small>}
+          {opts?.map((o) => <button type="button" key={o.key} onClick={() => onPick(o)}>{o.title || `Record ${o.key}`}</button>)}
+          {opts && !opts.length && !err && <small className="hint">Nothing found.</small>}
+          {more && <small className="hint">More records than shown: type to narrow the list.</small>}
+        </div>
+        <div className="dialog-btns"><button type="button" onClick={onCancel}>Cancel</button></div>
+      </div>
+    </div>
+  )
+}
+
+/** Copies the record: opens the calendar, and the server makes one copy per chosen day. */
+function DuplicateBtn({ button, block, row, disabled }: { button: ActionButton; block: Block; row: NcRecord; disabled?: boolean }) {
   const ctx = useContext(EditCtx)
   const scope = useContext(ActionCtx)
   const [busy, setBusy] = useState(false)
   if (!canPress(button, ctx.role, ctx.user)) return null // the server refuses anyone else; there is no point showing it
-  const fits = holds(button.onlyWhen, row)
-  const title = !fits ? `Only works when ${conditionText(button.onlyWhen)}` : ctx.appId == null ? 'Works in the finished app and in Preview' : summary(button)
+  const fits = holdsAll(button, row)
+  const title = titleFor(button, fits, ctx.appId, button.copy?.days ? 'Add extra days for this record' : 'Copy this record to other days')
   return (
     <button
       className="action-btn"
       disabled={busy || disabled || !fits}
       title={title}
-      style={button.color ? { background: button.color, borderColor: button.color, color: '#fff' } : undefined}
+      style={btnStyle(button)}
       onClick={async (e) => {
         e.stopPropagation()
-        if (ctx.appId == null || !scope.blockId) { notify('This button changes the record. Use it in the finished app or in Preview.', 'error'); return }
-        if (button.confirm && !(await askConfirm(button.confirm, { ok: button.label || 'Update' }))) return
+        const appId = ctx.appId, blockId = scope.blockId
+        if (appId == null || !blockId) { notify('This button copies the record. Use it in the finished app or in Preview.', 'error'); return }
         setBusy(true)
         try {
           const cols = await getColumns(block.tableId ?? '', block.connectionId)
           const pk = cols.find((c) => c.pk)?.title
-          if (!pk) throw new Error('This table has no primary key, so its records cannot be changed.')
+          if (!pk) throw new Error('This table has no primary key, so its records cannot be duplicated.')
+          const problem = setupProblem(button.copy, cols)
+          if (problem) throw new Error(problem)
+          const setup = button.copy!
+          const when = whenOf(row[setup.dateField!])
           const key = row[pk]
-          const res = await runRecordAction(ctx.appId, scope.blockId, button, key, block.tableId, scope.sourceId ? { id: scope.sourceId } : undefined)
-          scope.applyRow?.(key, res.row)
-          notify(res.changed ? `${button.label || 'Updated'}: saved.` : 'Nothing to change: the record already has these values.')
+          const source = scope.sourceId ? { id: scope.sourceId } : undefined
+          const plan = await duplicatePlan(appId, blockId, button, key, block.tableId, source) // what to warn about, and where the days go
+          askDuplicate({
+            name: String(row[setup.nameField!] ?? ''), nameLabel: setup.nameField!, dateLabel: setup.dateField!, day: when?.day, time: when?.time,
+            moves: (setup.moveFields ?? []).filter((f) => f !== setup.dateField && f !== setup.nameField),
+            plan,
+            create: async (copies, choices) => {
+              const res = await duplicateRecord(appId, blockId, button, key, copies, choices, block.tableId, source)
+              scope.reload?.()
+              const n = res.created
+              notify(plan.days ? `Added ${n} ${n === 1 ? 'day' : 'days'} to ${plan.days.table}.` : `Created ${n} ${n === 1 ? 'copy' : 'copies'}.`)
+            },
+          })
         } catch (err) { notify(String((err as Error).message), 'error') }
         setBusy(false)
       }}
     >{busy ? '…' : button.label}</button>
+  )
+}
+
+/** Makes one new record from the ticked fields of this one (plus the button's set values). The new record shows up in the list. */
+function CopyBtn({ button, block, row, disabled }: { button: ActionButton; block: Block; row: NcRecord; disabled?: boolean }) {
+  const ctx = useContext(EditCtx)
+  const scope = useContext(ActionCtx)
+  const [busy, setBusy] = useState(false)
+  if (!canPress(button, ctx.role, ctx.user)) return null
+  const fits = holdsAll(button, row)
+  const title = titleFor(button, fits, ctx.appId, summary(button))
+  return (
+    <button
+      className="action-btn"
+      disabled={busy || disabled || !fits}
+      title={title}
+      style={btnStyle(button)}
+      onClick={async (e) => {
+        e.stopPropagation()
+        if (ctx.appId == null || !scope.blockId) { notify('This button copies the record. Use it in the finished app or in Preview.', 'error'); return }
+        if (button.confirm && !(await askConfirm(button.confirm, { ok: button.label || 'Copy' }))) return
+        setBusy(true)
+        try {
+          const cols = await getColumns(block.tableId ?? '', block.connectionId)
+          const pk = cols.find((c) => c.pk)?.title
+          if (!pk) throw new Error('This table has no primary key, so its records cannot be copied.')
+          const res = await copyRecord(ctx.appId, scope.blockId, button, row[pk], block.tableId, scope.sourceId ? { id: scope.sourceId } : undefined)
+          if (scope.addRow) scope.addRow(res.row); else scope.reload?.()
+          notify('Copy made.')
+        } catch (err) { notify(String((err as Error).message), 'error') }
+        setBusy(false)
+      }}
+    >{busy ? '…' : button.label}</button>
+  )
+}
+
+/**
+ * Changes the record in this app: asks to confirm if needed, asks for a value if the button wants one, the server applies the
+ * button's saved changes, the row updates on screen. Afterwards it can run an n8n workflow with the changed record and move on
+ * to the next record.
+ */
+function UpdateBtn({ button, block, row, disabled }: { button: ActionButton; block: Block; row: NcRecord; disabled?: boolean }) {
+  const ctx = useContext(EditCtx)
+  const scope = useContext(ActionCtx)
+  const [busy, setBusy] = useState(false)
+  // A link field prompt opens a picker window; this holds the promise waiting for its answer.
+  const [linkAsk, setLinkAsk] = useState<{ field: string; resolve: (v?: string) => void }>()
+  if (!canPress(button, ctx.role, ctx.user)) return null // the server refuses anyone else; there is no point showing it
+  const fits = holdsAll(button, row)
+  const title = titleFor(button, fits, ctx.appId, summary(button))
+
+  /** Asks the person for the prompt field's value, shaped like the field. Undefined = they cancelled. */
+  const askValue = async (col: ColumnMeta | undefined): Promise<string | undefined> => {
+    const p = button.prompt!
+    const label = p.label || `${p.field}?`
+    const t = col?.uidt
+    if (t === 'SingleSelect' && col?.options?.length) {
+      const v = await askChoice({ title: button.label, message: label, choices: [...col.options.map((o) => ({ label: o, value: o })), { label: 'Cancel', value: '\u0000cancel' }] })
+      return v === undefined || v === '\u0000cancel' ? undefined : v
+    }
+    if (t === 'Checkbox') {
+      const v = await askChoice({ title: button.label, message: label, choices: [{ label: 'Cancel', value: 'cancel' }, { label: 'Not ticked', value: 'false' }, { label: 'Ticked', value: 'true', primary: true }] })
+      return v === undefined || v === 'cancel' ? undefined : v
+    }
+    if (isLinkType(t)) return new Promise<string | undefined>((resolve) => setLinkAsk({ field: p.field, resolve }))
+    const current = row[p.field]
+    const start = current == null || typeof current === 'object' ? '' : String(current)
+    const placeholder = t === 'Date' ? 'YYYY-MM-DD' : t === 'DateTime' ? 'YYYY-MM-DD HH:MM' : undefined
+    return askText(label, start, { title: button.label, ok: button.label || 'OK', placeholder })
+  }
+
+  return (
+    <>
+      <button
+        className="action-btn"
+        disabled={busy || disabled || !fits}
+        title={title}
+        style={btnStyle(button)}
+        onClick={async (e) => {
+          e.stopPropagation()
+          if (ctx.appId == null || !scope.blockId) { notify('This button changes the record. Use it in the finished app or in Preview.', 'error'); return }
+          if (button.confirm && !(await askConfirm(button.confirm, { ok: button.label || 'Update' }))) return
+          setBusy(true)
+          try {
+            const cols = await getColumns(block.tableId ?? '', block.connectionId)
+            const pk = cols.find((c) => c.pk)?.title
+            if (!pk) throw new Error('This table has no primary key, so its records cannot be changed.')
+            let input: string | undefined
+            if (button.prompt?.field) {
+              input = await askValue(cols.find((c) => c.title === button.prompt!.field))
+              if (input === undefined) { setBusy(false); return }
+            }
+            const key = row[pk]
+            const res = await runRecordAction(ctx.appId, scope.blockId, button, key, block.tableId, scope.sourceId ? { id: scope.sourceId } : undefined, input)
+            scope.applyRow?.(key, res.row)
+            notify(res.changed ? `${button.label || 'Updated'}: saved.` : 'Nothing to change: the record already has these values.')
+            if (button.webhook) {
+              // the record is saved either way; a failed workflow is reported, not rolled back
+              try { notify(await runAction(button, block, res.row)) } catch (err) { notify(`Saved, but the workflow did not run: ${String((err as Error).message)}`, 'error') }
+            }
+            if (button.then === 'next') scope.next?.()
+          } catch (err) { notify(String((err as Error).message), 'error') }
+          setBusy(false)
+        }}
+      >{busy ? '…' : button.label}</button>
+      {linkAsk && (
+        <LinkPickDialog appId={ctx.appId} block={block} field={linkAsk.field} sourceId={scope.sourceId}
+          onPick={(o) => { linkAsk.resolve(o.key); setLinkAsk(undefined) }} onCancel={() => { linkAsk.resolve(undefined); setLinkAsk(undefined) }} />
+      )}
+    </>
   )
 }
 
@@ -58,7 +234,7 @@ function N8nBtn({ button, block, row, disabled }: { button: ActionButton; block:
     <button
       className="action-btn"
       disabled={busy || disabled}
-      style={button.color ? { background: button.color, borderColor: button.color, color: '#fff' } : undefined}
+      style={btnStyle(button)}
       onClick={async (e) => {
         e.stopPropagation()
         if (button.confirm && !(await askConfirm(button.confirm, { ok: button.label || 'Send' }))) return
@@ -101,8 +277,22 @@ function N8nPicker({ value, onChange }: { value?: string; onChange: (v?: string)
   )
 }
 
-/** The value box for one field of an update button, shaped like the field (ticked / choices / today / number / text). */
-function ValueBox({ col, value, onChange }: { col?: ColumnMeta; value: string; onChange: (v: string) => void }) {
+/** The value of a link field in the builder: the chosen record's name and a button to pick another one. */
+function LinkValue({ block, field, value, onChange }: { block: Block; field: string; value: string; onChange: (v: string) => void }) {
+  const [pick, setPick] = useState(false)
+  const [name, setName] = useState<string>()
+  return (
+    <span className="frow linkval">
+      <span className="linkval-name">{value ? (name ?? `Record ${value}`) : <i>empty</i>}</span>
+      <button type="button" onClick={() => setPick(true)}>Choose…</button>
+      {value && <button type="button" aria-label="Clear" onClick={() => { onChange(''); setName(undefined) }}>✕</button>}
+      {pick && <LinkPickDialog block={block} field={field} onPick={(o) => { onChange(o.key); setName(o.title); setPick(false) }} onCancel={() => setPick(false)} />}
+    </span>
+  )
+}
+
+/** The value box for one field of an update button, shaped like the field (ticked / choices / today / now / a linked record / number / text). */
+function ValueBox({ col, value, onChange, block }: { col?: ColumnMeta; value: string; onChange: (v: string) => void; block?: Block }) {
   const t = col?.uidt
   if (t === 'Checkbox') return <select value={value === 'true' ? 'true' : 'false'} onChange={(e) => onChange(e.target.value)} aria-label="New value"><option value="true">Ticked</option><option value="false">Not ticked</option></select>
   if (t === 'SingleSelect') return <select value={value} onChange={(e) => onChange(e.target.value)} aria-label="New value"><option value="">— empty —</option>{(col?.options ?? []).map((o) => <option key={o}>{o}</option>)}</select>
@@ -117,28 +307,44 @@ function ValueBox({ col, value, onChange }: { col?: ColumnMeta; value: string; o
       </span>
     )
   }
+  if (t === 'DateTime') {
+    const now = value.toLowerCase() === 'now'
+    return (
+      <span className="frow">
+        <select value={now ? 'now' : 'fixed'} onChange={(e) => onChange(e.target.value === 'now' ? 'now' : '')} aria-label="Date and time">
+          <option value="now">Now (when pressed)</option><option value="fixed">A fixed date and time</option>
+        </select>
+        {!now && <input type="datetime-local" value={value} onChange={(e) => onChange(e.target.value)} aria-label="New value" />}
+      </span>
+    )
+  }
+  if (isLinkType(t) && col && block) return <LinkValue block={block} field={col.title} value={value} onChange={onChange} />
   const num = ['Number', 'Decimal', 'Currency', 'Percent', 'Rating', 'Year'].includes(t ?? '')
   return <input type={num ? 'number' : 'text'} value={value} placeholder="New value (empty clears it)" onChange={(e) => onChange(e.target.value)} aria-label="New value" />
 }
 
-/** What an "update" button does: the fields it sets, who may press it, when it works. Nothing here needs n8n. */
-function UpdateCfg({ a, cols, upd }: { a: ActionButton; cols: ColumnMeta[]; upd: (p: Partial<ActionButton>) => void }) {
+/** Fields a button may set: everything a person could edit, plus links to other tables. */
+const settable = (c: ColumnMeta) => isEditableType(c) || (!c.pk && isLinkType(c.uidt))
+/** Fields a copy button can carry over: not the key, not links, pictures or anything the database works out itself. */
+const COMPUTED = new Set(['Formula', 'Rollup', 'Lookup', 'CreatedTime', 'LastModifiedTime', 'CreatedBy', 'LastModifiedBy', 'AutoNumber', 'ID', 'QrCode', 'Barcode', 'Button', 'Count', 'Attachment'])
+export const copyable = (c: ColumnMeta) => !c.pk && !COMPUTED.has(c.uidt) && !isLinkType(c.uidt) && !/^((created|updated)[ _]?(at|by)|nc[ _]?order)$/i.test(c.title)
+
+/** The list of fields a button sets and their values (shared by update and copy buttons). */
+function SetValues({ a, cols, upd, block, intro }: { a: ActionButton; cols: ColumnMeta[]; upd: (p: Partial<ActionButton>) => void; block?: Block; intro: string }) {
   const set = a.set ?? []
-  const usable = cols.filter(isEditableType)
-  const used = new Set(set.map((x) => x.field))
+  const usable = cols.filter(settable)
+  const used = new Set([...set.map((x) => x.field), ...(a.prompt?.field ? [a.prompt.field] : [])])
   const left = usable.filter((c) => !used.has(c.title))
-  const when = a.onlyWhen
-  const need = !when?.op || (OPS.find((o) => o.op === when.op)?.needsValue ?? true)
-  const initial = (c: ColumnMeta) => (c.uidt === 'Checkbox' ? 'true' : c.uidt === 'Date' ? 'today' : '')
+  const initial = (c: ColumnMeta) => (c.uidt === 'Checkbox' ? 'true' : c.uidt === 'Date' ? 'today' : c.uidt === 'DateTime' ? 'now' : '')
   return (
-    <div className="stack">
-      <small>Pressing this button sets these fields on that record. Nothing else is needed.</small>
+    <>
+      <small>{intro}</small>
       {set.map((x, i) => {
         const col = cols.find((c) => c.title === x.field)
         return (
           <div className="frow" key={x.field}>
-            <b className="upd-field">{x.field}{!col && ' (missing)'}</b>
-            <ValueBox col={col} value={x.value} onChange={(v) => upd({ set: set.map((y, j) => (j === i ? { ...y, value: v } : y)) })} />
+            <b className="upd-field">{x.field}{!col && cols.length > 0 && ' (missing)'}</b>
+            <ValueBox col={col} value={x.value} block={block} onChange={(v) => upd({ set: set.map((y, j) => (j === i ? { ...y, value: v } : y)) })} />
             <button type="button" aria-label={`Stop changing ${x.field}`} onClick={() => upd({ set: set.filter((_, j) => j !== i) })}>✕</button>
           </div>
         )
@@ -147,31 +353,260 @@ function UpdateCfg({ a, cols, upd }: { a: ActionButton; cols: ColumnMeta[]; upd:
         <option value="">{!cols.length ? 'Choose a table first' : left.length ? '+ Field to change…' : 'No more fields'}</option>
         {left.map((c) => <option key={c.title}>{c.title}</option>)}
       </select>
-      <fieldset className="fm-fields"><legend>Only when (optional)</legend>
-        <div className="frow">
-          <select value={when?.field ?? ''} aria-label="Field to check" onChange={(e) => upd({ onlyWhen: e.target.value ? { field: e.target.value, op: when?.op ?? 'is', value: when?.value } : undefined })}>
-            <option value="">Always</option>
-            {cols.filter((c) => !c.pk).map((c) => <option key={c.title}>{c.title}</option>)}
-          </select>
-          {when && (
-            <select value={when.op} aria-label="Condition" onChange={(e) => upd({ onlyWhen: { ...when, op: e.target.value as NonNullable<ActionButton['onlyWhen']>['op'] } })}>
-              {OPS.map((o) => <option key={o.op} value={o.op}>{o.label}</option>)}
-            </select>
-          )}
-        </div>
-        {when && need && <input value={when.value ?? ''} placeholder="Value, e.g. Pending" aria-label="Value to check" onChange={(e) => upd({ onlyWhen: { ...when, value: e.target.value } })} />}
-        <small>The button is greyed out on other records, and the server refuses it too.</small>
+    </>
+  )
+}
+
+/** What an "update" button does: the fields it sets, a value it asks for, the workflow it runs afterwards, who may press it, when it works. */
+function UpdateCfg({ a, cols, upd, block }: { a: ActionButton; cols: ColumnMeta[]; upd: (p: Partial<ActionButton>) => void; block: Block }) {
+  const usable = cols.filter(settable)
+  const setFields = new Set((a.set ?? []).map((x) => x.field))
+  const promptable = usable.filter((c) => !setFields.has(c.title) || c.title === a.prompt?.field)
+  return (
+    <div className="stack">
+      <SetValues a={a} cols={cols} upd={upd} block={block} intro="Pressing this button sets these fields on that record. Nothing else is needed." />
+
+      <fieldset className="fm-fields"><legend>Ask for a value when pressed (optional)</legend>
+        <select value={a.prompt?.field ?? ''} aria-label="Field to ask for" onChange={(e) => upd({ prompt: e.target.value ? { field: e.target.value, label: a.prompt?.label } : undefined })}>
+          <option value="">Don’t ask</option>
+          {a.prompt?.field && cols.length > 0 && !promptable.some((c) => c.title === a.prompt!.field) && <option value={a.prompt.field}>{a.prompt.field} (missing)</option>}
+          {promptable.map((c) => <option key={c.title}>{c.title}</option>)}
+        </select>
+        {a.prompt?.field && <input value={a.prompt.label ?? ''} placeholder={`Question shown, e.g. Why is it denied?`} aria-label="Question shown" onChange={(e) => upd({ prompt: { field: a.prompt!.field, label: e.target.value || undefined } })} />}
+        <small>A small window asks for it, and the answer is written to that field along with the values above. Handy for a reason or a note.</small>
       </fieldset>
-      <div className="stack">
-        <small>Who may press it (admins always can)</small>
-        <WhoPicker value={a.roles ?? []} onChange={(roles) => upd({ roles })} />
-      </div>
+
+      <fieldset className="fm-fields"><legend>Then also run an n8n workflow (optional)</legend>
+        <input placeholder="Paste n8n webhook URL" value={a.webhook} onChange={(e) => upd({ webhook: e.target.value })} />
+        {a.webhook && <small>Will call: {webhookPath(a.webhook)} on your n8n, with the record as it is after the change.</small>}
+        <N8nPicker value={a.connectionId} onChange={(v) => upd({ connectionId: v })} />
+        <small>For example: set Status to Denied, then email the customer. In n8n add a <b>Webhook</b> node (method POST) and paste its URL here.</small>
+      </fieldset>
+
+      <label className="check"><input type="checkbox" checked={a.then === 'next'} onChange={(e) => upd({ then: e.target.checked ? 'next' : undefined })} />Then go to the next record</label>
+      <small>In a record popup, moves on to the next record in the list once this one is done (like working through a queue).</small>
+
+      <PressRules a={a} cols={cols} upd={upd} />
       <small>It writes straight to the database (the connection must allow editing, in Settings) and is noted in the activity log and the record’s history. It works even if the field itself is not editable in the table.</small>
     </div>
   )
 }
 
-/** The "Buttons" section: buttons that change the record, or send it to an n8n workflow. */
+/** One rule: field, how it is compared, and the value. Choosing no field removes it (or means "always", for the first rule). */
+function Rule({ cond, cols, first, onChange }: { cond?: ButtonCondition; cols: ColumnMeta[]; first?: boolean; onChange: (c?: ButtonCondition) => void }) {
+  const need = !cond?.op || (OPS.find((o) => o.op === cond.op)?.needsValue ?? true)
+  return (
+    <>
+      <div className="frow">
+        <select value={cond?.field ?? ''} aria-label="Field to check" onChange={(e) => onChange(e.target.value ? { field: e.target.value, op: cond?.op ?? 'is', value: cond?.value } : undefined)}>
+          <option value="">{first ? 'Always' : 'Remove this rule'}</option>
+          {cond?.field && cols.length > 0 && !cols.some((c) => c.title === cond.field) && <option value={cond.field}>{cond.field} (missing)</option>}
+          {cols.filter((c) => !c.pk).map((c) => <option key={c.title}>{c.title}</option>)}
+        </select>
+        {cond && (
+          <select value={cond.op} aria-label="Condition" onChange={(e) => onChange({ ...cond, op: e.target.value as ButtonCondition['op'] })}>
+            {OPS.map((o) => <option key={o.op} value={o.op}>{o.label}</option>)}
+          </select>
+        )}
+      </div>
+      {cond && need && <input value={cond.value ?? ''} placeholder="Value, e.g. Pending" aria-label="Value to check" onChange={(e) => onChange({ ...cond, value: e.target.value })} />}
+    </>
+  )
+}
+
+/** When a button may be used (every rule must hold), and by whom. */
+function PressRules({ a, cols, upd }: { a: ActionButton; cols: ColumnMeta[]; upd: (p: Partial<ActionButton>) => void }) {
+  const when = a.onlyWhen
+  const conds = a.conditions ?? []
+  return (
+    <>
+      <fieldset className="fm-fields"><legend>Only when (optional)</legend>
+        <Rule cond={when} cols={cols} first onChange={(c) => upd({ onlyWhen: c, ...(c ? {} : { conditions: undefined }) })} />
+        {when && conds.map((c, i) => (
+          <div className="and-rule" key={i}>
+            <small>and</small>
+            <Rule cond={c} cols={cols} onChange={(n) => upd({ conditions: n ? conds.map((x, j) => (j === i ? n : x)) : conds.filter((_, j) => j !== i) })} />
+          </div>
+        ))}
+        {when && <button type="button" onClick={() => upd({ conditions: [...conds, { field: cols.find((c) => !c.pk && c.title !== when.field)?.title ?? '', op: 'is', value: '' }] })}>+ Condition (and)</button>}
+        <small>{conds.length ? 'Every rule must hold. ' : ''}The button is greyed out on other records, and the server refuses it too.</small>
+      </fieldset>
+      <div className="stack">
+        <small>Who may press it (admins always can)</small>
+        <WhoPicker value={a.roles ?? []} onChange={(roles) => upd({ roles })} />
+      </div>
+    </>
+  )
+}
+
+/** Settings of a "copy" button: which fields the new record takes from this one, what it starts with, who may press it. */
+function CopyCfg({ a, cols, upd, block }: { a: ActionButton; cols: ColumnMeta[]; upd: (p: Partial<ActionButton>) => void; block: Block }) {
+  const can = cols.filter(copyable)
+  const names = can.map((c) => c.title)
+  const chosen = a.copyFields ?? []
+  return (
+    <div className="stack">
+      <small>Pressing this button makes <b>one new record</b> in the same table, straight away. Tick the fields it takes from this record (for example the customer’s details); everything else starts empty.</small>
+      <fieldset className="fm-fields"><legend>Fields copied over · {chosen.filter((f) => names.includes(f)).length}</legend>
+        <div className="pickhead">
+          <small>{chosen.filter((f) => names.includes(f)).length} of {names.length}</small>
+          <span><button type="button" className="linkbtn" onClick={() => upd({ copyFields: names })}>All</button> · <button type="button" className="linkbtn" onClick={() => upd({ copyFields: [] })}>None</button></span>
+        </div>
+        {!cols.length && <small className="hint">Choose a table first.</small>}
+        {cols.length > 0 && !can.length && <small className="hint">No fields of this table can be copied.</small>}
+        {can.map((c) => (
+          <label key={c.title} className="check">
+            <input type="checkbox" checked={chosen.includes(c.title)} onChange={(e) => upd({ copyFields: e.target.checked ? [...chosen, c.title] : chosen.filter((f) => f !== c.title) })} />
+            {c.title}
+          </label>
+        ))}
+      </fieldset>
+      <SetValues a={a} cols={cols} upd={upd} block={block} intro="The copy then starts with these values (for example Stage → New), whatever the original has." />
+      <PressRules a={a} cols={cols} upd={upd} />
+      <small>Pictures, links to other tables and anything the database works out itself are never copied. The connection must allow editing (in Settings), and each new record is noted in the activity log.</small>
+    </div>
+  )
+}
+
+/** Settings of a "duplicate" button: what it makes, which fields are the name, date and money, and (for extra days) the new table. */
+function DuplicateCfg({ a, cols, upd, tableId, connectionId }: { a: ActionButton; cols: ColumnMeta[]; upd: (p: Partial<ActionButton>) => void; tableId?: string; connectionId?: string }) {
+  const s = a.copy ?? {}
+  const set = (p: Partial<NonNullable<ActionButton['copy']>>) => upd({ copy: { ...s, ...p } })
+  const names = nameColumns(cols), dates = dateColumns(cols)
+  const others = dates.filter((c) => c.title !== s.dateField && c.title !== s.nameField)
+  const moving = s.moveFields ?? []
+  const money = moneyFields(s, cols)
+  const moneyChoices = cols.filter((c) => !c.pk && c.title !== s.nameField && c.title !== s.dateField && !moving.includes(c.title))
+  const problem = cols.length ? setupProblem(a.copy, cols) : undefined
+  const gone = (f: string | undefined, list: ColumnMeta[]) => (f && cols.length && !list.some((c) => c.title === f) ? <option value={f}>{f} (missing)</option> : null)
+  const extra = !!s.days
+  return (
+    <div className="stack">
+      <label>What it makes
+        <select value={extra ? 'days' : 'copies'} onChange={(e) => set({ days: e.target.value === 'days' ? { connectionId, connect: {} } : undefined })}>
+          <option value="copies">Copies of the record, in this table</option>
+          <option value="days">Extra days, in a separate table you made</option>
+        </select>
+      </label>
+      <small>{extra
+        ? 'For one event that runs over several days. This record stays the main one and keeps the money. Each extra day is a small row in your other table that links back to it.'
+        : 'For separate repeat events. The person clicks the days they want, edits the names, and one copy of the record is made for each day.'} They are warned about financial information first.</small>
+      <label>Name field {extra ? '(each day starts with this name)' : '(each copy can be renamed)'}
+        <select value={s.nameField ?? ''} onChange={(e) => set({ nameField: e.target.value || undefined })}>
+          <option value="">{cols.length ? 'Choose a text field' : 'Choose a table first'}</option>
+          {gone(s.nameField, names)}
+          {names.map((c) => <option key={c.title}>{c.title}</option>)}
+        </select>
+      </label>
+      <label>Date field {extra ? '(the record’s own first day)' : '(picked on the calendar)'}
+        <select value={s.dateField ?? ''} onChange={(e) => set({ dateField: e.target.value || undefined, moveFields: moving.filter((f) => f !== e.target.value) })}>
+          <option value="">{cols.length ? 'Choose a date field' : 'Choose a table first'}</option>
+          {gone(s.dateField, dates)}
+          {dates.map((c) => <option key={c.title}>{c.title}</option>)}
+        </select>
+      </label>
+      {cols.length > 0 && dates.length === 0 && <small>This table has no date field, so its records cannot be copied to other days.</small>}
+      {others.length > 0 && (
+        <fieldset className="fm-fields"><legend>Other dates that move with it</legend>
+          {others.map((c) => (
+            <label className="check" key={c.title}>
+              <input type="checkbox" checked={moving.includes(c.title)} onChange={(e) => set({ moveFields: e.target.checked ? [...moving, c.title] : moving.filter((f) => f !== c.title) })} />
+              {c.title}
+            </label>
+          ))}
+          <small>A ticked date moves by the same number of days as the main date. Unticked dates are copied as they are.</small>
+        </fieldset>
+      )}
+      {moneyChoices.length > 0 && (
+        <details className="sect" open={s.money === undefined}>
+          <summary>Money fields · {money.length}</summary>
+          <div className="stack">
+            {moneyChoices.map((c) => (
+              <label className="check" key={c.title}>
+                <input type="checkbox" checked={money.includes(c.title)} onChange={(e) => set({ money: e.target.checked ? [...money, c.title] : money.filter((f) => f !== c.title) })} />
+                {c.title}
+              </label>
+            ))}
+            <small>{s.money === undefined ? 'Ticked by guessing from the field names: check them. ' : 'If you add a money field to the table later, tick it here. '}{extra ? 'A ticked field is never copied into the extra days.' : 'A ticked field is left empty on copies unless the person ticks it in the warning.'}</small>
+          </div>
+        </details>
+      )}
+      {extra && <DaysCfg days={s.days!} onChange={(days) => set({ days })} cols={cols} money={money} tableId={tableId} connectionId={connectionId} />}
+      {problem && <small>{problem}</small>}
+      <PressRules a={a} cols={cols} upd={upd} />
+      <small>{extra ? '' : 'Every other field is copied from the original. The database gives each copy its own record number and created/updated times. Links that NocoDB keeps to records in other tables are not copied. '}The connection must allow editing (in Settings), and each new row is noted in the activity log.</small>
+    </div>
+  )
+}
+
+/** The separate table of extra days: which table, its link, name and date columns, and which other columns are filled from the record. */
+function DaysCfg({ days, onChange, cols, money, tableId, connectionId }: { days: DaysSetup; onChange: (d: DaysSetup) => void; cols: ColumnMeta[]; money: string[]; tableId?: string; connectionId?: string }) {
+  const [tables, setTables] = useState<TableMeta[]>([])
+  const [dayCols, setDayCols] = useState<ColumnMeta[]>([])
+  const [error, setError] = useState('')
+  useEffect(() => { listTables(connectionId).then(setTables).catch(() => setTables([])) }, [connectionId])
+  useEffect(() => {
+    setDayCols([])
+    if (days.tableId) getColumns(days.tableId, connectionId).then(setDayCols).catch(() => {})
+  }, [days.tableId, connectionId])
+  const choose = async (id: string) => {
+    setError('')
+    const base: DaysSetup = { connectionId, locked: days.locked, tableId: id || undefined, connect: {} }
+    if (!id) return onChange(base)
+    try {
+      const found = await getColumns(id, connectionId)
+      const next = { ...base, ...guessDays(found) }
+      onChange({ ...next, connect: autoConnect(next, cols, found, money) })
+    } catch (e) { setError(String((e as Error).message)) }
+  }
+  const column = (label: string, key: 'linkField' | 'nameField' | 'dateField', list: ColumnMeta[]) => (
+    <label>{label}
+      <select value={days[key] ?? ''} onChange={(e) => { const next = { ...days, [key]: e.target.value || undefined }; onChange({ ...next, connect: Object.fromEntries(Object.entries(next.connect ?? {}).filter(([to]) => to !== e.target.value)) }) }}>
+        <option value="">Choose a column</option>
+        {days[key] && dayCols.length > 0 && !list.some((c) => c.title === days[key]) && <option value={days[key]}>{days[key]} (missing)</option>}
+        {list.map((c) => <option key={c.title}>{c.title}</option>)}
+      </select>
+    </label>
+  )
+  const targets = dayTargets(days, dayCols)
+  const picked = [days.linkField, days.nameField, days.dateField]
+  return (
+    <fieldset className="fm-fields tall"><legend>The table for the extra days</legend>
+      <label>Table
+        <select value={days.tableId ?? ''} onChange={(e) => void choose(e.target.value)}>
+          <option value="">Choose your new table</option>
+          {tables.filter((t) => t.id !== tableId).map((t) => <option key={t.id} value={t.id}>{t.title}</option>)}
+        </select>
+      </label>
+      <small>Make it in your database first: a number column for the link (e.g. “Main event”), a text column for the name, a date column, and anything each day needs (e.g. Attendees). Leave money columns out.</small>
+      {error && <small>{error}</small>}
+      {days.tableId && dayCols.length > 0 && (
+        <>
+          {column('Link column (gets this record’s number)', 'linkField', linkColumns(dayCols))}
+          {column('Name column', 'nameField', nameColumns(dayCols))}
+          {column('Date column', 'dateField', dateColumns(dayCols))}
+          {new Set(picked.filter(Boolean)).size < 3 && <small>Choose three different columns before the button can be used.</small>}
+          {targets.length > 0 && <small>Other columns: copy a value from the record onto each day, or leave it empty. To show a record’s value live instead of copying it, leave it empty here and tick it under the calendar’s “Details from a main record”.</small>}
+          {targets.map((t) => (
+            <label key={t.title}>{t.title}
+              <select value={days.connect?.[t.title] ?? ''} onChange={(e) => onChange({ ...days, connect: { ...days.connect, [t.title]: e.target.value } })}>
+                <option value="">Leave empty</option>
+                {sourcesFor(t, cols, money).map((c) => <option key={c.title} value={c.title}>Copy {c.title}</option>)}
+              </select>
+            </label>
+          ))}
+          {targets.length > 0 && <label className="check"><input type="checkbox" checked={!days.locked} onChange={(e) => onChange({ ...days, locked: e.target.checked ? undefined : true })} />People can change these connections when they add days</label>}
+          <small>To see the days on a calendar, add this table to a calendar block.</small>
+        </>
+      )}
+    </fieldset>
+  )
+}
+
+const labelHint = (a: ActionButton) => isUpdate(a) ? 'Button label, e.g. Mark as paid' : isDuplicate(a) ? 'Button label, e.g. Duplicate' : isCopy(a) ? 'Button label, e.g. Another piece' : 'Button label, e.g. Send invoice'
+const confirmHint = (a: ActionButton) => isUpdate(a) ? 'Ask before changing (optional)' : isCopy(a) ? 'Ask before copying (optional)' : 'Ask before sending (optional)'
+
+/** The "Buttons" section: buttons that change or copy the record, or send it to an n8n workflow. */
 export function ActionsInspector({ block, sample, onChange }: { block: Block; sample?: NcRecord; onChange: (b: Block) => void }) {
   const c = block.config
   const list = c.actions ?? []
@@ -182,14 +617,18 @@ export function ActionsInspector({ block, sample, onChange }: { block: Block; sa
     setCols([])
     if (block.tableId) getColumns(block.tableId, block.connectionId).then(setCols).catch(() => {})
   }, [block.tableId, block.connectionId])
-  const anyN8n = list.some((a) => !isUpdate(a))
+  const callsN8n = (a: ActionButton) => !writes(a) || (isUpdate(a) && !!a.webhook)
+  const anyN8n = list.some(callsN8n)
+  // The copy button starts with the plain fields ticked, so "another piece for this customer" works at once.
+  const newCopy = (): ActionButton => ({ id: uid(), kind: 'copy', label: 'Copy record', webhook: '', copyFields: cols.filter(copyable).map((x) => x.title), set: [], inGrid: true, inRecord: true })
 
   return (
     <details className="sect" open={list.length > 0}>
       <summary>Buttons{list.length ? ` · ${list.length}` : ''}</summary>
       <div className="stack">
         <small>
-          A button can <b>change the record</b> (for example set Status to Paid) or <b>send it to an n8n workflow</b>.
+          A button can <b>change the record</b> (for example set Status to Paid, then run a workflow), <b>copy it</b> into a new record, <b>duplicate it</b> onto other days, or <b>send it to an n8n workflow</b>.
+          {block.type === 'calendar' ? ' These appear in the popup when someone clicks an entry of this table.' : ''}
         </small>
         {block.type === 'grid' && (
           <label>Actions column position
@@ -200,14 +639,18 @@ export function ActionsInspector({ block, sample, onChange }: { block: Block; sa
         )}
         {anyN8n && (
           <div className="row">
-            <button onClick={() => checkN8n(list.find((a) => !isUpdate(a))?.connectionId).then((m) => notify(m)).catch((e) => notify(String(e.message), 'error'))}>Check n8n connection</button>
+            <button onClick={() => checkN8n(list.find(callsN8n)?.connectionId).then((m) => notify(m)).catch((e) => notify(String(e.message), 'error'))}>Check n8n connection</button>
           </div>
         )}
         {list.map((a, i) => (
           <div className="actioncfg" key={a.id}>
-            <input placeholder={isUpdate(a) ? 'Button label, e.g. Mark as paid' : 'Button label, e.g. Send invoice'} value={a.label} onChange={(e) => upd(i, { label: e.target.value })} />
+            <input placeholder={labelHint(a)} value={a.label} onChange={(e) => upd(i, { label: e.target.value })} />
             {isUpdate(a) ? (
-              <UpdateCfg a={a} cols={cols} upd={(p) => upd(i, p)} />
+              <UpdateCfg a={a} cols={cols} upd={(p) => upd(i, p)} block={block} />
+            ) : isDuplicate(a) ? (
+              <DuplicateCfg a={a} cols={cols} upd={(p) => upd(i, p)} tableId={block.tableId} connectionId={block.connectionId} />
+            ) : isCopy(a) ? (
+              <CopyCfg a={a} cols={cols} upd={(p) => upd(i, p)} block={block} />
             ) : (
               <>
                 <small>In n8n add a <b>Webhook</b> node (method POST), copy its URL and paste it here. Clicking the button sends the row’s data to that workflow.</small>
@@ -217,21 +660,23 @@ export function ActionsInspector({ block, sample, onChange }: { block: Block; sa
               </>
             )}
             <div className="row">
-              <label className="check"><input type="checkbox" checked={a.inGrid !== false} onChange={(e) => upd(i, { inGrid: e.target.checked })} />On table rows / cards</label>
+              {block.type !== 'calendar' && <label className="check"><input type="checkbox" checked={a.inGrid !== false} onChange={(e) => upd(i, { inGrid: e.target.checked })} />On table rows / cards</label>}
               <label className="check"><input type="checkbox" checked={a.inRecord !== false} onChange={(e) => upd(i, { inRecord: e.target.checked })} />In record popup</label>
             </div>
             <div className="row">
               <input type="color" value={a.color || '#2563eb'} onChange={(e) => upd(i, { color: e.target.value })} />
-              <input placeholder={isUpdate(a) ? 'Ask before changing (optional)' : 'Ask before sending (optional)'} value={a.confirm ?? ''} onChange={(e) => upd(i, { confirm: e.target.value || undefined })} />
+              {!isDuplicate(a) && <input placeholder={confirmHint(a)} value={a.confirm ?? ''} onChange={(e) => upd(i, { confirm: e.target.value || undefined })} />}
             </div>
             <div className="row">
-              {!isUpdate(a) && <button disabled={!a.webhook} onClick={() => runAction(a, block, sample ?? { example: true }, true).then((m) => notify('Test sent. ' + m)).catch((e) => notify(String(e.message), 'error'))}>Send test</button>}
+              {callsN8n(a) && <button disabled={!a.webhook} onClick={() => runAction(a, block, sample ?? { example: true }, true).then((m) => notify('Test sent. ' + m)).catch((e) => notify(String(e.message), 'error'))}>Send test</button>}
               <button onClick={() => set(list.filter((_, j) => j !== i))}>Remove</button>
             </div>
           </div>
         ))}
         <div className="row">
           <button onClick={() => set([...list, { id: uid(), kind: 'update', label: 'Update record', webhook: '', set: [], inGrid: true, inRecord: true }])}>+ Button that changes the record</button>
+          <button onClick={() => set([...list, newCopy()])}>+ Button that copies the record</button>
+          <button onClick={() => set([...list, { id: uid(), kind: 'duplicate', label: 'Duplicate', webhook: '', copy: defaultSetup(cols), inGrid: true, inRecord: true }])}>+ Button that duplicates the record</button>
           <button onClick={() => set([...list, { id: uid(), label: 'Run automation', webhook: '', inGrid: true, inRecord: true }])}>+ n8n button</button>
         </div>
       </div>

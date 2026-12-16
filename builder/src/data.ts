@@ -1,3 +1,4 @@
+import { filterMatches } from './filter-core'
 import type { Agg, CondRule, GridColumn, NcRecord } from './types'
 
 /** Effective ordered, visible columns for a grid (falls back to legacy `fields`, then all non-pk columns). */
@@ -63,18 +64,7 @@ export function formatCell(v: unknown, c: GridColumn): string {
 }
 
 export function ruleMatches(r: NcRecord, rule: CondRule): boolean {
-  const s = String(r[rule.field] ?? ''), n = Number(r[rule.field]), x = Number(rule.value)
-  switch (rule.op) {
-    case 'eq': return s === rule.value
-    case 'neq': return s !== rule.value
-    case 'like': return s.toLowerCase().includes((rule.value ?? '').toLowerCase())
-    case 'gt': return n > x
-    case 'lt': return n < x
-    case 'gte': return n >= x
-    case 'lte': return n <= x
-    case 'blank': return s === ''
-    case 'notblank': return s !== ''
-  }
+  return filterMatches(r, { field: rule.field, op: rule.op, value: rule.value, values: rule.values })
 }
 
 export function fmt(n: number): string {

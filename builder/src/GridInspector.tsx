@@ -101,7 +101,7 @@ export function GridInspector({ block, columns, onChange }: {
           <label>Corner radius<input type="number" min={0} max={32} value={s.radius ?? ''} onChange={(e) => setS({ radius: e.target.value ? +e.target.value : undefined })} /></label>
           <label>Max height (px)<input type="number" min={120} value={s.maxHeight ?? ''} placeholder="360" onChange={(e) => setS({ maxHeight: e.target.value ? +e.target.value : undefined })} /></label>
           <label>Rows per page (0 = all)<input type="number" min={0} value={s.pageSize ?? 0} onChange={(e) => setS({ pageSize: +e.target.value })} /></label>
-          {([['striped', 'Striped rows'], ['showRowNumbers', 'Row numbers'], ['search', 'Search box']] as const).map(([k, l]) => (
+          {([['striped', 'Striped rows'], ['showRowNumbers', 'Row numbers'], ['search', 'Search box'], ['freezeFirst', 'Freeze first column (stays put when scrolling sideways)']] as const).map(([k, l]) => (
             <label key={k} className="check"><input type="checkbox" checked={!!s[k]} onChange={(e) => setS({ [k]: e.target.checked })} />{l}</label>
           ))}
           <label className="check"><input type="checkbox" checked={s.showHeader !== false} onChange={(e) => setS({ showHeader: e.target.checked })} />Show header</label>
@@ -112,6 +112,18 @@ export function GridInspector({ block, columns, onChange }: {
           <Color label="Row background" value={s.rowBg} onChange={(v) => setS({ rowBg: v })} />
           <Color label="Stripe colour" value={s.stripeBg} onChange={(v) => setS({ stripeBg: v })} />
           <Color label="Text colour" value={s.textColor} onChange={(v) => setS({ textColor: v })} />
+          <label>Group rows by
+            <select value={c.groupBy ?? ''} onChange={(e) => setC({ groupBy: e.target.value || undefined })}>
+              <option value="">— no groups —</option>
+              {names.map((n) => <option key={n}>{n}</option>)}
+            </select>
+          </label>
+          {c.groupBy && <p className="hint">Rows sit in sections, one per value, each with a count. Click a heading to fold it away. A dropdown field colours the headings.</p>}
+          <label className="check">
+            <input type="checkbox" checked={!!c.bulk} onChange={(e) => setC({ bulk: e.target.checked || undefined })} />
+            Let people tick several rows and press a button for all of them
+          </label>
+          <p className="hint">Badge format: a dropdown field’s choices take their colours from NocoDB.</p>
         </div>
       )}
 

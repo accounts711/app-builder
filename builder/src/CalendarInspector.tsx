@@ -1,12 +1,15 @@
 import { useEffect, useState } from 'react'
+import { ActionsInspector } from './Actions'
 import { getConnections, isDb } from './api'
+import { EditingInspector, sourceAsBlock } from './editing'
 import type { ConnInfo } from './api'
 import { CAL_PALETTE, cleanColor, newSource } from './calendar'
 import { displayName, nameAfterTableChange } from './calendar-core'
 import { cellText } from './data'
+import { linkColumns, looksLikeMoney } from './duplicate-core'
 import { getColumns, getRecords, listTables, listViews } from './nocodb'
 import { FILTER_OPS, OP_LABELS } from './types'
-import type { Block, BlockConfig, CalColor, CalColorMode, CalendarConfig, CalRule, CalSource, ColumnMeta, Filter, PopupView, TableMeta, ViewMeta } from './types'
+import type { Block, BlockConfig, CalColor, CalColorMode, CalendarConfig, CalRule, CalSource, ColumnMeta, Filter, LinkedRecord, PopupView, TableMeta, ViewMeta } from './types'
 
 const DATE_TYPES = ['Date', 'DateTime', 'CreatedTime', 'LastModifiedTime']
 const TEXTISH = ['SingleLineText', 'LongText', 'SingleSelect', 'Email', 'URL', 'PhoneNumber', 'Formula', 'Lookup']
@@ -41,6 +44,9 @@ function ColorSource({ label, spec, onChange, columns, rows, modes, hint }: {
     return [...new Set(rows.map((r) => cellText(r[spec.field!])).filter(Boolean))].slice(0, 40)
   })()
   const set = (p: Partial<CalColor>) => onChange({ ...spec, ...p })
+  // The colours NocoDB itself gives the choices: they start the map off, and fill any choice left without one.
+  const own = (field?: string) => columns.find((c) => c.title === field)?.colors ?? {}
+  const palette = (v: string, i: number) => spec.map?.[v] ?? own(spec.field)[v] ?? CAL_PALETTE[i % CAL_PALETTE.length]
   return (
     <div className="colsrc">
       <label>{label}
@@ -60,7 +66,7 @@ function ColorSource({ label, spec, onChange, columns, rows, modes, hint }: {
       )}
       {spec.mode === 'option' && (
         <>
-          <select value={spec.field ?? ''} onChange={(e) => set({ field: e.target.value || undefined, map: {} })}>
+          <select value={spec.field ?? ''} onChange={(e) => set({ field: e.target.value || undefined, map: { ...own(e.target.value) } })}>
             <option value="">choose the field…</option>
             {choiceFields.map((c) => <option key={c.title}>{c.title}</option>)}
           </select>
@@ -70,12 +76,13 @@ function ColorSource({ label, spec, onChange, columns, rows, modes, hint }: {
               {values.map((v) => (
                 <div className="optrow" key={v}>
                   <span>{v}</span>
-                  <ColorInput value={spec.map?.[v]} onChange={(c) => set({ map: { ...spec.map, [v]: c } })} />
+                  <ColorInput value={spec.map?.[v] ?? own(spec.field)[v]} onChange={(c) => set({ map: { ...spec.map, [v]: c } })} />
                 </div>
               ))}
               {values.length > 0 && (
-                <button type="button" onClick={() => set({ map: Object.fromEntries(values.map((v, i) => [v, spec.map?.[v] ?? CAL_PALETTE[i % CAL_PALETTE.length]])) })}>Fill empty ones with a palette</button>
+                <button type="button" onClick={() => set({ map: Object.fromEntries(values.map((v, i) => [v, palette(v, i)])) })}>Fill empty ones with a palette</button>
               )}
+              {Object.keys(own(spec.field)).length > 0 && <small className="hint">Choices start with the colours set for them in NocoDB; change any you like.</small>}
             </div>
           )}
         </>
@@ -102,6 +109,8 @@ function SourceCard({ src, index, conns, popupViews, blockAllowsHide, onChange, 
   }, [src.tableId, src.connectionId, src.viewId])
 
   const set = (p: Partial<CalSource>) => onChange({ ...src, ...p })
+  /** This table seen as a block of its own, for the Buttons and Editing sections (which work per block). */
+  const pseudo: Block = { id: `cal-${src.id}`, type: 'calendar', title: displayName(src, index), span: 12, tableId: src.tableId, connectionId: src.connectionId, config: { actions: src.actions } }
   const names = columns.map((c) => c.title)
   const dates = columns.filter((c) => DATE_TYPES.includes(c.uidt)).map((c) => c.title)
   const dbs = conns.filter((x) => isDb(x.type))
@@ -137,14 +146,14 @@ function SourceCard({ src, index, conns, popupViews, blockAllowsHide, onChange, 
         <label className="check"><input type="checkbox" checked={src.allowHide ?? true} disabled={!blockAllowsHide} onChange={(e) => set({ allowHide: e.target.checked ? undefined : false })} />People can hide/show this calendar{!blockAllowsHide ? ' (switched off for the whole calendar block, below)' : ''}</label>
         {dbs.length > 1 && (
           <label>Database connection
-            <select value={src.connectionId ?? ''} onChange={(e) => set({ connectionId: e.target.value || undefined, tableId: undefined, viewId: undefined, startField: undefined, endField: undefined, titleField: undefined })}>
+            <select value={src.connectionId ?? ''} onChange={(e) => set({ connectionId: e.target.value || undefined, tableId: undefined, viewId: undefined, startField: undefined, endField: undefined, titleField: undefined, actions: undefined, linked: undefined })}>
               <option value="">Default{defaultDb ? ` (${defaultDb.name})` : ''}</option>
               {dbs.filter((x) => !x.isDefault).map((x) => <option key={x.id} value={x.id}>{x.name}</option>)}
             </select>
           </label>
         )}
         <label>Table
-          <select value={src.tableId ?? ''} onChange={(e) => set({ label: nameAfterTableChange(src.label, tables.find((t) => t.id === src.tableId)?.title, tables.find((t) => t.id === e.target.value)?.title, index), tableId: e.target.value || undefined, viewId: undefined, startField: undefined, endField: undefined, titleField: undefined, filters: [], rules: [], detailFields: [], fill: src.fill.mode === 'fixed' ? src.fill : { mode: 'fixed', color: CAL_PALETTE[index % CAL_PALETTE.length] }, border: { mode: 'none' }, text: { mode: 'auto' } })}>
+          <select value={src.tableId ?? ''} onChange={(e) => set({ label: nameAfterTableChange(src.label, tables.find((t) => t.id === src.tableId)?.title, tables.find((t) => t.id === e.target.value)?.title, index), tableId: e.target.value || undefined, viewId: undefined, startField: undefined, endField: undefined, titleField: undefined, filters: [], rules: [], detailFields: [], actions: undefined, linked: undefined, fill: src.fill.mode === 'fixed' ? src.fill : { mode: 'fixed', color: CAL_PALETTE[index % CAL_PALETTE.length] }, border: { mode: 'none' }, text: { mode: 'auto' } })}>
             <option value="">— choose —</option>
             {tables.map((t) => <option key={t.id} value={t.id}>{t.title}</option>)}
           </select>
@@ -176,6 +185,15 @@ function SourceCard({ src, index, conns, popupViews, blockAllowsHide, onChange, 
                 </div>
               </details>
             </fieldset>
+
+            <LinkedCfg src={src} columns={columns} tables={tables} onChange={(linked) => set({ linked })} />
+
+            <ActionsInspector sample={rows[0]}
+              block={pseudo}
+              onChange={(b) => set({ actions: b.config.actions?.length ? b.config.actions : undefined })} />
+
+            <EditingInspector block={sourceAsBlock(pseudo, src)} columns={columns} panelOnly
+              onChange={(b) => set({ editable: b.config.editable || undefined, editRoles: b.config.editRoles, editFields: b.config.editFields, editStyle: b.config.editStyle })} />
 
             <fieldset><legend>Extra filters (AND)</legend>
               {filters.map((f, i) => (
@@ -257,6 +275,51 @@ function SourceCard({ src, index, conns, popupViews, blockAllowsHide, onChange, 
               <small>Rows are loaded newest first (by the start date), so busy tables keep the entries around today.</small>
             </label>
           </>
+        )}
+      </div>
+    </details>
+  )
+}
+
+/** For rows that belong to a main record (the extra days of an event): which of its fields to show, read live from it. */
+function LinkedCfg({ src, columns, tables, onChange }: { src: CalSource; columns: ColumnMeta[]; tables: TableMeta[]; onChange: (l?: LinkedRecord) => void }) {
+  const l = src.linked ?? {}
+  const [mainCols, setMainCols] = useState<ColumnMeta[]>([])
+  useEffect(() => {
+    setMainCols([])
+    if (l.tableId) getColumns(l.tableId, src.connectionId).then(setMainCols).catch(() => {})
+  }, [l.tableId, src.connectionId])
+  const fields = l.fields ?? []
+  const shown = fields.length
+  return (
+    <details className="sect">
+      <summary>Details from a main record{shown ? ` · ${shown}` : ''}</summary>
+      <div className="stack">
+        <small>For rows that belong to a main record, such as the extra days of an event. Fields ticked here are read live from the main record and shown on the entry. People see only those fields, never the rest of that table.</small>
+        <label>Column in this table holding the main record’s number
+          <select value={l.linkField ?? ''} onChange={(e) => onChange(e.target.value ? { ...l, linkField: e.target.value, connectionId: src.connectionId } : undefined)}>
+            <option value="">— none —</option>
+            {linkColumns(columns).map((c) => <option key={c.title}>{c.title}</option>)}
+          </select>
+        </label>
+        {l.linkField && (
+          <label>Main table
+            <select value={l.tableId ?? ''} onChange={(e) => onChange({ ...l, connectionId: src.connectionId, tableId: e.target.value || undefined, fields: [] })}>
+              <option value="">— choose —</option>
+              {tables.filter((t) => t.id !== src.tableId).map((t) => <option key={t.id} value={t.id}>{t.title}</option>)}
+            </select>
+          </label>
+        )}
+        {l.linkField && l.tableId && (
+          <fieldset><legend>Fields to show</legend>
+            {mainCols.filter((c) => !c.pk).map((c) => (
+              <label key={c.title} className="check">
+                <input type="checkbox" checked={fields.includes(c.title)} onChange={(e) => onChange({ ...l, fields: e.target.checked ? [...fields, c.title] : fields.filter((f) => f !== c.title) })} />
+                {c.title}{looksLikeMoney(c) ? ' (looks like money)' : ''}
+              </label>
+            ))}
+            {mainCols.some((c) => fields.includes(c.title) && looksLikeMoney(c)) && <small className="hint">You have ticked a field that looks like money: everyone who sees this calendar will see it.</small>}
+          </fieldset>
         )}
       </div>
     </details>

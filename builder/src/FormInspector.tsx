@@ -1,7 +1,8 @@
 import { useState } from 'react'
 import { isDb } from './api'
 import type { ConnInfo } from './api'
-import { isFormColumn, labelOf, newFormField, widgetOf } from './form-core'
+import { canScan, isFormColumn, labelOf, newFormField, widgetOf } from './form-core'
+import { TablePicker } from './TablePicker'
 import type { Block, BlockConfig, ColumnMeta, FormConfig, FormField, TableMeta } from './types'
 import { WhoPicker } from './Who'
 
@@ -25,24 +26,28 @@ function FieldCard({ f, col, index, count, twoCols, onChange, onMove, onRemove }
       <div className="stack">
         {!col && <small className="ss-err">“{f.field}” is not in the table any more. Remove it from the form.</small>}
         <label>Label<input value={f.label ?? ''} placeholder={f.field} onChange={(e) => set({ label: e.target.value || undefined })} /></label>
-        <label className="check"><input type="checkbox" checked={!!f.hidden} onChange={(e) => set({ hidden: e.target.checked || undefined, required: e.target.checked ? undefined : f.required })} />Don’t show it: every new record gets the value below</label>
-        <label>{f.hidden ? 'Fixed value' : 'Starts as'}
+        {w !== 'files' && <label className="check"><input type="checkbox" checked={!!f.hidden} onChange={(e) => set({ hidden: e.target.checked || undefined, required: e.target.checked ? undefined : f.required })} />Don’t show it: every new record gets the value below</label>}
+        {w !== 'files' && w !== 'link' && <label>{f.hidden ? 'Fixed value' : 'Starts as'}
           {w === 'checkbox' ? (
             <select value={/^(true|1|yes)$/i.test(f.default ?? '') ? 'true' : ''} onChange={(e) => set({ default: e.target.value || undefined })}><option value="">Not ticked</option><option value="true">Ticked</option></select>
           ) : w === 'select' ? (
             <select value={f.default ?? ''} onChange={(e) => set({ default: e.target.value || undefined })}><option value="">— nothing —</option>{(col?.options ?? []).map((o) => <option key={o}>{o}</option>)}</select>
           ) : w === 'date' ? (
             <select value={f.default ?? ''} onChange={(e) => set({ default: e.target.value || undefined })}><option value="">— nothing —</option><option value="today">Today’s date</option></select>
+          ) : w === 'datetime' ? (
+            <select value={f.default ?? ''} onChange={(e) => set({ default: e.target.value || undefined })}><option value="">— nothing —</option><option value="now">Now (the moment the form is opened)</option></select>
           ) : (
             <input value={f.default ?? ''} onChange={(e) => set({ default: e.target.value || undefined })} />
           )}
-        </label>
+        </label>}
         {f.hidden && !f.default && <small className="ss-err">A fixed value is needed, otherwise nothing is saved for this field.</small>}
+        {w === 'files' && <label className="check"><input type="checkbox" checked={!!f.camera} onChange={(e) => set({ camera: e.target.checked || undefined })} />Open the camera straight away on phones</label>}
+        {canScan(w) && <label className="check"><input type="checkbox" checked={!!f.scan} onChange={(e) => set({ scan: e.target.checked || undefined })} />Offer a barcode / QR scanner</label>}
         {!f.hidden && (
           <>
-            <label className="check"><input type="checkbox" checked={!!f.required} onChange={(e) => set({ required: e.target.checked || undefined })} />{w === 'checkbox' ? 'Must be ticked' : 'Required'}</label>
+            <label className="check"><input type="checkbox" checked={!!f.required} onChange={(e) => set({ required: e.target.checked || undefined })} />{w === 'checkbox' ? 'Must be ticked' : w === 'files' ? 'At least one picture is needed' : 'Required'}</label>
             <label>Help text<input value={f.help ?? ''} placeholder="Small text under the field" onChange={(e) => set({ help: e.target.value || undefined })} /></label>
-            {w !== 'checkbox' && w !== 'date' && <label>Placeholder<input value={f.placeholder ?? ''} onChange={(e) => set({ placeholder: e.target.value || undefined })} /></label>}
+            {!['checkbox', 'date', 'datetime', 'files'].includes(w) && <label>Placeholder<input value={f.placeholder ?? ''} onChange={(e) => set({ placeholder: e.target.value || undefined })} /></label>}
             {twoCols && (
               <label>Width
                 <select value={f.span ?? 1} onChange={(e) => set({ span: +e.target.value === 2 ? 2 : undefined })}><option value={1}>Half</option><option value={2}>Full</option></select>
@@ -84,10 +89,7 @@ export function FormInspector({ block, columns, blockTables, conns, onChange }: 
         </label>
       )}
       <label>Table to add records to
-        <select value={block.tableId ?? ''} onChange={(e) => onChange({ ...block, tableId: e.target.value || undefined, config: { ...c, form: { ...form, fields: [] } } as BlockConfig })}>
-          <option value="">— choose —</option>
-          {blockTables.map((t) => <option key={t.id} value={t.id}>{t.title}</option>)}
-        </select>
+        <TablePicker value={block.tableId} tables={blockTables} conn={block.connectionId} onChange={(id) => onChange({ ...block, tableId: id, config: { ...c, form: { ...form, fields: [] } } as BlockConfig })} />
       </label>
 
       {block.tableId && (
@@ -105,7 +107,7 @@ export function FormInspector({ block, columns, blockTables, conns, onChange }: 
               </select>
               {left.length > 1 && <button type="button" onClick={() => set({ fields: [...form.fields, ...left.map(newFormField)] })}>Add all</button>}
             </div>
-            <small className="hint">IDs, pictures, lists, formulas and timestamps cannot be filled in from a form.</small>
+            <small className="hint">IDs, formulas and timestamps cannot be filled in from a form. Pictures and links to other records need a NocoDB connection.</small>
           </fieldset>
 
           <details className="sect" open>

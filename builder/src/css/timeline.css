@@ -1,0 +1,52 @@
+/* Timeline element: a strip of days across the top, one row per group, bars that span their days. */
+.tl { display: flex; flex-direction: column; gap: 10px; container-type: inline-size; --tl-label: 140px; }
+.tl-bar { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+.tl-title { font-size: 16px; min-width: 150px; }
+.tl-count { color: var(--mute); margin-left: auto; }
+
+.tl-body { border: 1px solid var(--line); border-radius: 8px; overflow: hidden; background: var(--panel); }
+.tl-head, .tl-row { display: grid; grid-template-columns: 1fr; }
+.tl-body.grouped .tl-head, .tl-body.grouped .tl-row { grid-template-columns: var(--tl-label) 1fr; }
+.tl-row { border-top: 1px solid var(--line); }
+
+/* the day strip */
+.tl-head { background: color-mix(in srgb, var(--ink) 3%, var(--panel)); border-bottom: 1px solid var(--line); }
+.tl-corner { padding: 6px 10px; font-size: 12px; font-weight: 600; color: var(--mute); border-right: 1px solid var(--line); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; align-self: center; }
+.tl-days { display: grid; grid-template-columns: repeat(var(--tl-days), minmax(0, 1fr)); }
+.tl-head .tl-d { display: flex; flex-direction: column; align-items: center; gap: 1px; padding: 5px 2px; font-size: 11px; color: var(--mute); border-left: 1px solid var(--line); min-width: 0; }
+.tl-head .tl-d:first-child { border-left: 0; }
+.tl-head .tl-d b { font-size: 13px; color: var(--ink); line-height: 20px; }
+.tl-head .tl-d.today b { color: #fff; background: var(--iface, var(--accent)); border-radius: 999px; min-width: 20px; height: 20px; padding: 0 5px; display: grid; place-items: center; }
+.tl-head .tl-d.wkend { background: color-mix(in srgb, var(--ink) 4%, transparent); }
+
+/* a row: the group label, then the lanes with the day cells drawn behind them */
+.tl-label { padding: 8px 10px; font-size: 13px; font-weight: 600; border-right: 1px solid var(--line); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; display: flex; align-items: center; }
+.tl-lanes { position: relative; display: flex; flex-direction: column; gap: 3px; padding: 4px 0; min-height: 34px; }
+.tl-cells { position: absolute; inset: 0; display: grid; grid-template-columns: repeat(var(--tl-days), minmax(0, 1fr)); pointer-events: none; }
+.tl-cells .tl-d { border-left: 1px solid var(--line); }
+.tl-cells .tl-d:first-child { border-left: 0; }
+.tl-cells .tl-d.wkend { background: color-mix(in srgb, var(--ink) 4%, transparent); }
+.tl-cells .tl-d.today { background: color-mix(in srgb, var(--iface, var(--accent)) 8%, transparent); }
+
+/* a lane holds bars that never overlap, each placed by percent of the width */
+.tl-lane { position: relative; height: 24px; }
+/* left and width come from the inline style (percent); the panel-coloured border keeps touching bars apart */
+.tl-span { position: absolute; top: 0; height: 24px; display: flex; align-items: center; gap: 4px; box-sizing: border-box; border: 1px solid var(--panel); border-radius: 6px; padding: 0 7px; font-size: 12px; line-height: 1.2; text-align: left; min-width: 0; overflow: hidden; margin: 0; }
+.tl-span:hover { filter: brightness(.94); }
+.tl-span .tl-t { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
+.tl-span .tl-arr { opacity: .75; flex: none; }
+.tl-span.cl { border-top-left-radius: 0; border-bottom-left-radius: 0; }
+.tl-span.cr { border-top-right-radius: 0; border-bottom-right-radius: 0; }
+
+.tl-foot { color: var(--mute); }
+.tl .empty { grid-column: 1 / -1; }
+
+/* inspector */
+.tl-insp { display: flex; flex-direction: column; gap: 8px; max-height: none; overflow: visible; }
+
+/* narrow screens: shorter labels, no weekday names once a month is squeezed in */
+@container (max-width: 560px) {
+  .tl { --tl-label: 90px; }
+  .tl-head .tl-d span { display: none; }
+  .tl-span { padding: 0 4px; }
+}

@@ -1,4 +1,5 @@
 import { createContext, useContext, useEffect, useState } from 'react'
+import './css/forms.css'
 
 /** Which NocoDB connection the pictures being shown belong to (set by the block that renders them). */
 export const ConnContext = createContext<string | undefined>(undefined)
@@ -99,7 +100,8 @@ export function AttachmentView({ value, mode = 'thumbs' }: { value: unknown; mod
   const [i, setI] = useState(0)
   const [open, setOpen] = useState<number>()
   const files = all.filter((a) => !a.image)
-  if (!all.length) return <span className="hint">No pictures</span>
+  // nothing to show: one quiet line, whatever the mode, instead of a tall empty picture area
+  if (!all.length) return <div className="attv none"><span className="hint">No pictures</span></div>
   const idx = Math.min(i, Math.max(0, imgs.length - 1))
   const box = (
     <>
@@ -107,7 +109,7 @@ export function AttachmentView({ value, mode = 'thumbs' }: { value: unknown; mod
       {files.length > 0 && <div className="files">{files.map((a, k) => <a key={k} className="filechip" href={a.url} target="_blank" rel="noreferrer">{a.title || 'file'}</a>)}</div>}
     </>
   )
-  if (!imgs.length) return <div className="attv">{box}</div>
+  if (!imgs.length) return <div className="attv files-only">{box}</div>
 
   if (mode === 'thumbs') {
     return (

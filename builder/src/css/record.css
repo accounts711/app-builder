@@ -1,0 +1,44 @@
+/* Record popup: Airtable-style header, button sizing, missing fields, link pickers. Shared by RecordView.tsx and Actions.tsx. */
+
+/* Stage buttons never wrap onto several lines: a sensible minimum width, one line, and "…" when the label is still too long. */
+.action-btn { min-width: 96px; max-width: 220px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.rec-item.btn .action-btn { max-width: 100%; }
+
+/* The sticky header: title on the left, this record's buttons on the right, ✕ to close. Sticks to the top of the scrolling popup. */
+.rec-head { position: sticky; top: 0; z-index: 2; display: flex; align-items: center; gap: 10px; margin: -16px -16px 12px; padding: 14px 16px 10px; background: var(--panel); border-bottom: 1px solid var(--line); }
+.rec-head .rec-title { margin: 0; flex: 1 1 auto; min-width: 0; font-size: 24px; line-height: 1.2; font-weight: 700; overflow-wrap: anywhere; }
+.rec-head .rec-title.xl { font-size: 32px; }
+.rec-head .rec-title.blank { color: var(--mute); font-weight: 400; font-size: 14px; }
+.rec-head-btns { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 6px; flex: 0 1 auto; }
+.rec-head-btns .action-btn { margin: 0; }
+.rec-close { flex: none; border: 0; background: none; font-size: 18px; line-height: 1; padding: 4px 6px; color: var(--mute); cursor: pointer; }
+.rec-close:hover { color: var(--ink); }
+/* Not inside a popup (the inspector preview, the record review panel): the header is a plain bar. */
+.preview .rec-head, .rv-detail .rec-head { position: static; margin: 0 0 10px; padding: 0 0 8px; }
+
+/* A field the table does not have (yet): grey, editor and preview only. */
+.rec-missing, .ed-item.missing dt, .ed-item.missing dd, .palette-col button.missing { color: var(--mute); font-style: italic; }
+.ed-item.missing { border-style: dashed; }
+
+/* Field values shown large (the heading fields of a popout). */
+.rec-item dd.xl { font-size: 32px; font-weight: 700; line-height: 1.15; white-space: normal; }
+.rec-item dd.title { font-size: 24px; font-weight: 700; line-height: 1.2; }
+.rec-item dd.large { font-size: 18px; }
+.rec-item dd.small { font-size: 12px; }
+
+/* Picking a linked record: a search box and a list, inside the usual dialog frame. */
+.dialog.linkpick { width: min(420px, 92vw); display: flex; flex-direction: column; gap: 8px; }
+.dialog.linkpick input { width: 100%; }
+.linkpick-list { max-height: 50vh; overflow: auto; display: flex; flex-direction: column; gap: 2px; border: 1px solid var(--line); border-radius: 6px; padding: 4px; }
+.linkpick-list button { text-align: left; border: 0; background: none; padding: 6px 8px; border-radius: 4px; }
+.linkpick-list button:hover { background: color-mix(in srgb, var(--accent) 10%, transparent); }
+.linkpick-list small { padding: 6px 8px; }
+.linkval { align-items: center; }
+.linkval-name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 13px; }
+
+/* Extra "and" rules under a button's "Only when". */
+.and-rule { border-left: 2px solid var(--line); padding-left: 8px; margin-top: 4px; }
+.and-rule > small { color: var(--mute); }
+
+/* Calendar entry popup when editing is on: same cue as the record popup. */
+.cal-edit-hint { color: var(--mute); font-size: 12px; margin: 0 0 6px; }

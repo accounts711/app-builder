@@ -140,21 +140,24 @@ export function rewriteRefs(layout: AppLayout, rw: Rewriter): AppLayout {
     const n = rw.connection(o.connectionId, 'n8n'); if (n === undefined) delete o.connectionId; else o.connectionId = n
   }
   const each = (list: unknown, fn: (o: Obj) => void) => { if (Array.isArray(list)) list.forEach((x) => isObj(x) && fn(x)) }
+  // a record button may name an n8n connection, or (adding extra days) a database table
+  const button = (a: Obj) => { n8n(a); if (isObj(a.copy)) db(a.copy.days) }
   for (const p of Array.isArray(L.pages) ? L.pages : []) {
     if (isObj(p?.portal)) n8n(p.portal)
     for (const b of Array.isArray(p?.blocks) ? p.blocks : []) {
       if (!isObj(b)) continue
       db(b)
       const c: Obj = isObj(b.config) ? b.config : {}
-      each(c.actions, n8n)
+      each(c.actions, button)
       if (isObj(c.button)) n8n(c.button)
       each(c.calendar?.sources, db)
+      each(c.calendar?.sources, (s) => { db(s.linked); each(s.actions, button) })
       each(c.supersum?.figures, db)
       each(c.review?.sources, db)
-      each(c.review?.sources, (s) => each(s.actions, n8n))
+      each(c.review?.sources, (s) => each(s.actions, button))
     }
   }
-  each(L.popupViews, (v) => each(v.actions, n8n))
+  each(L.popupViews, (v) => each(v.actions, button))
   return L as AppLayout
 }
 

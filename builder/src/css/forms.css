@@ -1,0 +1,66 @@
+/* Forms and inline editing: pictures (choose, camera, remove), the barcode scanner, linked-record picker, empty picture areas. */
+
+/* --- pictures and files: chosen thumbnails with a remove cross, and the buttons --- */
+.upl { display: flex; flex-direction: column; gap: 8px; min-width: 0; }
+.upl-list { display: flex; flex-wrap: wrap; gap: 8px; }
+.upl-item { position: relative; width: 72px; height: 72px; border-radius: 8px; border: 1px solid var(--line); background: var(--bg); overflow: hidden; }
+.upl-item img { width: 100%; height: 100%; object-fit: cover; display: block; }
+.upl-item .upl-file { display: grid; place-items: center; width: 100%; height: 100%; padding: 4px; box-sizing: border-box; font-size: 11px; color: var(--mute); text-align: center; overflow: hidden; word-break: break-all; }
+.upl-item.gone { opacity: .35; }
+.upl-item.gone img { filter: grayscale(1); }
+.upl-x { position: absolute; top: 2px; right: 2px; width: 20px; height: 20px; padding: 0; border-radius: 50%; border: 0; background: rgba(15,18,26,.65); color: #fff; font-size: 12px; line-height: 20px; cursor: pointer; }
+.upl-x:hover { background: #dc2626; }
+.upl-item.gone .upl-x { background: var(--accent); }
+.upl-btns { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
+.upl-btns button { padding: 6px 12px; }
+.upl-btns input[type=file] { position: absolute; width: 1px; height: 1px; opacity: 0; pointer-events: none; }
+.upl-note { color: var(--mute); font-size: 12px; }
+.upl-count { color: var(--mute); font-size: 12px; }
+
+/* inside a grid cell / popup value: the editor sits in a box with its own save row */
+.cell-upl { padding: 8px 10px; background: var(--panel); display: flex; flex-direction: column; gap: 8px; min-width: 220px; }
+.rec-item dd .cell-upl, .rec-grid dd .cell-upl { border: 1px solid var(--accent); border-radius: 6px; }
+.cell-upl .cell-row { display: flex; gap: 6px; justify-content: flex-end; align-items: center; }
+.cell-upl .cell-row small { margin-right: auto; color: var(--mute); }
+
+/* --- a field with a scan button beside it --- */
+.scan-row { display: flex; gap: 6px; align-items: stretch; min-width: 0; }
+.scan-row > input { flex: 1; min-width: 0; }
+.scan-row > button { flex: none; padding: 6px 10px; white-space: nowrap; }
+.scan-bg { position: fixed; inset: 0; z-index: 95; background: rgba(15,18,26,.75); display: grid; place-items: center; padding: 16px; }
+.scan { background: var(--panel); color: var(--ink); border-radius: 12px; width: min(440px, 100%); display: flex; flex-direction: column; gap: 10px; padding: 14px; box-shadow: 0 20px 50px rgba(0,0,0,.3); }
+.scan header { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.scan header b { font-size: 15px; }
+.scan video { width: 100%; aspect-ratio: 4 / 3; background: #000; border-radius: 8px; object-fit: cover; display: block; }
+.scan .scan-frame { position: relative; }
+.scan .scan-frame::after { content: ''; position: absolute; inset: 14% 10%; border: 2px solid rgba(255,255,255,.8); border-radius: 10px; pointer-events: none; }
+.scan .scan-msg { color: var(--mute); font-size: 13px; }
+.scan .scan-err { color: #dc2626; font-size: 13px; }
+.scan footer { display: flex; justify-content: flex-end; gap: 6px; }
+
+/* --- picking a linked record: a search box with the matches underneath --- */
+.lp { position: relative; min-width: 0; }
+.lp input { width: 100%; box-sizing: border-box; }
+.lp.celled { padding: 0; }
+.lp.celled input { border: 0; border-radius: 0; padding: 7px 10px; background: var(--panel); font: inherit; }
+.lp.celled input:focus { outline: none; }
+.lp-list { position: absolute; left: 0; right: 0; top: 100%; z-index: 30; margin: 2px 0 0; padding: 4px; list-style: none; max-height: 240px; overflow: auto; background: var(--panel); border: 1px solid var(--line); border-radius: 8px; box-shadow: 0 10px 30px rgba(0,0,0,.18); }
+.lp-list li { padding: 6px 8px; border-radius: 6px; cursor: pointer; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.lp-list li:hover, .lp-list li.on { background: color-mix(in srgb, var(--accent) 12%, transparent); }
+.lp-list li.none { color: var(--mute); font-style: italic; }
+.lp-list li.sel { font-weight: 600; }
+.lp-list li.sel::before { content: '✓ '; color: var(--accent); }
+.lp-list .lp-msg { padding: 6px 8px; color: var(--mute); font-size: 12px; cursor: default; }
+.lp-list .lp-msg:hover { background: none; }
+.lp-clear { position: absolute; right: 6px; top: 50%; transform: translateY(-50%); border: 0; background: none; color: var(--mute); padding: 2px 6px; cursor: pointer; }
+.lp-clear:hover { color: var(--ink); }
+
+/* --- a picture area with nothing in it takes one line, not the whole box --- */
+.attv.none { display: block; height: auto; min-height: 0; flex: none; font-size: 13px; color: var(--mute); line-height: 1.4; }
+.attv.files-only { height: auto; flex: none; }
+/* in the popup grid the item keeps its drawn size, but the empty note sits at the top so nothing looks cut off */
+.rec-item.pics:has(> dd > .attv.none) { align-self: start; }
+.rec-item.pics:has(> dd > .attv.none) dd { flex: none; }
+
+/* a date-time box in a form or a cell */
+.fm-field input[type=datetime-local] { min-width: 0; }

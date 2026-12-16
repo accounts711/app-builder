@@ -119,11 +119,22 @@ export function createStore({ dataDir, keyMaterial, env }) {
     return list.find((x) => kindOfType(x.type) === kind && x.id === (id || defaultId(kind, list)))
   }
 
+  /**
+   * The bases a NocoDB connection holds, main one first: `bases` when it was saved with several (each {id, title}), else just
+   * `baseId`. Blocks can use tables from any of them, so one token covers every base of a workspace.
+   */
+  function basesOf(c) {
+    if (c.type !== 'nocodb') return undefined
+    const list = Array.isArray(c.bases) ? c.bases.filter((b) => b && typeof b.id === 'string' && b.id).map((b) => ({ id: b.id, title: String(b.title || b.id) })) : []
+    if (c.baseId && !list.some((b) => b.id === c.baseId)) list.unshift({ id: c.baseId, title: c.name })
+    return list
+  }
+
   /** Browser-safe view (no secrets). */
   function publicList() {
     const list = all()
     return list.map((c) => ({
-      id: c.id, type: c.type, name: c.name, url: c.url, baseId: c.baseId || '', headerName: c.headerName || '',
+      id: c.id, type: c.type, name: c.name, url: c.url, baseId: c.baseId || '', bases: basesOf(c), headerName: c.headerName || '',
       writable: !!c.writable, host: c.host || '', port: c.port || '', database: c.database || '', user: c.user || '', ssl: !!c.ssl, schema: c.schema || '',
       pollSeconds: c.type === 'n8n' ? undefined : pollSecondsOf(c),
       sslMode: c.type === 'postgres' ? (c.sslMode || (c.ssl ? 'require' : 'off')) : undefined, sslCa: c.sslCa || '', friendlyNames: !!c.friendlyNames,
@@ -172,8 +183,18 @@ export function createStore({ dataDir, keyMaterial, env }) {
       c.url = clean(body.url ?? existing?.url)
       checkUrl(c.url)
       if (type === 'nocodb') {
-        c.baseId = pick('baseId')
-        if (!c.baseId) throw httpError(400, 'Choose or enter the base (project) ID.')
+        // One base, or several: `bases` is a list of {id, title}; the first is the main one (kept in baseId for older code).
+        const raw = body.bases !== undefined ? body.bases : existing?.bases
+        const bases = []
+        if (Array.isArray(raw)) for (const b of raw) {
+          const id = String(b?.id ?? '').trim()
+          if (id && !bases.some((x) => x.id === id)) bases.push({ id, title: String(b?.title ?? id).trim().slice(0, 120) || id })
+        }
+        const main = pick('baseId') || bases[0]?.id || ''
+        if (!main) throw httpError(400, 'Choose or enter the base (project) ID.')
+        if (!/^[\w-]{1,64}$/.test(main) || bases.some((b) => !/^[\w-]{1,64}$/.test(b.id))) throw httpError(400, 'A base ID is letters, numbers, - and _ only.')
+        c.baseId = main
+        if (bases.length) c.bases = [...bases.filter((b) => b.id === main), ...bases.filter((b) => b.id !== main)]
       } else {
         c.headerName = pick('headerName')
       }
@@ -225,5 +246,5 @@ export function createStore({ dataDir, keyMaterial, env }) {
     write(data)
   }
 
-  return { publicList, all, resolve, defaultId, create, update, remove, setDefault, httpError, clean, checkUrl, getSetting, setSetting }
+  return { publicList, all, resolve, defaultId, basesOf, create, update, remove, setDefault, httpError, clean, checkUrl, getSetting, setSetting }
 }

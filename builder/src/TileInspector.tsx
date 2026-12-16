@@ -1,0 +1,92 @@
+import { HexInput } from './chrome'
+import type { Block, ColumnMeta, SSColorRule, TileConfig } from './types'
+import './css/theme.css'
+
+const TILE_EMOJI = ['🎟️', '🖌️', '✨', '🔥', '📦', '📞', '✅', '🏠', '🔁', '⚠️', '🧾', '👥']
+
+/**
+ * A number tile's look and what a click does. Sits under the Summarise / Field controls in the inspector. `pages` are the
+ * app's pages, for "when clicked, open…".
+ */
+export function TileInspector({ block, columns, pages, onChange }: { block: Block; columns: ColumnMeta[]; pages: { id: string; name: string }[]; onChange: (b: Block) => void }) {
+  const t: TileConfig = block.config.tile ?? {}
+  const set = (p: Partial<TileConfig>) => {
+    const next: TileConfig = { ...t, ...p }
+    for (const k of Object.keys(next) as (keyof TileConfig)[]) if (next[k] === undefined || next[k] === '') delete next[k]
+    onChange({ ...block, config: { ...block.config, tile: Object.keys(next).length ? next : undefined } })
+  }
+  const rules = t.colors ?? []
+  const updRule = (i: number, p: Partial<SSColorRule>) => set({ colors: rules.map((r, j) => (j === i ? { ...r, ...p } : r)) })
+  const goto = t.goto
+  const setGoto = (p: { pageId?: string; field?: string; value?: string }) => {
+    const pageId = p.pageId ?? goto?.pageId
+    if (!pageId) { set({ goto: undefined }); return }
+    const field = 'field' in p ? p.field : goto?.filter?.field
+    const value = 'value' in p ? p.value : goto?.filter?.value
+    set({ goto: { pageId, filter: field ? { field, op: 'eq', value: value ?? '' } : undefined } })
+  }
+  const names = columns.map((c) => c.title)
+
+  return (
+    <details className="sect tile-insp" open={!!block.config.tile}>
+      <summary>Tile look and click{block.config.tile ? ' · on' : ''}</summary>
+      <div className="stack">
+        <label>Caption under the number<input value={t.caption ?? ''} placeholder={`e.g. Pieces in storage (default: “${(block.config.agg ?? 'count')}${block.config.field && block.config.agg !== 'count' ? ' of ' + block.config.field : ''}”)`} onChange={(e) => set({ caption: e.target.value || undefined })} /></label>
+        <label>Number colour<HexInput value={t.color} onChange={(v) => set({ color: v })} /></label>
+        <label>Icon beside the number
+          <div className="emojis">
+            <button type="button" className={!t.icon ? 'on' : ''} title="No icon" onClick={() => set({ icon: undefined })}>∅</button>
+            {TILE_EMOJI.map((e) => <button type="button" key={e} className={t.icon === e ? 'on' : ''} onClick={() => set({ icon: e })}>{e}</button>)}
+          </div>
+          <input value={t.icon ?? ''} placeholder="or type any emoji" maxLength={8} onChange={(e) => set({ icon: e.target.value || undefined })} />
+        </label>
+        <div className="frow">
+          <label>Format
+            <select value={t.format ?? ''} onChange={(e) => set({ format: (e.target.value || undefined) as TileConfig['format'] })}>
+              <option value="">Plain</option><option value="number">Number (1,234)</option><option value="currency">Money (€)</option><option value="percent">Percent</option><option value="compact">Short (1.2k)</option>
+            </select>
+          </label>
+          <label>Decimals<input type="number" min={0} max={6} value={t.decimals ?? ''} placeholder="auto" onChange={(e) => set({ decimals: e.target.value === '' ? undefined : Math.max(0, Math.min(6, Math.round(+e.target.value))) })} /></label>
+        </div>
+        <div className="frow">
+          <label>Before<input value={t.prefix ?? ''} placeholder="e.g. €" onChange={(e) => set({ prefix: e.target.value || undefined })} /></label>
+          <label>After<input value={t.suffix ?? ''} placeholder="e.g. pieces" onChange={(e) => set({ suffix: e.target.value || undefined })} /></label>
+        </div>
+        <fieldset><legend>Colour by value</legend>
+          {rules.map((r, i) => (
+            <div className="frow" key={i}>
+              <select value={r.op} aria-label="When" onChange={(e) => updRule(i, { op: e.target.value as SSColorRule['op'] })}>
+                <option value="lt">below</option><option value="lte">at most</option><option value="gt">above</option><option value="gte">at least</option><option value="eq">exactly</option><option value="neq">not</option>
+              </select>
+              <input type="number" step="any" aria-label="Value" value={r.value} onChange={(e) => updRule(i, { value: Number(e.target.value) || 0 })} />
+              <HexInput value={r.color} onChange={(v) => updRule(i, { color: v ?? '' })} />
+              <button type="button" aria-label="Remove rule" onClick={() => set({ colors: rules.filter((_, j) => j !== i).length ? rules.filter((_, j) => j !== i) : undefined })}>✕</button>
+            </div>
+          ))}
+          <button type="button" onClick={() => set({ colors: [...rules, { op: 'gt', value: 0, color: '#16a34a' }] })}>+ Colour rule</button>
+          <small className="hint">The first rule that matches wins. Example: above 20 → red, otherwise the colour above.</small>
+        </fieldset>
+        <fieldset><legend>When clicked</legend>
+          <label>Open page
+            <select value={goto?.pageId ?? ''} onChange={(e) => setGoto({ pageId: e.target.value || undefined })}>
+              <option value="">Nothing happens</option>
+              {pages.map((p) => <option key={p.id} value={p.id}>{p.name}</option>)}
+            </select>
+          </label>
+          {goto?.pageId && (
+            <>
+              <label>…showing only records where
+                <select value={goto.filter?.field ?? ''} onChange={(e) => setGoto({ field: e.target.value || undefined })}>
+                  <option value="">(no filter)</option>
+                  {names.map((n) => <option key={n}>{n}</option>)}
+                </select>
+              </label>
+              {goto.filter?.field && <label>is<input value={goto.filter.value ?? ''} placeholder="this value" onChange={(e) => setGoto({ value: e.target.value })} /></label>}
+              <small className="hint">The filter is applied to the elements on that page whose table has that field.</small>
+            </>
+          )}
+        </fieldset>
+      </div>
+    </details>
+  )
+}

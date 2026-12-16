@@ -27,7 +27,9 @@ On the home screen, **⚙ Settings** (editors only) manages connections:
 
 - **Databases:** NocoDB or Postgres. One is the **default**; a block can use any of them ("Database connection" in its
   properties), so one app can show data from several databases.
-  - **NocoDB:** name, address, API token, base. "Test and load bases" checks the token and lists your bases to pick from.
+  - **NocoDB:** name, address, API token, and the **bases** it covers. "Test and load bases" checks the token and lists your
+    bases; tick one or several (the first ticked is the main one). One token, no second connection: tables from every ticked
+    base appear in the builder's table pickers, grouped by base.
   - **Postgres:** host, port, database, user, password, schema (default `public`), **Secure connection** and, if you like,
     NocoDB-style column names (see *Moving between NocoDB and Postgres*). Tables and views in that schema become tables in
     the builder. Column types are mapped for you: `enum` becomes a select (with its choices),
@@ -182,7 +184,7 @@ real ones when live.
 - [ ] The `appdata` volume is backed up: `sh scripts/backup.sh` (cron it nightly and copy the files off the machine).
 - [ ] NocoDB token and Postgres user are scoped to just the data the apps need (read-only unless editing is wanted).
 - [ ] `docker compose ps` shows **healthy**, and `curl https://your-domain/readyz` returns `{"ok":true}`.
-- [ ] `npm run check` passes after any change (typecheck plus about 185 tests: login, roles, drafts, editing, forms, record buttons, live updates, history, Postgres, throttling, restart, shutdown). The Postgres tests run when `PG_TEST_PORT` points at a test database (see `server/test/pg.test.mjs`).
+- [ ] `npm run check` passes after any change (typecheck plus about 235 tests: login, roles, drafts, editing, forms, record buttons, duplicating, extra days, live updates, history, Postgres, throttling, restart, shutdown). The Postgres tests run when `PG_TEST_PORT` points at a test database (see `server/test/pg.test.mjs`).
 - [ ] `APP_URL=https://your-domain sh scripts/check-deploy.sh` shows no FAIL. To add a person from the command line: `APP_URL=https://your-domain sh scripts/add-user.sh <username> <supervisor|floor> [all|ids]`.
 
 ### What the server does for you
@@ -229,7 +231,7 @@ start without `EDITOR_PASSWORD` unless you set `ALLOW_OPEN=1`.
 - The browser never sees the NocoDB token, Postgres password or n8n header.
 - `/nocodb/*` is **read-only** (GET). Layout writes go through `/api/apps`, which only admins may call; data edits only through `/api/records`, which re-checks connection, block, role and field on every change.
 - `/n8n/*` only forwards webhook calls, not the rest of your n8n.
-- Supervisors and floor staff can only read tables used by pages they can see, and only published apps.
+- Supervisors and floor staff can only read tables used by pages they can see, and only published apps. A calendar's *Details from a main record* hands out only the ticked fields of the main table, through the server.
 
 ## Editing records
 
@@ -242,8 +244,9 @@ Off by default, and deliberately hard to switch on by accident. Editing needs **
 3. **The person is allowed.** Tick Supervisors and/or Floor staff, and/or named people, there. Admins can always edit.
 4. **The field is one you ticked.** In the same Editing section you choose exactly which fields can be edited: a checklist
    for the table, and optionally a **different checklist for the record popup** (for example, let people change the status
-   in the popup but not the price). Text, numbers, checkboxes, dates and single-select dropdowns can be ticked. IDs,
-   pictures, lists, formulas and timestamps are always read only. Turning editing on ticks every eligible field to start
+   in the popup but not the price). Text, numbers, checkboxes, dates, date & times, single-select dropdowns, **pictures /
+   files** (upload, take a photo, remove) and **links to another table** (pick one record) can be ticked. IDs, multi-selects,
+   formulas and created / modified timestamps are always read only. Turning editing on ticks every eligible field to start
    with, so untick what should stay locked. Fields added to the table later start unticked.
 
 **How it looks and works:** an "✎ Editable" chip on the block, a ✎ in the header of editable columns, and a dotted outline
@@ -257,7 +260,7 @@ can't change data while designing); Preview and the real app do.
 needs a single-column primary key to find the record. Every change is appended to `audit.log` in the data folder, with who,
 when, which table and record, and the before and after value of each field.
 
-Not included yet: adding and deleting records, and editing linked records, multi-selects and timestamps.
+Not included yet: deleting records, and editing multi-selects, created / modified timestamps and many-to-many links (a link field is set to one record).
 
 ### Buttons that change a record (no n8n needed)
 
@@ -265,9 +268,18 @@ For a simple change like "Mark as paid" you don't need a workflow. In a block's 
 **+ Button that changes the record**, then:
 
 - **Fields to change:** pick a field and the value it should get when the button is pressed (a dropdown choice, ticked or
-  not, a number, text, or **Today's date** for a date field; leave a value empty to clear the field). Several fields can change at once.
-- **Only when (optional):** for example *Status is New*. On other records the button is greyed out, and the server refuses it too,
-  so a double click or a stale screen can't apply it twice.
+  not, a number, text, **Today's date** for a date field, **Now** for a date & time field, or the record a **link field** should
+  point at; leave a value empty to clear the field). Several fields can change at once.
+- **Ask for a value when pressed (optional):** the button asks one question ("Reason for denying?") and puts the answer in the field
+  you name. Only that one field can be filled this way.
+- **Only when (optional)** and **more conditions:** for example *Status is New* **and** *Qty is not empty*. On other records the button
+  is greyed out, and the server refuses it too, so a double click or a stale screen can't apply it twice.
+- **Then also run an n8n workflow (optional):** after the record is changed, the updated record is sent to a webhook you paste
+  ("Deny + email the customer" in one press).
+- **Then go to the next record (optional):** when pressed in a record popup, the popup moves on to the next record in the list
+  (Load the kiln, Mark neglected… one tap each).
+- **+ Button that copies the record:** makes one new record from the fields you tick (never the id, links, formulas or
+  timestamps) and then applies the values you set, so an extra piece for the same customer starts filled in and "New".
 - **Who may press it:** roles and/or named people (admins always can). People who aren't ticked don't see the button.
 - Like n8n buttons it can sit on table rows / cards, in the record popup, or as an element in the record layout, and in a
   record review's record panel. An optional "Ask before changing" question adds a confirm step.
@@ -276,9 +288,81 @@ For a simple change like "Mark as paid" you don't need a workflow. In a block's 
 app and applies **its** fields and values, so nothing in the page can change other fields or other values. The button is its own
 permission: it works even if "Let people edit records" is off for the block (so you can offer "Mark as paid" without letting
 anyone type in the Status cell). It still needs the connection's **Allow editing**, a single-column primary key, and fields of an
-editable kind (never the ID, pictures, lists, formulas or timestamps). Each press is saved straight to the database, appears in the
+editable kind (never the ID, formulas or timestamps). Each press is saved straight to the database, appears in the
 record's history ("Who changed what") and in the activity log as *Changed a record with the "…" button*, and a refused attempt is
 logged as *Refused*. If the record already has the values, nothing is written.
+
+### Buttons that duplicate a record
+
+Choose **+ Button that duplicates the record** in a **Buttons** section (a table, cards, a record popup, a record review table
+or a calendar table). **What it makes** has two choices:
+
+- **Copies of the record, in this table.** For separate repeat events (the same class on four dates).
+- **Extra days, in a separate table you made.** For one event that runs over several days. The record stays the main one and
+  keeps the money; each extra day is a small row in the other table that links back to it.
+
+Both need:
+
+- **Name field:** the text field each copy or day can be renamed in. Each starts with the original's name.
+- **Date field:** the date or date-time of the record. Copies keep its time of day, also across a clock change.
+- **Other dates that move with it:** tick an end date or deadline to move it by the same number of days.
+- **Money fields:** fields holding prices, sales totals and the like. They start ticked by guessing from their names, so check
+  them. If you add a money field to the table later, tick it here.
+- **Only when** and **Who may press it** work as for the buttons above (admins only until you tick someone).
+
+Pressing the button always shows a **warning about financial information** above a small calendar. Click the days, change any
+names, and press **Create** (at most 60 at a time). They are made together: on Postgres, if the database refuses one, none is kept.
+
+**Copies:** money fields are **left empty** unless the person ticks one in the warning (it then says the reports will count it
+again). Every other field is copied from the original in the database. The database fills in the record number, generated
+columns, created/updated times, and unique codes that have a default. Records in other tables that point at the original are not
+copied, and on NocoDB, Links fields are left empty. A money column that the database requires (and has no default for) must be
+ticked, and the window says so.
+
+**Extra days:** money fields are never copied and cannot be connected. The original's own day is already on the main record, so
+it cannot be picked again. For each other column of your table, choose which field of the record is copied onto each day, or
+leave it empty. The person adding days can change these choices unless you untick **People can change these connections**.
+
+It needs the connection's **Allow editing** and primary keys that number new records by themselves. Each new row appears in its
+history and in the activity log as *Copied a record* (noting any money field that was ticked).
+
+### Making the table for extra days
+
+Make it once in your database, in the **same database** as the events table, with as little in it as you need and **no money
+columns**: a number for the link, a name, a date, and anything that differs per day.
+
+**NocoDB:** create a table (for example *Event days*) with these fields: **Name** (Single line text), **Main event** (Number),
+**Date** (Date), and optionally **Attendees** (Number). Use a plain Number field for *Main event*, not a Links field: it holds
+the main event's Id.
+
+**Postgres:** replace `events` with your events table (and `id` with its key column), and `app_user` with the database user in
+**Settings**:
+
+```sql
+create table event_days (
+  id          serial primary key,
+  main_event  integer not null references events (id) on delete cascade,  -- deleting an event deletes its extra days
+  name        text    not null,
+  date        date    not null,
+  attendees   integer
+);
+grant select, insert, update on event_days to app_user;
+grant usage on sequence event_days_id_seq to app_user;
+```
+
+Then, in the builder:
+
+1. On the events table's **Buttons**, add a duplicate button, set **What it makes** to *Extra days*, and choose the new table.
+   Check the link, name and date columns, the other columns' connections, and the money fields.
+2. On a calendar block, **+ Add a table** and choose the new table, with its date as **Date (start)** and its name as **Title**.
+3. In that table's **Details from a main record**, choose *Main event* as the link column and your events table as the main
+   table, and tick what to show (for example attendees). Leave money unticked.
+4. To press the buttons from the calendar too, add them in the **Buttons** section of the calendar's events table.
+5. **Publish.**
+
+For each value you have a choice: **copy** it onto each day (stored there, can differ per day) or show it **live** from the main
+record (tick it under *Details from a main record*; changes to the main record show at once). The extra days are rows in their
+own table, so a report on the events table still counts each event's money once.
 
 ## Calendar (several tables on one calendar)
 
@@ -292,6 +376,14 @@ logged as *Refused*. If the record already has the values, nothing is written.
   - **Colour rules:** "when Status is Late, border red", which override the above (later rules win).
 
 **Naming and hiding.** Each table on a calendar is a "calendar" with its own **Calendar name**. It starts as the table's own name (before a table is chosen it says "Calendar 1", "Calendar 2"…); type a nickname to replace it, and a nickname you typed is never overwritten when you change the table. **Only the person building the app can set names**; people using the app cannot rename a calendar. Whether people can **hide and show** calendars from the legend is also your choice: the block has a switch (**People can hide/show calendars from the legend**, off for newly added calendar blocks; apps built earlier keep working as they did, with it on) and each calendar has its own **People can hide/show this calendar** switch, so you can lock one calendar always visible while others can be toggled. Both must be on for a calendar to be hideable. A person's hide/show choice lasts until the page is reloaded.
+
+**Buttons on entries.** Each calendar table has its own **Buttons** section (change the record, duplicate it, or n8n). They
+appear in the popup when someone clicks an entry.
+
+**Details from a main record.** For rows that point at a main record (such as extra days of an event): choose the column
+holding the main record's number, the main table, and the fields to show. They appear on the entry's tooltip, in the Agenda and
+in its popup, read live. The server reads the main table and sends **only the ticked fields**, so people need no access to that
+table and do not get the rest of it. A field that looks like money is marked, and anyone who sees the calendar sees what you tick.
 
 People using the app get **Month / Week / Agenda**, a legend (click a calendar to hide or show it, where you allowed it), "+N more" on busy days, multi-day entries that span their days, and a click on any entry opens that record. It live-updates like other blocks (each table is watched separately).
 
@@ -360,7 +452,7 @@ How it behaves: the form checks required fields, numbers (whole numbers where th
 
 Safety: the **server** decides, not the page. It only accepts the fields the form lists (a page that tries to send another field, an id, or a different value for a hidden field is refused), re-checks required fields and types, and re-checks who is signed in. On the builder canvas the button is switched off; use **Preview** or **Open app** to submit.
 
-Good to know: forms can fill in text, long text, email, link, phone, numbers, money, percent, rating, year, tick boxes, dates and drop-down (single choice) fields. Pictures, multiple choice, date-times, links to other tables, formulas and the id cannot be filled in from a form yet.
+Good to know: forms can fill in text, long text, email, link, phone, numbers, money, percent, rating, year, tick boxes, dates, **date & times** (default "Now"), drop-down (single choice) fields, **pictures / files** (several at once; tick *Open the camera straight away on phones* for a camera-first field) and **links to another table** (a search box that picks one record). Number and text fields can offer a **barcode / QR scanner** (tick it on the field; it uses the phone's camera where the browser supports it). Multiple choice, formulas and the id cannot be filled in from a form. Files go through this server to NocoDB's own file store, under the same rules as the form (who may add records, which fields), at most 10 files of 10 MB per upload.
 
 ## Super sum (a KPI worked out from several tables)
 
@@ -504,7 +596,35 @@ Layout schema v1: `{version, name, pages:[{id,name,blocks:[…]}], popupViews}`.
   small labels in the scrolling row of pages.
 - **+ Add element** (bottom left) opens a grouped menu. Drag an element by its handle to reorder it.
 
-**Elements:** Data: Grid, Kanban, Gallery, Number, Bar chart. Design: Text, Divider, Button (n8n).
+**Elements:** Data: Grid, Kanban, Gallery, Number, Bar chart, Calendar, Super sum, Record review, **Timeline** (records as bars over
+the days of a week, two weeks or a month; start and end date fields, one row per group or packed lanes, colours from a select
+field). Input: Form. Design: Text (**Markdown**: headings, bold, lists, links, plus an info / warning / success **callout** style),
+Divider, Button (n8n), **Editor notes** (a sticky note only people editing the app see; it never reaches staff or Preview).
+
+**App theme:** the app's icon tile → **Theme…** sets the background, panel, border, primary, accent, text and muted colours
+(any hex, not just the swatches), heading and body fonts from a Google Fonts list, corner radius, a logo picture, light / dark /
+follow-the-device mode and "stack elements on phones". Everything is applied as CSS variables on the app frame, so blocks,
+popups and buttons follow it; an app with no theme looks exactly as before.
+
+**Number tiles:** counted **on the server** (NocoDB's count route, Postgres `count(*)`) so the row limit never caps a count; a
+caption instead of "count", a colour, an icon, colour rules by value, a number / money / percent / short format, and **click-through**:
+tapping the tile opens a page you choose with a filter (e.g. Stage = Painted) applied to the blocks there that have that field.
+Tiles show a loading state instead of 0 while the first numbers arrive.
+
+**Kanban:** cards can be **dragged between columns** when Editing is on for the group-by field (the server checks the same
+rules; a failed save puts the card back). Column order and hidden columns are set in Properties; empty columns are kept; headers
+take the option's own colour from NocoDB and show a count. **Grid and Gallery** can **group by** a field (collapsible groups
+with counts). **Bulk select** (tick it on in Properties) adds tick boxes to rows and cards and a bar with the block's buttons,
+which run on every ticked record one after another (records a button's conditions rule out are skipped and counted).
+Grids can **freeze the first column**. Single-select badges use NocoDB's option colours.
+
+**Fixed filters** now offer *is within* (today, yesterday, tomorrow, this / next week, past 7 / 30 days, this month, up to today,
+today onwards), *is ticked* / *is not ticked*, *is any of* / *is none of* (tick several choices) and **"or" groups** (any one of
+a few filters). They are turned into NocoDB's own filter code, so the database does the work before rows are loaded.
+
+**Several bases, one token:** a NocoDB connection can cover more than one base (Settings → the connection → *Test and load bases*,
+then tick every base). Table pickers group tables by base, and a block whose table is not in the list still shows that table's
+name (never "— choose —"), so a save cannot wipe it.
 
 **Data source:** choose a table, optionally a NocoDB **view** (it keeps its filters and sort), plus extra filters
 written in plain English ("is", "contains", "is greater than", "is empty"…) and a sort.
@@ -540,10 +660,14 @@ border-radius: 16px;
 **Pictures (Attachment fields):** shown as thumbnails in grid cells (small/medium/large per column), as cover pictures on
 Kanban cards, as the picture in Gallery cards (with a count when there are several), and in record popups as
 **thumbnails, carousel or hero**, like Airtable. Clicking any picture opens a full-size viewer with arrows. Pictures are
-served through the app server so your NocoDB token stays private. (Uploading new pictures needs record editing, which isn't built yet.)
+served through the app server so your NocoDB token stays private. With editing on for a picture field, people can add pictures
+(or take one with the phone's camera) and remove them in grids and popups; files are sent through this server to NocoDB's file store.
 
-**Record popup:** drag and resize fields and buttons on a 12-column grid like Airtable. Add **Heading, Text, Divider and
-Picture** elements too. Text can include `{Field name}` to insert a value (e.g. `Order for {Customer}`). Save a layout as a
+**Record popup:** an Airtable-like header: the title field large with the record's buttons beside it, sticky while you scroll
+(turn it off per layout), **‹ ›** to step through the records of the list (← → keys too). Fields can be *extra large*; a field
+that is not in the table yet shows its name in grey in the editor and Preview, and nothing in the finished app. Link fields show
+the linked record's name and, with editing on, a search box to pick another. Drag and resize fields and buttons on a 12-column
+grid like Airtable. Add **Heading, Text, Divider and Picture** elements too. Text can include `{Field name}` to insert a value (e.g. `Order for {Customer}`). Save a layout as a
 **reusable popup view** and pick it from any block (editing it updates every block that uses it; "Detach copy" makes a
 private copy). Views are per-schema: fields missing from another table show as blank.
 
@@ -584,9 +708,7 @@ Browsers never connect to the database; they only talk to this app.
 
 ## Not built yet
 
-- Adding and deleting records (editing existing ones is done).
-- Sidebar sections, rename/reorder/hide pages, page-to-page links (planned next; the app sidebar is a flat list).
-- Calendar, timeline and form elements.
+- Deleting records (adding is done with forms and copy buttons; editing existing ones is done).
 - Password changes by people themselves, and "current user" filters.
-- GUI options for kanban/gallery/charts beyond the basics; free x/y positioning of blocks on a page.
+- Conditional (show-when) fields in forms; line, pie and donut charts; free x/y positioning of blocks on a page.
 - The old Flutter runtime was removed.

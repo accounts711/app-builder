@@ -214,3 +214,104 @@ test('postgres: changes made directly in the database reach open screens at the 
   ac.abort()
   await db.query(`UPDATE ${SCHEMA}.orders SET qty = 5 WHERE id = 2`)
 })
+
+for (const m of modes) {
+  test(`postgres (${m.label}): a duplicate button copies a record in the database, changing only the name and chosen dates`, opts, async () => {
+    const conn = m.id(), table = `dup_${conn === 'env-postgres' ? 'plain' : 'titled'}`, t = `${SCHEMA}.${table}`
+    const f = conn === 'env-postgres' ? { Name: 'class_name', Starts: 'starts', Ends: 'ends', Local: 'local_at', Seats: 'seats', Price: 'price' } : { Name: 'Class Name', Starts: 'Starts', Ends: 'Ends', Local: 'Local At', Seats: 'Seats', Price: 'Price' }
+    await db.query(`CREATE TABLE ${t} (id serial PRIMARY KEY, class_name text NOT NULL, starts timestamptz, ends date, due date, local_at timestamp, seats integer, price numeric(8,2), tags text[], extra jsonb, room varchar(20),
+      booked boolean DEFAULT true, code uuid NOT NULL DEFAULT gen_random_uuid() UNIQUE, ref_no integer GENERATED ALWAYS AS IDENTITY, doubled integer GENERATED ALWAYS AS (seats * 2) STORED,
+      created_at timestamptz NOT NULL DEFAULT now(), updated_at timestamptz, created_by text, nc_order numeric, UNIQUE (class_name, starts))`)
+    try {
+      await db.query(`INSERT INTO ${t} (class_name, starts, ends, due, local_at, seats, price, tags, extra, room, booked, created_at, updated_at, created_by, nc_order)
+        VALUES ('Wheel', '2026-10-20 10:00 Europe/Dublin', '2026-10-21', '2026-10-13', '2026-10-20 18:30', 8, 45.50, '{a,b}', '{"k":[1,2]}', 'A', false, '2026-01-01', '2026-01-01', 'someone', 1)`)
+      const button = { id: 'dup', kind: 'duplicate', label: 'Duplicate', webhook: '', copy: { nameField: f.Name, dateField: f.Starts, moveFields: [f.Ends, f.Local] } }
+      const full = { ...button, id: 'only', onlyWhen: { field: f.Seats, op: 'is', value: '99' } }
+      const pub = await admin('PUT', '/api/apps', { mode: 'publish', layout: { version: 2, name: 'PG copies ' + m.label, pages: [{ id: 'p', name: 'P', blocks: [{ id: 'd' + conn, type: 'grid', title: 'Classes', span: 12, connectionId: conn, tableId: table, config: { actions: [button, full] } }] }], popupViews: [] } })
+      assert.equal(pub.status, 200, pub.text)
+      const send = (copies, extra) => admin('POST', '/api/records/duplicate', { appId: pub.json.rowId, blockId: 'd' + conn, buttonId: 'dup', key: 1, timeZone: 'Europe/Dublin', copies, ...extra })
+      const count = async () => Number((await db.query(`SELECT count(*) AS n FROM ${t}`)).rows[0].n)
+
+      // all the copies or none: the second one here breaks a unique rule of the table
+      const clash = await send([{ date: '2026-12-01', name: 'Same' }, { date: '2026-12-01', name: 'Same' }])
+      assert.equal(clash.status, 409, clash.text); assert.equal(await count(), 1)
+      assert.equal((await send([{ date: '2026-12-01', name: 'x' }], { buttonId: 'only' })).status, 409)
+      assert.equal((await send([{ date: '2026-12-01', name: 'x' }], { key: 999 })).status, 404)
+      assert.equal(await count(), 1)
+
+      const done = await send([{ date: '2026-11-03', name: "Wheel B's" }, { date: '2026-11-10', name: 'Wheel C' }])
+      assert.equal(done.status, 200, done.text); assert.equal(done.json.created, 2)
+      const rows = (await db.query(`SELECT *, to_char(starts AT TIME ZONE 'Europe/Dublin', 'YYYY-MM-DD HH24:MI') AS s, to_char(ends, 'YYYY-MM-DD') AS e, to_char(due, 'YYYY-MM-DD') AS d,
+        to_char(local_at, 'YYYY-MM-DD HH24:MI') AS l, created_at > '2026-06-01' AS fresh, updated_at > '2026-06-01' AS touched, to_char(updated_at, 'YYYY') AS uy FROM ${t} ORDER BY id`)).rows
+      const [orig, b, c] = [rows[0], rows.at(-2), rows.at(-1)]
+      assert.deepEqual([b.class_name, b.s, b.e, b.l, b.d], ["Wheel B's", '2026-11-03 10:00', '2026-11-04', '2026-11-03 18:30', '2026-10-13']) // 10:00 stays 10:00 after the clocks go back
+      assert.deepEqual([c.class_name, c.s, c.e, c.l], ['Wheel C', '2026-11-10 10:00', '2026-11-11', '2026-11-10 18:30'])
+      for (const r of [b, c]) {
+        assert.deepEqual([r.seats, r.price, r.tags, r.extra, r.room, r.booked, r.doubled], [8, null, ['a', 'b'], { k: [1, 2] }, 'A', false, 16]) // money is left empty
+        assert.notEqual(r.code, orig.code); assert.notEqual(r.ref_no, orig.ref_no); assert.notEqual(r.id, orig.id)
+        assert.deepEqual([r.fresh, r.touched, r.created_by, r.nc_order], [true, true, null, null])
+      }
+      assert.deepEqual([orig.class_name, orig.s, orig.e, orig.created_by, orig.price], ['Wheel', '2026-10-20 10:00', '2026-10-21', 'someone', '45.50'])
+
+      assert.deepEqual((await admin('POST', '/api/records/duplicate/plan', { appId: pub.json.rowId, blockId: 'd' + conn, buttonId: 'dup', key: 1 })).json, { money: [f.Price] })
+      assert.equal((await send([{ date: '2026-12-02', name: 'x' }], { keepMoney: [f.Seats] })).status, 400)
+      assert.equal((await send([{ date: '2026-12-02', name: 'With price' }], { keepMoney: [f.Price] })).status, 200)
+      assert.equal((await db.query(`SELECT price FROM ${t} WHERE class_name = 'With price'`)).rows[0].price, '45.50')
+      // a money column the database insists on is not silently filled in: the person is told to tick it
+      await db.query(`UPDATE ${t} SET price = 45.50 WHERE price IS NULL`)
+      await db.query(`ALTER TABLE ${t} ALTER COLUMN price SET NOT NULL`)
+      const must = await send([{ date: '2026-12-03', name: 'x' }])
+      assert.equal(must.status, 400, must.text); assert.match(must.json.error, /Tick it/)
+    } finally { await db.query(`DROP TABLE IF EXISTS ${t}`) }
+  })
+}
+
+for (const m of modes) {
+  test(`postgres (${m.label}): extra days go into their own table, linked to the main record, without its money`, opts, async () => {
+    const conn = m.id(), plain = conn === 'env-postgres', tag = plain ? 'plain' : 'titled'
+    const mainTable = `ev_main_${tag}`, dayTable = `ev_days_${tag}`, mt = `${SCHEMA}.${mainTable}`, dt = `${SCHEMA}.${dayTable}`
+    const f = plain ? { Title: 'title', Starts: 'starts', Ends: 'ends', Seats: 'seats', Room: 'room', Price: 'price', Sales: 'sales_total', Link: 'main_event', Name: 'name', Date: 'date', Attendees: 'attendees', Until: 'until' }
+      : { Title: 'Title', Starts: 'Starts', Ends: 'Ends', Seats: 'Seats', Room: 'Room', Price: 'Price', Sales: 'Sales Total', Link: 'Main Event', Name: 'Name', Date: 'Date', Attendees: 'Attendees', Until: 'Until' }
+    await db.query(`CREATE TABLE ${mt} (id serial PRIMARY KEY, title text NOT NULL, starts timestamptz, ends date, seats integer, room varchar(10), price numeric(8,2), sales_total numeric)`)
+    await db.query(`CREATE TABLE ${dt} (id serial PRIMARY KEY, main_event integer NOT NULL REFERENCES ${mt}(id), name text NOT NULL, date date NOT NULL, attendees integer, room varchar(10), until date, created_at timestamptz, updated_at timestamptz DEFAULT now(), UNIQUE (main_event, date))`)
+    try {
+      await db.query(`INSERT INTO ${mt} (title, starts, ends, seats, room, price, sales_total) VALUES ('Fair', '2026-10-24 10:00 Europe/Dublin', '2026-10-24', 40, 'Hall', 12, 480), ('Other', NULL, NULL, 1, 'X', 99, 99)`)
+      const days = { connectionId: conn, tableId: dayTable, linkField: f.Link, nameField: f.Name, dateField: f.Date, connect: { [f.Attendees]: f.Seats, [f.Until]: f.Ends } }
+      const button = { id: 'add', kind: 'duplicate', label: 'Add days', webhook: '', copy: { nameField: f.Title, dateField: f.Starts, moveFields: [f.Ends], days } }
+      const grid = { id: 'e' + conn, type: 'grid', title: 'Events', span: 12, connectionId: conn, tableId: mainTable, config: { actions: [button] } }
+      const src = { id: 's', label: 'Days', connectionId: conn, tableId: dayTable, startField: f.Date, fill: { mode: 'fixed' }, border: { mode: 'none' }, text: { mode: 'auto' }, linked: { linkField: f.Link, connectionId: conn, tableId: mainTable, fields: [f.Title, f.Seats] } }
+      const cal = { id: 'c' + conn, type: 'calendar', title: 'Cal', span: 12, config: { calendar: { sources: [src] } } }
+      const pub = await admin('PUT', '/api/apps', { mode: 'publish', layout: { version: 2, name: 'PG days ' + m.label, pages: [{ id: 'p', name: 'P', blocks: [grid, cal] }], popupViews: [] } })
+      assert.equal(pub.status, 200, pub.text)
+      const call = (path, extra) => admin('POST', path, { appId: pub.json.rowId, blockId: grid.id, buttonId: 'add', key: 1, timeZone: 'Europe/Dublin', ...extra })
+      const add = (copies, extra) => call('/api/records/duplicate', { copies, ...extra })
+      const all = async () => (await db.query(`SELECT main_event, name, to_char(date, 'YYYY-MM-DD') AS d, attendees, room, to_char(until, 'YYYY-MM-DD') AS u, created_at IS NOT NULL AS stamped FROM ${dt} ORDER BY id`)).rows
+
+      const plan = await call('/api/records/duplicate/plan', {})
+      assert.equal(plan.status, 200, plan.text)
+      assert.deepEqual(plan.json.money, [f.Price, f.Sales])
+      const room = plan.json.days.targets.find((t) => t.field === f.Room)
+      assert.ok(room.options.includes(f.Room) && room.options.includes(f.Title) && !room.options.includes(f.Price))
+
+      assert.equal((await add([{ date: '2026-10-25', name: 'x' }], { connect: { [f.Attendees]: f.Sales } })).status, 400)
+      const twice = await add([{ date: '2026-10-25', name: 'a' }, { date: '2026-10-25', name: 'b' }]) // the table's own rule: one row per day
+      assert.equal(twice.status, 409, twice.text)
+      assert.deepEqual(await all(), [])
+
+      const done = await add([{ date: '2026-10-25', name: 'Fair day 2' }, { date: '2026-10-26', name: "Fair's last day" }])
+      assert.equal(done.status, 200, done.text); assert.equal(done.json.created, 2); assert.equal(done.json.keys.length, 2)
+      assert.deepEqual(await all(), [
+        { main_event: 1, name: 'Fair day 2', d: '2026-10-25', attendees: 40, room: null, u: '2026-10-25', stamped: true },
+        { main_event: 1, name: "Fair's last day", d: '2026-10-26', attendees: 40, room: null, u: '2026-10-26', stamped: true },
+      ])
+      assert.equal((await add([{ date: '2026-10-27', name: 'With room' }], { connect: { [f.Room]: f.Room } })).status, 200)
+      assert.deepEqual((await all()).at(-1), { main_event: 1, name: 'With room', d: '2026-10-27', attendees: null, room: 'Hall', u: null, stamped: true })
+      assert.equal(Number((await db.query(`SELECT count(*) AS n FROM ${mt}`)).rows[0].n), 2) // the main table gained nothing
+      assert.equal(Number((await db.query(`SELECT sum(sales_total) AS s FROM ${mt} WHERE id = 1`)).rows[0].s), 480)
+
+      const linked = await admin('POST', '/api/records/linked', { appId: pub.json.rowId, blockId: cal.id, sourceId: 's', keys: ['1', '999', "1' OR '1'='1"] })
+      assert.equal(linked.status, 200, linked.text)
+      assert.deepEqual(linked.json, { fields: [f.Title, f.Seats], records: { 1: { [f.Title]: 'Fair', [f.Seats]: 40 } } })
+    } finally { await db.query(`DROP TABLE IF EXISTS ${dt}`); await db.query(`DROP TABLE IF EXISTS ${mt}`) }
+  })
+}

@@ -15,6 +15,7 @@ import { callAllowed, identityHeaders, injectShim, messagePage, normPath, portal
 import { createUsers } from './users.mjs'
 import { appOpens, forget, listAllows, pageAllows, scrubFor, tidyAccess } from './access.mjs'
 import { createAudit, KIND_GROUPS, toCsv } from './audit.mjs'
+import { dayTargets, fits, moneyFields, nocoCopies, nocoDays, readConnect, readCopies, readDays, readKeep, readSetup, safeZone } from './duplicate.mjs'
 import { fetchNocoHistory, mergeHistory } from './nocoaudit.mjs'
 
 const here = dirname(fileURLToPath(import.meta.url))
@@ -349,6 +350,15 @@ function tablesOf(apps) {
   return set
 }
 
+/** Tables whose changes a person's screen may be told about: those it reads, plus main tables a calendar shows details from. */
+function watchableBy(apps) {
+  const set = tablesOf(apps)
+  const def = store.defaultId('database')
+  for (const a of apps) for (const pg of a.layout.pages) for (const b of pg.blocks ?? [])
+    for (const s of b.config?.calendar?.sources ?? []) if (s?.linked?.tableId) set.add(`${s.connectionId || def}|${s.linked.tableId}`)
+  return set
+}
+
 /** Settings > "Test connection": checks the address and credentials, and lists NocoDB bases to choose from. */
 async function probe(body) {
   const saved = body.id ? store.all().find((c) => c.id === body.id) : undefined
@@ -376,14 +386,18 @@ async function probe(body) {
       if (r.status === 401 || r.status === 403) return { ok: false, message: 'NocoDB rejected the token. Check it and try again.' }
       if (!r.ok) return { ok: false, message: `NocoDB answered ${r.status}. Check the address.` }
       const bases = ((await r.json()).list ?? []).map((b) => ({ id: b.id, title: b.title }))
-      const baseId = body.baseId || saved?.baseId
-      if (baseId) {
-        const t = await get(`/api/v2/meta/bases/${encodeURIComponent(baseId)}/tables`, { 'xc-token': secret })
-        if (!t.ok) return { ok: false, message: `Connected, but the base “${baseId}” was not found (${t.status}).`, bases }
-        const n = ((await t.json()).list ?? []).length
-        return { ok: true, message: `Connected. The base has ${n} table${n === 1 ? '' : 's'}.`, bases }
+      const chosen = [...new Set([body.baseId || saved?.baseId, ...(Array.isArray(body.bases) ? body.bases : saved?.bases ?? []).map((b) => b?.id)].filter(Boolean))]
+      if (chosen.length) {
+        const counts = []
+        for (const baseId of chosen) {
+          const t = await get(`/api/v2/meta/bases/${encodeURIComponent(baseId)}/tables`, { 'xc-token': secret })
+          if (!t.ok) return { ok: false, message: `Connected, but the base “${baseId}” was not found (${t.status}).`, bases }
+          counts.push(((await t.json()).list ?? []).length)
+        }
+        const n = counts.reduce((a, b) => a + b, 0)
+        return { ok: true, message: chosen.length === 1 ? `Connected. The base has ${n} table${n === 1 ? '' : 's'}.` : `Connected. The ${chosen.length} bases have ${n} tables between them.`, bases }
       }
-      return { ok: true, message: `Connected. Found ${bases.length} base${bases.length === 1 ? '' : 's'}. Pick one below.`, bases }
+      return { ok: true, message: `Connected. Found ${bases.length} base${bases.length === 1 ? '' : 's'}. Pick one or more below.`, bases }
     }
     const headerName = body.headerName ?? saved?.headerName
     const r = await get('/healthz', headerName && secret ? { [headerName]: secret } : {})
@@ -399,12 +413,29 @@ async function probe(body) {
 // block, the database connection has "Allow editing" on, and the field is an ordinary editable field.
 const TEXTY = ['SingleLineText', 'LongText', 'Email', 'URL', 'PhoneNumber']
 const NUMERIC = ['Number', 'Decimal', 'Currency', 'Percent', 'Rating', 'Year']
-const EDITABLE_UIDT = new Set([...TEXTY, ...NUMERIC, 'Checkbox', 'Date', 'SingleSelect'])
+const EDITABLE_UIDT = new Set([...TEXTY, ...NUMERIC, 'Checkbox', 'Date', 'DateTime', 'SingleSelect'])
+/** Link fields (NocoDB calls them LinkToAnotherRecord or Links): set through NocoDB's links API, one linked record at a time. */
+const isLink = (col) => col.uidt === 'LinkToAnotherRecord' || col.uidt === 'Links'
+/** Fields a person may change through a block, a popup, a form or a button: ordinary values, pictures / files, and links. */
+const changeable = (col) => EDITABLE_UIDT.has(col.uidt) || col.uidt === 'Attachment' || isLink(col)
 
 async function tableColumns(conn, table) {
   if (conn.type === 'postgres') return pgdb.columns(conn, table)
   const res = await nc(conn, `/api/v2/meta/tables/${encodeURIComponent(table)}`)
-  return (res.columns ?? []).map((c) => ({ name: c.title, uidt: c.uidt, pk: !!c.pk, options: c.colOptions?.options?.map((o) => o.title) }))
+  return (res.columns ?? []).map((c) => ({
+    name: c.title, uidt: c.uidt, pk: !!c.pk, id: c.id, options: c.colOptions?.options?.map((o) => o.title),
+    linkTo: c.colOptions?.fk_related_model_id, linkType: c.colOptions?.type, pv: !!c.pv,
+  }))
+}
+
+/** "today" for a date field and "now" for a date-time field, as the server's clock has them. */
+const todayLocal = () => { const d = new Date(), p = (n) => String(n).padStart(2, '0'); return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}` }
+const nowIso = () => new Date().toISOString()
+const relativeValue = (col, v) => {
+  const s = String(v ?? '').trim().toLowerCase()
+  if (col.uidt === 'Date' && s === 'today') return todayLocal()
+  if (col.uidt === 'DateTime' && (s === 'now' || s === 'today')) return nowIso()
+  return v
 }
 
 function coerce(col, v) {
@@ -419,6 +450,20 @@ function coerce(col, v) {
   if (col.uidt === 'Date') {
     if (v === null || v === '') return null
     if (!/^\d{4}-\d{2}-\d{2}$/.test(String(v))) throw fail(400, 'Use a date like 2026-11-09.')
+    return String(v)
+  }
+  if (col.uidt === 'DateTime') {
+    if (v === null || v === '') return null
+    const s = String(v).trim()
+    if (!/^\d{4}-\d{2}-\d{2}([T ]\d{2}:\d{2}(:\d{2}(\.\d+)?)?(Z|[+-]\d{2}:?\d{2})?)?$/.test(s) || Number.isNaN(Date.parse(s))) throw fail(400, 'Use a date and time like 2026-11-09 14:30.')
+    // With a time zone (what the browser sends): the exact moment, as ISO. Without one: wall-clock time, as typed.
+    if (/(Z|[+-]\d{2}:?\d{2})$/.test(s)) return new Date(s).toISOString()
+    return s.length === 10 ? `${s} 00:00:00` : s.replace('T', ' ') + (s.length === 16 ? ':00' : '')
+  }
+  if (isLink(col)) { // the key of the one record to link (or nothing): checked and applied by setLink
+    if (v === null || v === '') return null
+    if (typeof v === 'object') v = v.Id ?? v.id ?? v.key ?? null
+    if (v === null || !/^[\w-]{1,64}$/.test(String(v))) throw fail(400, `“${col.name}” needs the record to link to.`)
     return String(v)
   }
   if (col.uidt === 'SingleSelect') {
@@ -469,7 +514,7 @@ async function openLive(req, res, who, url) {
   const ip = clientIp(req)
   if ((liveStreams.get(ip) ?? 0) >= 30) return json(res, 429, { error: 'Too many live connections from this address.' })
   const keys = [...new Set(url.searchParams.getAll('w'))].slice(0, 60)
-  const visible = who.user ? tablesOf(visibleTo(who.user, publishedOnly(await allApps()))) : undefined // the same rule as reading the data
+  const visible = who.user ? watchableBy(visibleTo(who.user, publishedOnly(await allApps()))) : undefined // a signal only says "changed"
   const subs = []
   for (const k of keys) {
     const i = k.indexOf('|')
@@ -497,6 +542,26 @@ async function openLive(req, res, who, url) {
 /** Who to name in the log: the person's username, or "admin" for the shared admin password. */
 const whoName = (who) => who?.user?.username ?? (who?.role === 'editor' ? 'admin' : who?.role ?? 'unknown')
 
+/**
+ * What may be edited through a block, and by whom. A grid / kanban / gallery block has one table and its own rules. A record
+ * review block holds several tables: the edit names the table (sourceId) and that table's own rules apply (its record panel only).
+ * A calendar's entries open the same popup, so its sources can be edited too (same fields and roles as a grid block would have).
+ */
+function editRuleFor(block, body, where) {
+  const cfg = block.config ?? {}
+  if (body.sourceId !== undefined && body.sourceId !== null) {
+    const src = ((block.type === 'review' ? cfg.review?.sources : block.type === 'calendar' ? cfg.calendar?.sources : undefined) ?? []).find((s) => s && s.id === String(body.sourceId))
+    if (!src) throw fail(404, 'That table was not found in this block (it may have been changed or removed).')
+    if (!src.tableId) throw fail(400, 'That table has not been chosen yet.')
+    return { editable: !!src.editable, roles: src.editRoles ?? [], chosen: Array.isArray(src.editFields) ? src.editFields : [], legacyLocked: new Set(), tableId: src.tableId, connectionId: src.connectionId, label: `${block.title} · ${src.label ?? ''}`.trim(), where: 'record' }
+  }
+  const chosen = where === 'popup' ? (cfg.popupEditFields ?? cfg.editFields) : cfg.editFields
+  return { editable: !!cfg.editable, roles: cfg.editRoles ?? [], chosen, legacyLocked: new Set((cfg.columns ?? []).filter((c) => c.readOnly).map((c) => c.field)), tableId: block.tableId, connectionId: block.connectionId, label: block.title, where }
+}
+
+/** Values as the activity log keeps them: pictures and linked records by name, not as whole objects. */
+const brief = (v) => (Array.isArray(v) ? v.map(brief) : v && typeof v === 'object' ? (v.title ?? v.Title ?? v.name ?? v.Id ?? JSON.stringify(v).slice(0, 80)) : v ?? null)
+
 async function editRecord(who, body) {
   if (!['editor', 'supervisor', 'floor'].includes(who.role)) throw fail(403, 'You cannot edit records.')
   const { appId, blockId, key, changes } = body ?? {}
@@ -505,19 +570,8 @@ async function editRecord(who, body) {
   if (key === undefined || key === null || key === '') throw fail(400, 'Missing record.')
   const found = await findBlock(who, Number(appId), String(blockId))
   if (!found) throw fail(404, 'That block was not found (it may have been changed or removed).')
-  const { block } = found, cfg = block.config ?? {}
-  // What may be edited, and by whom. A grid / kanban / gallery block has one table and its own rules. A record review block
-  // holds several tables: the edit names the table (sourceId) and that table's own rules apply (its record panel only).
-  let rule
-  if (body.sourceId !== undefined && body.sourceId !== null) {
-    const src = block.type === 'review' ? (cfg.review?.sources ?? []).find((s) => s && s.id === String(body.sourceId)) : undefined
-    if (!src) throw fail(404, 'That table was not found in this block (it may have been changed or removed).')
-    if (!src.tableId) throw fail(400, 'That table has not been chosen yet.')
-    rule = { editable: !!src.editable, roles: src.editRoles ?? [], chosen: Array.isArray(src.editFields) ? src.editFields : [], legacyLocked: new Set(), tableId: src.tableId, connectionId: src.connectionId, label: `${block.title} · ${src.label ?? ''}`.trim(), where: 'record' }
-  } else {
-    const chosen = where === 'popup' ? (cfg.popupEditFields ?? cfg.editFields) : cfg.editFields
-    rule = { editable: !!cfg.editable, roles: cfg.editRoles ?? [], chosen, legacyLocked: new Set((cfg.columns ?? []).filter((c) => c.readOnly).map((c) => c.field)), tableId: block.tableId, connectionId: block.connectionId, label: block.title, where }
-  }
+  const { block } = found
+  const rule = editRuleFor(block, body, where)
   if (!rule.editable) throw fail(403, 'Editing is not turned on for this block.')
   if (who.role !== 'editor' && !listAllows(rule.roles, who)) throw fail(403, 'You are not allowed to edit here.')
   const conn = store.resolve('database', rule.connectionId)
@@ -533,27 +587,168 @@ async function editRecord(who, body) {
   // every editable field except columns marked read-only.
   const allowedField = (f) => (Array.isArray(rule.chosen) ? rule.chosen.includes(f) : !rule.legacyLocked.has(f))
 
-  const clean = {}
+  const clean = {}, links = {}, pictures = {}
   for (const [field, value] of Object.entries(changes)) {
     const col = cols.find((c) => c.name === field)
     if (!col) throw fail(400, `Unknown field “${field}”.`)
-    if (col.pk || !EDITABLE_UIDT.has(col.uidt) || !allowedField(field)) throw fail(403, `“${field}” cannot be edited${rule.where === 'popup' ? ' in the popup' : rule.where === 'record' ? ' in the record panel' : ' here'}.`)
-    clean[field] = coerce(col, value)
+    if (col.pk || !changeable(col) || !allowedField(field)) throw fail(403, `“${field}” cannot be edited${rule.where === 'popup' ? ' in the popup' : rule.where === 'record' ? ' in the record panel' : ' here'}.`)
+    if (isLink(col)) { if (conn.type === 'postgres') throw fail(400, 'Link fields can only be set on NocoDB connections.'); links[field] = coerce(col, value) }
+    else if (col.uidt === 'Attachment') { if (conn.type === 'postgres') throw fail(400, 'Pictures and files can only be added on NocoDB connections.'); pictures[field] = readAttachmentChange(value) }
+    else clean[field] = coerce(col, value)
   }
 
   let before, after
   if (conn.type === 'postgres') ({ before, after } = await pgdb.updateRecord(conn, table, keyCol, key, clean))
   else {
     const rec = `/api/v2/tables/${encodeURIComponent(table)}/records`
-    before = await nc(conn, `${rec}/${encodeURIComponent(String(key))}`)
-    await nc(conn, rec, { method: 'PATCH', body: JSON.stringify({ [keyCol]: key, ...clean }) })
+    before = await nc(conn, `${rec}/${encodeURIComponent(String(key))}`).catch(recordGone)
+    for (const [f, change] of Object.entries(pictures)) clean[f] = applyAttachmentChange(before[f], change, table, f)
+    if (Object.keys(clean).length) await nc(conn, rec, { method: 'PATCH', body: JSON.stringify({ [keyCol]: key, ...clean }) })
+    for (const [f, target] of Object.entries(links)) await setLink(conn, table, cols.find((c) => c.name === f), key, target)
     after = await nc(conn, `${rec}/${encodeURIComponent(String(key))}`)
   }
   const diff = {}
-  for (const f of Object.keys(clean)) diff[f] = { from: before?.[f] ?? null, to: after?.[f] ?? null }
+  for (const f of [...Object.keys(clean), ...Object.keys(links)]) diff[f] = { from: brief(before?.[f]), to: brief(after?.[f]) }
   audit({ kind: 'record', action: 'edit', who: whoName(who), role: who.role, app: found.app, block: rule.label, connection: conn.name, connectionId: conn.id, table, key, changes: diff })
   live.bump(conn.id, table) // everyone looking at this table sees it now
   return { row: after }
+}
+
+/**
+ * Pictures and files. The browser never writes an attachment field itself: it uploads files through /api/records/upload (below),
+ * gets an upload id, and names that id in the change ({ upload: id }); the server puts the files NocoDB gave back into the field.
+ * { remove: [titles] } takes files off a record; null or '' clears the field.
+ */
+const uploads = new Map() // id -> { at, files, table, field }
+const UPLOAD_TTL_MS = 60 * 60 * 1000
+const MAX_UPLOAD_FILES = 10, MAX_UPLOAD_BYTES = 10 * 1024 * 1024
+setInterval(() => { const cut = Date.now() - UPLOAD_TTL_MS; for (const [k, u] of uploads) if (u.at < cut) uploads.delete(k) }, 60000).unref()
+function takeUpload(id, table, field) {
+  const u = typeof id === 'string' ? uploads.get(id) : undefined
+  if (!u || u.at < Date.now() - UPLOAD_TTL_MS) throw fail(400, 'Those files were not uploaded (or the upload is more than an hour old). Choose them again.')
+  if (u.table !== table || u.field !== field) throw fail(400, 'Those files were uploaded for a different field.')
+  uploads.delete(id) // one upload, one record: a repeated request cannot add the same files twice
+  return u.files
+}
+function readAttachmentChange(value) {
+  if (value === null || value === '') return { clear: true }
+  if (!value || typeof value !== 'object' || Array.isArray(value)) throw fail(400, 'Pictures and files are changed by uploading them, not by typing a value.')
+  const remove = Array.isArray(value.remove) ? value.remove.map(String) : []
+  if (value.upload === undefined && !remove.length) throw fail(400, 'Nothing to change.')
+  return { upload: value.upload, remove }
+}
+const parseAttachments = (v) => { if (Array.isArray(v)) return v; if (typeof v === 'string' && v.trim().startsWith('[')) { try { return JSON.parse(v) } catch { return [] } } return [] }
+function applyAttachmentChange(existing, change, table, field) {
+  if (change.clear) return []
+  const have = parseAttachments(existing).filter((a) => a && !change.remove.includes(String(a.title)) && !change.remove.includes(String(a.path ?? '')) && !change.remove.includes(String(a.url ?? '')))
+  return change.upload !== undefined ? [...have, ...takeUpload(change.upload, table, field)] : have
+}
+/**
+ * POST /api/records/upload: files for one attachment field of one block (a form, or a block whose popup / cells may edit that
+ * field), checked with the same rules as a change to that field, then sent on to NocoDB's own file store. Answers with an upload
+ * id to name in the record. Files arrive as base64 JSON (at most 10 files of 10 MB each).
+ */
+async function uploadFiles(who, body) {
+  if (!['editor', 'supervisor', 'floor'].includes(who.role)) throw fail(403, 'You cannot upload files.')
+  const { appId, blockId, field, files } = body ?? {}
+  if (typeof field !== 'string' || !field) throw fail(400, 'Which field?')
+  if (!Array.isArray(files) || !files.length) throw fail(400, 'No files.')
+  if (files.length > MAX_UPLOAD_FILES) throw fail(400, `At most ${MAX_UPLOAD_FILES} files at a time.`)
+  const found = await findBlock(who, Number(appId), String(blockId))
+  if (!found) throw fail(404, 'That block was not found (it may have been changed or removed).')
+  const { block } = found
+  let tableId, connectionId
+  if (block.type === 'form') {
+    const form = block.config?.form
+    const f = (form?.fields ?? []).find((x) => x && x.field === field)
+    if (!f || f.hidden) throw fail(403, `“${field}” is not part of this form.`)
+    if (who.role !== 'editor' && !listAllows(form.roles, who)) throw fail(403, 'You are not allowed to add records here.')
+    tableId = block.tableId; connectionId = block.connectionId
+  } else {
+    const rule = editRuleFor(block, body, body.where === 'grid' ? 'grid' : 'popup')
+    if (!rule.editable) throw fail(403, 'Editing is not turned on for this block.')
+    if (who.role !== 'editor' && !listAllows(rule.roles, who)) throw fail(403, 'You are not allowed to edit here.')
+    if (!(Array.isArray(rule.chosen) ? rule.chosen.includes(field) : !rule.legacyLocked.has(field))) throw fail(403, `“${field}” cannot be edited here.`)
+    tableId = rule.tableId; connectionId = rule.connectionId
+  }
+  if (!tableId) throw fail(400, 'This element has no table yet.')
+  const conn = store.resolve('database', connectionId)
+  if (!conn) throw fail(503, 'That database connection no longer exists.')
+  if (!conn.writable) throw fail(403, 'Editing is switched off for this database connection. An admin can allow it in Settings.')
+  if (conn.type !== 'nocodb') throw fail(400, 'Pictures and files can only be added on NocoDB connections.')
+  const col = (await tableColumns(conn, tableId)).find((c) => c.name === field)
+  if (!col) throw fail(400, `Unknown field “${field}”.`)
+  if (col.uidt !== 'Attachment') throw fail(400, `“${field}” does not hold pictures or files.`)
+
+  const form = new FormData()
+  for (const f of files) {
+    if (!f || typeof f.data !== 'string') throw fail(400, 'Each file needs its data.')
+    const buf = Buffer.from(f.data.replace(/^data:[^,]*,/, ''), 'base64')
+    if (!buf.length) throw fail(400, `${f.name || 'A file'} is empty.`)
+    if (buf.length > MAX_UPLOAD_BYTES) throw fail(413, `${f.name || 'A file'} is over 10 MB.`)
+    const name = String(f.name || 'file').replace(/[\\/\0]/g, '_').slice(0, 200)
+    const type = /^[\w.+-]+\/[\w.+-]+$/.test(String(f.type)) ? String(f.type) : 'application/octet-stream'
+    form.append('file', new Blob([buf], { type }), name)
+  }
+  const r = await fetch(`${conn.url}/api/v2/storage/upload?path=${encodeURIComponent(`noco/${conn.baseId}/${tableId}/${col.id || field}`)}`, { method: 'POST', headers: { 'xc-token': conn.secret }, body: form })
+  if (!r.ok) throw fail(502, `NocoDB did not take the files (${r.status}): ${(await r.text()).slice(0, 200)}`)
+  const stored = await r.json()
+  const list = (Array.isArray(stored) ? stored : [stored]).filter((a) => a && typeof a === 'object')
+  if (!list.length) throw fail(502, 'NocoDB did not say where it kept the files.')
+  const id = randomBytes(12).toString('base64url')
+  uploads.set(id, { at: Date.now(), files: list, table: tableId, field })
+  return { upload: id, files: list.map((a) => ({ title: a.title, mimetype: a.mimetype, size: a.size, url: a.url, path: a.path, signedUrl: a.signedUrl, signedPath: a.signedPath })) }
+}
+
+/**
+ * Link fields: NocoDB's links API, not the record itself. Whatever the field was linked to is unlinked first, so a field holds
+ * the one record chosen (or none). `target` is the key of the record in the other table, or null.
+ */
+async function setLink(conn, table, col, key, target) {
+  if (!col?.id) throw fail(400, `“${col?.name}” cannot be set (its column id is unknown).`)
+  const path = `/api/v2/tables/${encodeURIComponent(table)}/links/${encodeURIComponent(col.id)}/records/${encodeURIComponent(String(key))}`
+  const pk = col.linkTo ? (await tableColumns(conn, col.linkTo)).find((c) => c.pk)?.name ?? 'Id' : 'Id'
+  const cur = await nc(conn, `${path}?limit=100`).catch(() => ({}))
+  const have = Array.isArray(cur?.list) ? cur.list : cur && cur[pk] !== undefined ? [cur] : []
+  const keep = have.filter((r) => String(r[pk]) === String(target))
+  const drop = have.filter((r) => String(r[pk]) !== String(target))
+  if (drop.length) await nc(conn, path, { method: 'DELETE', body: JSON.stringify(drop.map((r) => ({ [pk]: r[pk] }))) })
+  if (target !== null && !keep.length) {
+    try { await nc(conn, path, { method: 'POST', body: JSON.stringify([{ [pk]: target }]) }) }
+    catch (e) { throw /^NocoDB (404|400|422)\b/.test(e.message) ? fail(400, `No record “${target}” to link to.`) : e }
+  }
+}
+
+/**
+ * GET /api/records/link-options: the records a link field may point at, for picking one. Only for a field this person may edit
+ * through the block (admins: any link field of the block's table). Newest 50, narrowed by ?q= on the display field.
+ */
+async function linkOptions(who, q) {
+  if (!['editor', 'supervisor', 'floor'].includes(who.role)) throw fail(403, 'Not allowed.')
+  const field = q.get('field')
+  if (!field) throw fail(400, 'Which field?')
+  const found = await findBlock(who, Number(q.get('appId')), String(q.get('blockId')))
+  if (!found) throw fail(404, 'That block was not found (it may have been changed or removed).')
+  const body = { sourceId: q.get('sourceId') ?? undefined }
+  const rule = editRuleFor(found.block, body, 'popup')
+  if (who.role !== 'editor') {
+    if (!rule.editable || !listAllows(rule.roles, who)) throw fail(403, 'You are not allowed to edit here.')
+    if (!(Array.isArray(rule.chosen) ? rule.chosen.includes(field) : !rule.legacyLocked.has(field))) throw fail(403, `“${field}” cannot be edited here.`)
+  }
+  if (!rule.tableId) throw fail(400, 'That table has not been chosen yet.')
+  const conn = store.resolve('database', rule.connectionId)
+  if (!conn) throw fail(503, 'That database connection no longer exists.')
+  if (conn.type !== 'nocodb') throw fail(400, 'Link fields only exist on NocoDB connections.')
+  const col = (await tableColumns(conn, rule.tableId)).find((c) => c.name === field)
+  if (!col || !isLink(col) || !col.linkTo) throw fail(400, `“${field}” is not a link field.`)
+  const cols = await tableColumns(conn, col.linkTo)
+  const pk = cols.find((c) => c.pk)?.name ?? 'Id'
+  const display = cols.find((c) => c.pv)?.name ?? cols.find((c) => !c.pk && TEXTY.includes(c.uidt))?.name ?? pk
+  const needle = String(q.get('q') ?? '').trim().slice(0, 100)
+  const where = needle ? `&where=${encodeURIComponent(`(${display},like,${needle.replace(/[(),~%]/g, ' ')})`)}` : ''
+  const r = await nc(conn, `/api/v2/tables/${encodeURIComponent(col.linkTo)}/records?limit=50&fields=${encodeURIComponent(`${pk},${display}`)}&sort=-${encodeURIComponent(pk)}${where}`)
+  const options = (r.list ?? []).map((row) => ({ key: String(row[pk]), title: String(row[display] ?? row[pk] ?? '') }))
+  return { options, more: !!r.pageInfo && r.pageInfo.isLastPage === false, display }
 }
 
 /** Does the record meet a button's "only when" rule? (No rule: always.) */
@@ -567,13 +762,16 @@ const holds = (cond, row) => {
   if (cond.op === 'isnt') return text.toLowerCase() !== want.toLowerCase()
   return text.toLowerCase() === want.toLowerCase()   // 'is'
 }
+/** Every rule of a button: its "only when" and any further conditions (all must hold). */
+const buttonRules = (btn) => [btn.onlyWhen, ...(Array.isArray(btn.conditions) ? btn.conditions : [])].filter((c) => c && c.field)
+const holdsAll = (btn, row) => buttonRules(btn).every((c) => holds(c, row))
+const ruleText = (c) => `“${c.field}” ${c.op === 'isnt' ? 'is not' : c.op === 'empty' ? 'is empty' : c.op === 'nempty' ? 'is not empty' : 'is'}${c.op === 'empty' || c.op === 'nempty' ? '' : ` “${c.value ?? ''}”`}`
 
 /**
- * A button that changes the record itself ("Mark as paid"): no workflow, just fixed values written to fields.
- * The admin who made the button decided everything: which fields, which values, who may press it and when. The page sends only
- * which button and which record, so nothing it says can widen that. Needs the connection's "Allow editing", like any other write.
+ * What a record button needs before it may write: the button as the saved app really has it (never what the page says), the
+ * person's right to press it, a connection that allows editing, and a table with one primary key. `kind` is 'update' or 'duplicate'.
  */
-async function runRecordAction(who, body) {
+async function buttonTarget(who, body, kind) {
   if (!['editor', 'supervisor', 'floor'].includes(who.role)) throw fail(403, 'You cannot use this button.')
   const { appId, blockId, buttonId, key } = body ?? {}
   if (key === undefined || key === null || key === '') throw fail(400, 'Missing record.')
@@ -581,18 +779,18 @@ async function runRecordAction(who, body) {
   if (!found) throw fail(404, 'That block was not found (it may have been changed or removed).')
   const { block, layout } = found, cfg = block.config ?? {}
   let holder = cfg, tableId = block.tableId, connectionId = block.connectionId
-  if (block.type === 'review') {
-    const src = (cfg.review?.sources ?? []).find((s) => s && s.id === String(body.sourceId))
+  if (block.type === 'review' || block.type === 'calendar') {
+    const src = ((block.type === 'review' ? cfg.review?.sources : cfg.calendar?.sources) ?? []).find((s) => s && s.id === String(body.sourceId))
     if (!src) throw fail(404, 'That table was not found in this block (it may have been changed or removed).')
     holder = src; tableId = src.tableId; connectionId = src.connectionId
   }
-  // The button is one the block (or the saved record layout it uses) really has, and is an update button. Never trust the page for what it does.
+  // The button is one the block (or the saved record layout it uses) really has, and is of this kind.
   const view = holder.recordViewId ? layout?.popupViews?.find((v) => v.id === holder.recordViewId) : undefined
-  const btn = [...(view?.actions ?? []), ...(holder.actions ?? [])].find((a) => a && a.id === String(buttonId) && a.kind === 'update')
+  const btn = [...(view?.actions ?? []), ...(holder.actions ?? [])].find((a) => a && a.id === String(buttonId) && a.kind === kind)
   if (!btn) throw fail(404, 'That button was not found (it may have been changed or removed).')
   if (who.role !== 'editor' && !listAllows(btn.roles, who)) throw fail(403, 'You are not allowed to use this button.')
-  const sets = (Array.isArray(btn.set) ? btn.set : []).filter((s) => s && typeof s.field === 'string' && s.field)
-  if (!sets.length) throw fail(400, 'This button does not change any field yet.')
+  const sets = kind === 'update' || kind === 'copy' ? (Array.isArray(btn.set) ? btn.set : []).filter((s) => s && typeof s.field === 'string' && s.field) : []
+  if (kind === 'update' && !sets.length && !btn.prompt?.field) throw fail(400, 'This button does not change any field yet.')
   if (!tableId) throw fail(400, 'That table has not been chosen yet.')
   const conn = store.resolve('database', connectionId)
   if (!conn) throw fail(503, 'That database connection no longer exists.')
@@ -601,36 +799,225 @@ async function runRecordAction(who, body) {
   const cols = await tableColumns(conn, tableId)
   const pks = cols.filter((c) => c.pk)
   if (pks.length !== 1) throw fail(400, 'This table needs a single primary key column before its records can be changed.')
-  const keyCol = pks[0].name
-  const clean = {}
+  const rules = buttonRules(btn)
+  const notAllowed = () => fail(409, rules.length ? `This button only works when ${rules.map(ruleText).join(' and ')}.` : 'This button cannot be used on this record.')
+  const guard = (row) => { if (!holdsAll(btn, row)) throw notAllowed() }
+  return { found, block, btn, sets, conn, tableId, cols, keyCol: pks[0].name, key, guard }
+}
+
+/** The columns a copy may carry over: ordinary values and pictures, never keys, system fields, formulas or links. */
+const SYSTEM_UIDT = new Set(['ID', 'CreatedTime', 'LastModifiedTime', 'CreatedBy', 'LastModifiedBy', 'Formula', 'Rollup', 'Lookup', 'QrCode', 'Barcode', 'Button', 'Links', 'LinkToAnotherRecord', 'ForeignKey', 'SpecificDBType'])
+const copyable = (col) => !col.pk && !SYSTEM_UIDT.has(col.uidt) && !isLink(col)
+
+/**
+ * A "copy" button: one new record made from the chosen fields of this one, then the button's own set values applied (so a copy
+ * can start as "Pending" or be dated today). Same rules as the other record buttons; the page only names button and record.
+ */
+async function runCopy(who, body) {
+  const { found, block, btn, sets, conn, tableId, cols, keyCol, key, guard } = await buttonTarget(who, body, 'copy')
+  const fields = (Array.isArray(btn.copyFields) ? btn.copyFields : []).filter((f) => typeof f === 'string')
+  const rec = `/api/v2/tables/${encodeURIComponent(tableId)}/records`
+  let original
+  if (conn.type === 'postgres') original = (await pgdb.byKeys(conn, tableId, keyCol, [String(key)]))[0]
+  else original = await nc(conn, `${rec}/${encodeURIComponent(String(key))}`).catch(recordGone)
+  if (!original) throw fail(404, 'That record no longer exists.')
+  guard(original)
+  const values = {}
+  for (const f of fields) {
+    const col = cols.find((c) => c.name === f)
+    if (!col || !copyable(col) || original[f] === undefined || original[f] === null) continue
+    if (col.uidt === 'Attachment' && conn.type === 'postgres') continue
+    values[f] = original[f]
+  }
+  for (const s of sets) {
+    const col = cols.find((c) => c.name === s.field)
+    if (!col) throw fail(400, `The button sets “${s.field}”, which is not in the table any more.`)
+    if (col.pk || !EDITABLE_UIDT.has(col.uidt)) throw fail(400, `“${s.field}” cannot be set by a button.`)
+    values[s.field] = coerce(col, relativeValue(col, typeof s.value === 'string' ? s.value.trim() : s.value ?? ''))
+  }
+  let row
+  if (conn.type === 'postgres') row = await pgdb.insertRecord(conn, tableId, values)
+  else {
+    const made = await nc(conn, rec, { method: 'POST', body: JSON.stringify(values) })
+    const newKey = made?.[keyCol]
+    row = newKey !== undefined && newKey !== null ? await nc(conn, `${rec}/${encodeURIComponent(String(newKey))}`).catch(() => made) : made
+  }
+  const created = Object.fromEntries(Object.entries(values).map(([f, v]) => [f, brief(v)]))
+  audit({ kind: 'record', action: 'create', via: 'copy', button: btn.label, copyOf: key, who: whoName(who), role: who.role, app: found.app, block: block.title, connection: conn.name, connectionId: conn.id, table: tableId, key: row?.[keyCol] ?? null, created })
+  live.bump(conn.id, tableId)
+  return { row }
+}
+
+const recordGone = (e) => { throw /^NocoDB (404|400)\b/.test(e.message) ? fail(404, 'That record no longer exists.') : e }
+
+/**
+ * A button that changes the record itself ("Mark as paid"): no workflow, just fixed values written to fields.
+ * The admin who made the button decided everything: which fields, which values, who may press it and when. The page sends only
+ * which button and which record, so nothing it says can widen that. Needs the connection's "Allow editing", like any other write.
+ */
+async function runRecordAction(who, body) {
+  const { found, block, btn, sets, conn, tableId, cols, keyCol, key, guard } = await buttonTarget(who, body, 'update')
+  const clean = {}, links = {}
+  const put = (col, v) => { if (isLink(col)) { if (conn.type === 'postgres') throw fail(400, 'Link fields can only be set on NocoDB connections.'); links[col.name] = coerce(col, v) } else clean[col.name] = coerce(col, v) }
   for (const s of sets) {
     const col = cols.find((c) => c.name === s.field)
     if (!col) throw fail(400, `The button changes “${s.field}”, which is not in the table any more.`)
-    if (col.pk || !EDITABLE_UIDT.has(col.uidt)) throw fail(400, `“${s.field}” cannot be changed by a button.`)
+    if (col.pk || !(EDITABLE_UIDT.has(col.uidt) || isLink(col))) throw fail(400, `“${s.field}” cannot be changed by a button.`)
     let v = s.value
     if (typeof v === 'string') v = v.trim()
-    if (col.uidt === 'Date' && String(v ?? '').toLowerCase() === 'today') v = todayLocal()
-    clean[s.field] = coerce(col, v ?? '')
+    put(col, relativeValue(col, v ?? ''))
   }
-  const notAllowed = () => fail(409, btn.onlyWhen?.field ? `This button only works when “${btn.onlyWhen.field}” ${btn.onlyWhen.op === 'isnt' ? 'is not' : btn.onlyWhen.op === 'empty' ? 'is empty' : btn.onlyWhen.op === 'nempty' ? 'is not empty' : 'is'}${btn.onlyWhen.op === 'empty' || btn.onlyWhen.op === 'nempty' ? '' : ` “${btn.onlyWhen.value ?? ''}”`}.` : 'This button cannot be used on this record.')
-
+  // "Prompt for a value": the one value the person typed goes to the one field the button names, and nowhere else.
+  if (btn.prompt && typeof btn.prompt.field === 'string' && btn.prompt.field) {
+    const col = cols.find((c) => c.name === btn.prompt.field)
+    if (!col) throw fail(400, `The button asks for “${btn.prompt.field}”, which is not in the table any more.`)
+    if (col.pk || !(EDITABLE_UIDT.has(col.uidt) || isLink(col))) throw fail(400, `“${btn.prompt.field}” cannot be changed by a button.`)
+    if (body.input === undefined) throw fail(400, `This button asks for “${btn.prompt.label || btn.prompt.field}” first.`)
+    let v = body.input
+    if (typeof v === 'string') v = v.trim()
+    if (typeof v === 'object' && v !== null && !isLink(col)) throw fail(400, 'Type a value.')
+    put(col, v ?? '')
+  }
   let before, after
-  if (conn.type === 'postgres') ({ before, after } = await pgdb.updateRecord(conn, tableId, keyCol, key, clean, (row) => { if (!holds(btn.onlyWhen, row)) throw notAllowed() }))
+  if (conn.type === 'postgres') ({ before, after } = await pgdb.updateRecord(conn, tableId, keyCol, key, clean, guard))
   else {
     const rec = `/api/v2/tables/${encodeURIComponent(tableId)}/records`
-    before = await nc(conn, `${rec}/${encodeURIComponent(String(key))}`).catch((e) => { throw /^NocoDB (404|400)\b/.test(e.message) ? fail(404, 'That record no longer exists.') : e })
-    if (!holds(btn.onlyWhen, before)) throw notAllowed()
-    await nc(conn, rec, { method: 'PATCH', body: JSON.stringify({ [keyCol]: key, ...clean }) })
+    before = await nc(conn, `${rec}/${encodeURIComponent(String(key))}`).catch(recordGone)
+    guard(before)
+    if (Object.keys(clean).length) await nc(conn, rec, { method: 'PATCH', body: JSON.stringify({ [keyCol]: key, ...clean }) })
+    for (const [f, target] of Object.entries(links)) await setLink(conn, tableId, cols.find((c) => c.name === f), key, target)
     after = await nc(conn, `${rec}/${encodeURIComponent(String(key))}`)
   }
   const diff = {}
-  for (const f of Object.keys(clean)) {
-    const from = before?.[f] ?? null, to = after?.[f] ?? null
-    if (String(from ?? '') !== String(to ?? '')) diff[f] = { from, to }
+  for (const f of [...Object.keys(clean), ...Object.keys(links)]) {
+    const from = brief(before?.[f]), to = brief(after?.[f])
+    if (JSON.stringify(from ?? '') !== JSON.stringify(to ?? '')) diff[f] = { from, to }
   }
   if (Object.keys(diff).length) live.bump(conn.id, tableId)
   if (Object.keys(diff).length) audit({ kind: 'record', action: 'edit', via: 'button', button: btn.label, who: whoName(who), role: who.role, app: found.app, block: block.title, connection: conn.name, connectionId: conn.id, table: tableId, key, changes: diff })
   return { row: after, changed: Object.keys(diff).length > 0 }
+}
+
+/** The separate table of extra days a button fills, checked against the database as it is now. */
+async function daysTable(btn, conn, tableId) {
+  const d = btn.copy.days
+  if (!d.tableId) throw fail(400, 'Choose the new table for the extra days in the builder.')
+  if (d.connectionId && store.resolve('database', d.connectionId)?.id !== conn.id) throw fail(400, 'The new table must be in the same database as this one.')
+  if (d.tableId === tableId) throw fail(400, 'The extra days need a table of their own.')
+  let cols, title = d.tableId
+  if (conn.type === 'postgres') cols = await pgdb.columns(conn, d.tableId)
+  else {
+    const meta = await nc(conn, `/api/v2/meta/tables/${encodeURIComponent(d.tableId)}`)
+    cols = (meta.columns ?? []).map((c) => ({ name: c.title, uidt: c.uidt, pk: !!c.pk }))
+    title = meta.title ?? title
+  }
+  if (!cols.length) throw fail(400, 'The new table for the extra days was not found.')
+  return { tableId: d.tableId, title, cols, config: d, ...readDays(d, cols) }
+}
+
+/**
+ * What the "duplicate" window needs before anything is made: the money fields to warn about and, for extra days, the columns
+ * of the new table and which of this record's fields may fill each. Same permission as pressing the button.
+ */
+async function duplicatePlan(who, body) {
+  const { btn, conn, tableId, cols } = await buttonTarget(who, body, 'duplicate')
+  readSetup(btn, cols)
+  const money = moneyFields(btn.copy, cols)
+  if (!btn.copy.days) return { money }
+  const days = await daysTable(btn, conn, tableId)
+  const targets = dayTargets(days.config, days.cols).map((t) => {
+    const options = cols.filter((f) => !f.pk && !money.includes(f.name) && fits(f.uidt, t.uidt)).map((f) => f.name)
+    const from = days.config.connect?.[t.name]
+    return { field: t.name, from: options.includes(from) ? from : '', options }
+  })
+  return { money, days: { table: days.title, link: days.link.name, name: days.name.name, date: days.date.name, targets, locked: !!days.config.locked } }
+}
+
+/**
+ * A "duplicate" button, one entry per chosen day: either copies of the record (money fields left empty unless the person ticked
+ * them), or rows in a separate table of extra days that point back to the record. The saved button says which fields are which;
+ * the page sends a day and a name per entry, which listed money fields to keep, and (unless locked) how the new table's other
+ * columns connect. Values always come from the original in the database. Same rules as other record buttons.
+ */
+async function runDuplicate(who, body) {
+  const { found, block, btn, conn, tableId, cols, keyCol, key, guard } = await buttonTarget(who, body, 'duplicate')
+  const setup = readSetup(btn, cols)
+  const copies = readCopies(body.copies)
+  const zone = safeZone(body.timeZone)
+  const money = moneyFields(btn.copy, cols)
+  const move = setup.move.map((c) => c.name)
+  const rec = (t) => `/api/v2/tables/${encodeURIComponent(t)}/records`
+  const post = async (table, records, pk) => {
+    const res = await nc(conn, rec(table), { method: 'POST', body: JSON.stringify(records) }) // one request for all of them
+    const list = Array.isArray(res) ? res : [res]
+    return records.map((values, i) => ({ key: list[i]?.[pk] ?? list[i]?.Id ?? null, values }))
+  }
+  const readOriginal = async () => { const row = await nc(conn, `${rec(tableId)}/${encodeURIComponent(String(key))}`).catch(recordGone); guard(row); return row }
+
+  let made, into = tableId, changed, kept = [] // the new rows: their key and what was written
+  if (btn.copy.days) {
+    const days = await daysTable(btn, conn, tableId)
+    const connect = readConnect(days.config, cols, days.cols, money, body.connect)
+    const dayKeyCol = days.cols.find((c) => c.pk)?.name ?? 'Id'
+    into = days.tableId
+    changed = [days.link.name, days.name.name, days.date.name, ...connect.map((c) => c.to.name)]
+    if (conn.type === 'postgres') {
+      const r = await pgdb.addDays(conn, { table: tableId, keyCol, date: setup.date.name, move }, key,
+        { table: into, link: days.link.name, name: days.name.name, date: days.date.name, connect: connect.map((c) => ({ to: c.to.name, from: c.from.name })) }, copies, zone, guard)
+      made = r.rows.map((row) => ({ key: row[dayKeyCol], values: row }))
+    } else made = await post(into, nocoDays(setup, days, connect, await readOriginal(), key, copies, zone), dayKeyCol)
+  } else {
+    kept = readKeep(body.keepMoney, money)
+    const leaveOut = money.filter((f) => !kept.includes(f))
+    changed = [setup.name.name, setup.date.name, ...move, ...kept]
+    if (conn.type === 'postgres') {
+      const r = await pgdb.duplicateRecord(conn, tableId, keyCol, key, { name: setup.name.name, date: setup.date.name, move, leaveOut }, copies, zone, guard)
+      made = r.rows.map((row) => ({ key: row[keyCol], values: row }))
+    } else {
+      const original = await readOriginal()
+      const meta = await nc(conn, `/api/v2/meta/tables/${encodeURIComponent(tableId)}`)
+      made = await post(tableId, nocoCopies(meta.columns ?? [], original, setup, copies, zone, leaveOut), keyCol)
+    }
+  }
+  for (const m of made) {
+    const created = JSON.parse(JSON.stringify(Object.fromEntries(changed.filter((f) => m.values[f] !== undefined).map((f) => [f, m.values[f]]))))
+    audit({ kind: 'record', action: 'create', via: 'duplicate', button: btn.label, copyOf: key, ...(kept.length ? { moneyCopied: kept } : {}), who: whoName(who), role: who.role, app: found.app, block: block.title, connection: conn.name, connectionId: conn.id, table: into, key: m.key, created })
+  }
+  live.bump(conn.id, into)
+  return { created: made.length, keys: made.map((m) => m.key) }
+}
+
+/**
+ * Details a calendar shows from the main record its entries point to. The server reads the main table and hands back only the
+ * fields the calendar's settings list, so people never need (or get) access to the main table, or its money, for this.
+ */
+async function linkedRecords(who, body) {
+  if (!['editor', 'supervisor', 'floor'].includes(who.role)) throw fail(403, 'Not allowed.')
+  const { appId, blockId, sourceId, keys } = body ?? {}
+  if (!Array.isArray(keys) || keys.length > 1000) throw fail(400, 'Which records?')
+  const found = await findBlock(who, Number(appId), String(blockId))
+  const src = found?.block.type === 'calendar' ? (found.block.config?.calendar?.sources ?? []).find((s) => s && s.id === String(sourceId)) : undefined
+  const l = src?.linked
+  if (!l?.tableId || !l.linkField || !Array.isArray(l.fields)) throw fail(404, 'These calendar entries have no main record set up.')
+  const conn = store.resolve('database', src.connectionId)
+  if (!conn) throw fail(503, 'That database connection no longer exists.')
+  if (l.connectionId && store.resolve('database', l.connectionId)?.id !== conn.id) throw fail(400, 'The main table must be in the same database as these entries.')
+  const cols = await tableColumns(conn, l.tableId)
+  const pk = cols.find((c) => c.pk)?.name
+  if (!pk) throw fail(400, 'The main table has no primary key.')
+  const fields = l.fields.filter((f) => cols.some((c) => c.name === f))
+  const wanted = [...new Set(keys.map(String))].filter((k) => /^[\w-]{1,64}$/.test(k))
+  let rows = []
+  if (wanted.length && fields.length) {
+    if (conn.type === 'postgres') rows = await pgdb.byKeys(conn, l.tableId, pk, wanted)
+    else for (let i = 0; i < wanted.length; i += 50) {
+      const some = wanted.slice(i, i + 50)
+      const r = await nc(conn, `/api/v2/tables/${encodeURIComponent(l.tableId)}/records?where=${encodeURIComponent(`(${pk},in,${some.join(',')})`)}&limit=${some.length}`)
+      rows.push(...(r.list ?? []))
+    }
+  }
+  const asked = new Set(wanted)
+  return { fields, records: Object.fromEntries(rows.filter((r) => asked.has(String(r[pk]))).map((r) => [String(r[pk]), Object.fromEntries(fields.map((f) => [f, r[f] ?? null]))])) }
 }
 
 /**
@@ -742,7 +1129,6 @@ async function testNocoHistory(id) {
  * Add one record from a form block. The form decides everything: which table, which fields people may fill in, which are
  * required, which are fixed (hidden fields always get their set value), and who may use it. Nothing the page sends can widen that.
  */
-const todayLocal = () => { const d = new Date(), p = (n) => String(n).padStart(2, '0'); return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}` }
 async function createRecord(who, body) {
   if (!['editor', 'supervisor', 'floor'].includes(who.role)) throw fail(403, 'You cannot add records.')
   const { appId, blockId, values } = body ?? {}
@@ -766,13 +1152,13 @@ async function createRecord(who, body) {
     const f = fields.get(k)
     if (!f || f.hidden) throw fail(403, `“${k}” is not part of this form.`)
   }
-  const clean = {}
+  const clean = {}, links = {}
   for (const f of fields.values()) {
     const col = cols.find((c) => c.name === f.field)
     if (!col) throw fail(400, `The form uses “${f.field}”, which is not in the table any more.`)
-    if (col.pk || !EDITABLE_UIDT.has(col.uidt)) throw fail(400, `“${f.field}” cannot be filled in from a form.`)
-    let v = f.hidden ? (col.uidt === 'Date' && String(f.default ?? '').trim().toLowerCase() === 'today' ? todayLocal() : f.default) : values[f.field]
-    if (typeof v === 'string') v = v.trim()
+    if (col.pk || !changeable(col)) throw fail(400, `“${f.field}” cannot be filled in from a form.`)
+    let v = f.hidden ? relativeValue(col, f.default) : values[f.field]
+    if (typeof v === 'string') { v = v.trim(); if (!f.hidden) v = relativeValue(col, v) }
     const empty = v === undefined || v === null || v === ''
     if (col.uidt === 'Checkbox') {
       const on = v === true || v === 'true' || v === 1
@@ -784,7 +1170,14 @@ async function createRecord(who, body) {
       if (f.required) throw fail(400, `“${f.label || f.field}” is required.`)
       continue // left empty: the database's own default applies
     }
-    clean[f.field] = coerce(col, v)
+    if (col.uidt === 'Attachment') {
+      if (conn.type === 'postgres') throw fail(400, 'Pictures and files can only be added on NocoDB connections.')
+      if (!v || typeof v !== 'object' || v.upload === undefined) throw fail(400, `“${f.label || f.field}”: pictures are added by uploading them.`)
+      clean[f.field] = takeUpload(v.upload, table, f.field)
+    } else if (isLink(col)) {
+      if (conn.type === 'postgres') throw fail(400, 'Link fields can only be set on NocoDB connections.')
+      links[f.field] = coerce(col, v)
+    } else clean[f.field] = coerce(col, v)
   }
 
   const keyCol = cols.filter((c) => c.pk).length === 1 ? cols.find((c) => c.pk).name : 'Id'
@@ -794,9 +1187,11 @@ async function createRecord(who, body) {
     const rec = `/api/v2/tables/${encodeURIComponent(table)}/records`
     const made = await nc(conn, rec, { method: 'POST', body: JSON.stringify(clean) })
     const key = made?.[keyCol]
+    if (key !== undefined && key !== null) for (const [f, target] of Object.entries(links)) await setLink(conn, table, cols.find((c) => c.name === f), key, target)
     row = key !== undefined && key !== null ? await nc(conn, `${rec}/${encodeURIComponent(String(key))}`).catch(() => made) : made
   }
-  audit({ kind: 'record', who: whoName(who), role: who.role, app: found.app, block: block.title, connection: conn.name, connectionId: conn.id, table, action: 'create', key: row?.[keyCol] ?? null, created: clean })
+  const created = Object.fromEntries([...Object.entries(clean), ...Object.entries(links)].map(([f, v]) => [f, brief(v)]))
+  audit({ kind: 'record', who: whoName(who), role: who.role, app: found.app, block: block.title, connection: conn.name, connectionId: conn.id, table, action: 'create', key: row?.[keyCol] ?? null, created })
   live.bump(conn.id, table)
   return { row }
 }
@@ -944,7 +1339,8 @@ function serveStatic(req, res, pathname) {
 }
 
 // ---------- routes ----------
-const CSP = "default-src 'self'; img-src 'self' data: blob:; style-src 'self' 'unsafe-inline'; script-src 'self'; connect-src 'self'; font-src 'self' data:; frame-ancestors 'none'; base-uri 'self'; form-action 'self'"
+// Pictures may come from anywhere over https (logos, picture elements); fonts from Google Fonts (app themes); everything else only from here.
+const CSP = "default-src 'self'; img-src 'self' data: blob: https:; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; script-src 'self'; connect-src 'self'; font-src 'self' data: https://fonts.gstatic.com; frame-ancestors 'none'; base-uri 'self'; form-action 'self'"
 const server = createServer(async (req, res) => {
   const t0 = Date.now()
   let url
@@ -954,7 +1350,7 @@ const server = createServer(async (req, res) => {
   res.setHeader('x-frame-options', 'DENY')
   res.setHeader('referrer-policy', 'same-origin')
   res.setHeader('content-security-policy', CSP)
-  res.setHeader('permissions-policy', 'camera=(), microphone=(), geolocation=()')
+  res.setHeader('permissions-policy', 'camera=(self), microphone=(), geolocation=()') // the camera: taking a picture straight into a picture field
   if (secureCookie(req)) res.setHeader('strict-transport-security', 'max-age=31536000')
   if (p !== '/healthz' && p !== '/readyz') {
     res.on('finish', () => log('info', 'req', { m: req.method, p: p.replace(/^(\/api\/[a-z]+).*/, '$1'), s: res.statusCode, ms: Date.now() - t0, ip: clientIp(req) }))
@@ -1017,7 +1413,7 @@ const server = createServer(async (req, res) => {
 
       // Names and base IDs of the connections (no addresses or secrets), for the builder's pickers.
       if (p === '/api/config') {
-        return json(res, 200, { connections: store.publicList().map((c) => ({ id: c.id, type: c.type, name: c.name, baseId: c.baseId, isDefault: c.isDefault, writable: c.writable })) })
+        return json(res, 200, { connections: store.publicList().map((c) => ({ id: c.id, type: c.type, name: c.name, baseId: c.baseId, ...(c.bases && c.bases.length > 1 ? { bases: c.bases } : {}), isDefault: c.isDefault, writable: c.writable })) })
       }
 
       // ---- users (Settings): editors only ----
@@ -1144,9 +1540,20 @@ const server = createServer(async (req, res) => {
       // Edit one record (see "editing records" above for the rules).
       if (p === '/api/live' && req.method === 'GET') return openLive(req, res, who, url)
       if (p === '/api/records/history' && req.method === 'GET') return json(res, 200, await recordHistory(who, url.searchParams))
-      if (p === '/api/records/action' && req.method === 'POST') {
+      if (p === '/api/records/linked' && req.method === 'POST') return json(res, 200, await linkedRecords(who, await readJson(req)))
+      if (p === '/api/records/link-options' && req.method === 'GET') return json(res, 200, await linkOptions(who, url.searchParams))
+      if (p === '/api/records/upload' && req.method === 'POST') {
         const body = await readJson(req)
-        try { return json(res, 200, await runRecordAction(who, body)) }
+        try { return json(res, 200, await uploadFiles(who, body)) }
+        catch (e) {
+          if (e.status === 403) audit({ kind: 'denied', action: 'upload', who: whoName(who), role, app: (await findBlock(who, Number(body?.appId), String(body?.blockId)).catch(() => undefined))?.app, detail: { block: body?.blockId, field: body?.field }, error: e.message })
+          throw e
+        }
+      }
+      const press = { '/api/records/action': runRecordAction, '/api/records/duplicate': runDuplicate, '/api/records/duplicate/plan': duplicatePlan, '/api/records/copy': runCopy }[p]
+      if (press && req.method === 'POST') {
+        const body = await readJson(req)
+        try { return json(res, 200, await press(who, body)) }
         catch (e) {
           if (e.status === 403) audit({ kind: 'denied', action: 'button', who: whoName(who), role, app: (await findBlock(who, Number(body?.appId), String(body?.blockId)).catch(() => undefined))?.app, detail: { block: body?.blockId, button: body?.buttonId }, error: e.message })
           throw e

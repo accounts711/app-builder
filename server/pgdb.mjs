@@ -288,7 +288,18 @@ export async function handleApi(conn, rest, qs) {
     return { columns: cols.map((c) => ({ title: c.title, uidt: c.uidt, pk: c.pk, colOptions: c.options ? { options: c.options.map((t) => ({ title: t })) } : undefined })) }
   }
   if ((m = rest.match(/^api\/v2\/tables\/([^/]+)\/records$/))) return records(conn, decodeURIComponent(m[1]), qs)
+  if ((m = rest.match(/^api\/v2\/tables\/([^/]+)\/records\/count$/))) return count(conn, decodeURIComponent(m[1]), qs)
   throw httpError(404, 'Not supported for Postgres connections.')
+}
+
+/** How many rows match a filter, counted by the database (the same answer NocoDB's .../records/count gives). */
+async function count(conn, table, qs) {
+  const cols = await columnsOf(conn, table)
+  if (!cols.length) throw httpError(404, `Table “${table}” was not found in schema “${conn.schema}”.`)
+  const params = []
+  const where = buildWhere(qs.get('where'), cols, params)
+  const n = await readOnly(conn, async (c) => (await c.query(`SELECT count(*)::int AS n FROM ${qi(conn.schema)}.${qi(table)} ${where}`, params)).rows[0].n)
+  return { count: Number(n) }
 }
 
 // ---------- connection test ----------
@@ -377,6 +388,163 @@ export async function updateRecord(conn, table, keyCol, key, changes, guard) {
     if (c) { try { await c.query('ROLLBACK') } catch { /* connection gone */ } }
     throw friendly(e)
   } finally { if (c) c.release() }
+}
+
+const COLUMN_FACTS = `SELECT c.column_name, c.data_type, c.udt_name, c.column_default, c.is_nullable, c.is_identity, c.is_generated, format_type(a.atttypid, a.atttypmod) AS full_type
+  FROM information_schema.columns c
+  JOIN pg_namespace n ON n.nspname = c.table_schema JOIN pg_class t ON t.relnamespace = n.oid AND t.relname = c.table_name
+  JOIN pg_attribute a ON a.attrelid = t.oid AND a.attname = c.column_name
+  WHERE c.table_schema = $1 AND c.table_name = $2 ORDER BY c.ordinal_position`
+
+const timeKind = (m) => (m.data_type === 'date' ? 'date' : m.data_type === 'timestamp with time zone' ? 'timestamptz' : 'timestamp')
+const isText = (m) => ['text', 'character varying', 'character'].includes(m?.data_type) || m?.udt_name === 'citext'
+const stampsItself = (m) => m.data_type.startsWith('timestamp') && /^\(?(now\(\)|current_timestamp|localtimestamp|(clock|statement|transaction)_timestamp\(\))/i.test(m.column_default ?? '')
+
+/** The bound values of one INSERT, and the SQL for the chosen day and for dates that move with it. `$1` is the record's key. */
+function dayParams(key, copy, zone, mainDate) {
+  const params = [key]
+  const bind = (v) => { params.push(v); return `$${params.length}` }
+  const chosen = `${bind(copy.date)}::date`
+  let zoneRef
+  const tz = () => (zoneRef ??= `${bind(zone)}::text`)
+  const src = (m) => `src.${qi(m.column_name)}`
+  const local = (m) => (timeKind(m) === 'timestamptz' ? `(${src(m)} AT TIME ZONE ${tz()})` : src(m))
+  const days = () => `COALESCE(${chosen} - ${local(mainDate)}::date, 0)` // how far the main date moved
+  return {
+    params, bind,
+    /** The chosen day written into a date column of kind `to`, keeping the main record's time of day. */
+    onDay(to) {
+      if (timeKind(to) === 'date') return chosen
+      const time = timeKind(mainDate) === 'date' ? `'00:00'::time` : `COALESCE(${local(mainDate)}::time, '00:00'::time)`
+      return timeKind(to) === 'timestamp' ? `${chosen} + ${time}` : `(${chosen} + ${time}) AT TIME ZONE ${tz()}`
+    },
+    /** A date of the main record moved by as many days as the main date. An empty one stays empty. */
+    moved(m) {
+      const k = timeKind(m)
+      if (k === 'date') return `${src(m)} + ${days()}`
+      if (k === 'timestamp') return `${src(m)} + make_interval(days => ${days()})`
+      return `(${local(m)} + make_interval(days => ${days()})) AT TIME ZONE ${tz()}`
+    },
+  }
+}
+
+/** Runs `work` in one transaction that sees the record as it was at the start. */
+async function copying(conn, work, explain) {
+  let c
+  try {
+    c = await (await pool(conn)).connect()
+    await c.query('BEGIN ISOLATION LEVEL REPEATABLE READ') // the original cannot change between the check and the copies
+    await c.query('SET LOCAL statement_timeout = 30000')
+    const out = await work(c)
+    await c.query('COMMIT')
+    return out
+  } catch (e) {
+    if (c) { try { await c.query('ROLLBACK') } catch { /* connection gone */ } }
+    throw explain?.(e) ?? friendly(e)
+  } finally { if (c) c.release() }
+}
+
+async function original(c, conn, table, cols, keyReal, key, guard) {
+  const row = present(cols, (await c.query(`SELECT * FROM ${qi(conn.schema)}.${qi(table)} WHERE ${qi(keyReal)} = $1`, [key])).rows[0])
+  if (!row) throw httpError(404, 'That record no longer exists.')
+  if (guard) guard(row)
+  return row
+}
+
+const finder = (cols) => (n) => { const col = findCol(cols, n); if (!col) throw httpError(400, `Unknown field “${n}”.`); return col.name }
+
+/**
+ * Copies one record several times inside the database (so every value keeps its exact type), changing only the name, the chosen
+ * date and any dates that move with it. All the copies are made together: if one is refused, none is kept.
+ * Left empty: the fields in `setup.leaveOut` (money). Left for the database to fill in: the record's own number, generated and
+ * serial columns, created/updated times, and one-column unique values that have a default of their own.
+ */
+export async function duplicateRecord(conn, table, keyCol, key, setup, copies, zone, guard) {
+  const cols = await columnsOf(conn, table)
+  const real = finder(cols)
+  const keyReal = real(keyCol), nameReal = real(setup.name), dateReal = real(setup.date), moveReal = setup.move.map(real)
+  const empty = new Set((setup.leaveOut ?? []).map(real))
+  const explain = (e) => (e.code === '23502' && empty.has(e.column)
+    ? httpError(400, `“${cols.find((x) => x.name === e.column)?.title ?? e.column}” must have a value in the database, so it cannot be left empty. Tick it in the warning to copy it.`)
+    : undefined)
+  return copying(conn, async (c) => {
+    const before = await original(c, conn, table, cols, keyReal, key, guard)
+    const meta = (await c.query(COLUMN_FACTS, [conn.schema, table])).rows
+    const unique = new Set((await c.query(
+      `SELECT a.attname FROM pg_index i JOIN pg_class t ON t.oid = i.indrelid JOIN pg_namespace n ON n.oid = t.relnamespace
+       JOIN pg_attribute a ON a.attrelid = t.oid AND a.attnum = i.indkey[0]
+       WHERE n.nspname = $1 AND t.relname = $2 AND i.indisunique AND i.indnatts = 1`, [conn.schema, table])).rows.map((r) => r.attname))
+    if (!isText(meta.find((m) => m.column_name === nameReal))) throw httpError(400, `“${setup.name}” is not a text field, so it cannot hold the name.`)
+    const mainDate = meta.find((m) => m.column_name === dateReal)
+
+    const from = `${qi(conn.schema)}.${qi(table)}`
+    const made = []
+    for (const copy of copies) {
+      const p = dayParams(key, copy, zone, mainDate)
+      const names = [], values = []
+      for (const m of meta) {
+        const col = m.column_name, src = `src.${qi(col)}`, hasDefault = m.column_default != null, word = lax(col)
+        let expr = src
+        if (col === nameReal) expr = `${p.bind(copy.name)}::text`
+        else if (col === dateReal) expr = p.onDay(m)
+        else if (moveReal.includes(col)) expr = p.moved(m)
+        else if (empty.has(col) || m.is_generated === 'ALWAYS') continue
+        else if (cols.find((x) => x.name === col)?.pk) {
+          if (!hasDefault && m.is_identity !== 'YES') throw httpError(400, 'This table does not number new records by itself, so its records cannot be duplicated.')
+          continue
+        } else if (m.is_identity === 'YES' || /^nextval\(/i.test(m.column_default ?? '') || (hasDefault && unique.has(col)) || stampsItself(m)) continue
+        else if (['createdat', 'updatedat'].includes(word) && /^(timestamp|date)/.test(m.data_type)) { if (hasDefault) continue; expr = 'now()' }
+        else if (['createdby', 'updatedby', 'ncorder'].includes(word) && (hasDefault || m.is_nullable === 'YES')) continue
+        names.push(qi(col)); values.push(expr)
+      }
+      const sql = `INSERT INTO ${from} (${names.join(', ')}) SELECT ${values.join(', ')} FROM ${from} AS src WHERE src.${qi(keyReal)} = $1 RETURNING *`
+      made.push(present(cols, (await c.query(sql, p.params)).rows[0]))
+    }
+    return { before, rows: made }
+  }, explain)
+}
+
+/**
+ * Adds one row per chosen day to a separate table: a link to the main record, the name, the date and the connected fields,
+ * read from the main record inside the database. Nothing else of the main record goes across. All rows or none.
+ */
+export async function addDays(conn, main, key, days, copies, zone, guard) {
+  const cols = await columnsOf(conn, main.table), dayCols = await columnsOf(conn, days.table)
+  const real = finder(cols), dayReal = finder(dayCols)
+  const keyReal = real(main.keyCol), dateReal = real(main.date), moveReal = new Set(main.move.map(real))
+  const link = dayReal(days.link), name = dayReal(days.name), date = dayReal(days.date)
+  const connect = days.connect.map((x) => ({ to: dayReal(x.to), from: real(x.from) }))
+  return copying(conn, async (c) => {
+    const before = await original(c, conn, main.table, cols, keyReal, key, guard)
+    const meta = (await c.query(COLUMN_FACTS, [conn.schema, main.table])).rows
+    const dayMeta = (await c.query(COLUMN_FACTS, [conn.schema, days.table])).rows
+    const of = (list, col) => list.find((m) => m.column_name === col)
+    if (!isText(of(dayMeta, name))) throw httpError(400, `“${days.name}” is not a text field, so it cannot hold the name.`)
+    const mainDate = of(meta, dateReal)
+    const made = []
+    for (const copy of copies) {
+      const p = dayParams(key, copy, zone, mainDate)
+      const names = [link, name, date]
+      const as = (expr, col) => `(${expr})::text::${of(dayMeta, col).full_type}` // the database checks each value fits its column
+      const values = [as(`src.${qi(keyReal)}`, link), as(`${p.bind(copy.name)}::text`, name), p.onDay(of(dayMeta, date))]
+      for (const x of connect) {
+        names.push(x.to)
+        values.push(as(moveReal.has(x.from) ? p.moved(of(meta, x.from)) : `src.${qi(x.from)}`, x.to))
+      }
+      for (const m of dayMeta) if (!names.includes(m.column_name) && m.column_default == null && ['createdat', 'updatedat'].includes(lax(m.column_name)) && /^(timestamp|date)/.test(m.data_type)) { names.push(m.column_name); values.push('now()') }
+      const sql = `INSERT INTO ${qi(conn.schema)}.${qi(days.table)} (${names.map(qi).join(', ')}) SELECT ${values.join(', ')} FROM ${qi(conn.schema)}.${qi(main.table)} AS src WHERE src.${qi(keyReal)} = $1 RETURNING *`
+      made.push(present(dayCols, (await c.query(sql, p.params)).rows[0]))
+    }
+    return { before, rows: made }
+  })
+}
+
+/** The records with these keys (for details shown from a main record). */
+export async function byKeys(conn, table, keyCol, keys) {
+  const cols = await columnsOf(conn, table)
+  const keyReal = finder(cols)(keyCol)
+  const rows = await readOnly(conn, async (c) => (await c.query(`SELECT * FROM ${qi(conn.schema)}.${qi(table)} WHERE ${qi(keyReal)}::text = ANY($1::text[])`, [keys])).rows)
+  return rows.map((r) => present(cols, r))
 }
 
 /**

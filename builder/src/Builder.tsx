@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { Toasts } from './Actions'
 import { loadApps, saveApp } from './api'
-import { AppFrame, DEFAULT_COLOR, DEFAULT_ICON } from './AppFrame'
+import { AppFrame, DEFAULT_COLOR, DEFAULT_ICON, useAppTheme } from './AppFrame'
 import { askChoice, askConfirm, askText } from './dialogs'
 import { AccessMenu, AppAccessMenu, ElementMenu, IdentityPicker, TemplateMenu } from './chrome'
 import { uid } from './data'
@@ -150,6 +150,7 @@ export function Builder({ appId }: { appId: number | 'new' }) {
   const state = !meta.published ? 'unpublished' : dirty || meta.hasDraft ? 'changes' : 'live'
   const stateLabel = { unpublished: 'Not published', changes: 'Unpublished changes', live: 'Published' }[state]
   const color = app.layout.color || DEFAULT_COLOR
+  const themed = useAppTheme(app.layout)   // the Edit canvas follows the app's theme too, so colours and fonts are seen while designing
 
   return (
     <div className="designer-wrap">
@@ -191,9 +192,9 @@ export function Builder({ appId }: { appId: number | 'new' }) {
         </div>
       ) : (
         <div className="designer">
-          <nav className="appnav editing" style={{ ['--iface' as string]: color }}>
+          <nav className={'appnav editing ' + themed.className} style={{ ['--iface' as string]: color, ...themed.style }}>
             <div className="nav-head">
-              <IdentityPicker color={color} icon={app.layout.icon || DEFAULT_ICON} idleMinutes={app.layout.idleMinutes} onChange={(p) => { const { idleMinutes, ...rest } = p; editLayout('idleMinutes' in p ? { ...rest, idleMinutes } : rest) }} />
+              <IdentityPicker color={color} icon={app.layout.icon || DEFAULT_ICON} idleMinutes={app.layout.idleMinutes} theme={app.layout.theme} onTheme={(theme) => editLayout({ theme })} onChange={(p) => { const { idleMinutes, ...rest } = p; editLayout('idleMinutes' in p ? { ...rest, idleMinutes } : rest) }} />
               <input className="nameinput" value={app.layout.name} onChange={(e) => editLayout({ name: e.target.value })} aria-label="Interface name" />
             </div>
             <div className="nav-pages">
@@ -244,7 +245,7 @@ export function Builder({ appId }: { appId: number | 'new' }) {
             </div>
           </nav>
 
-          <main className="frame-main" onClick={() => setSelId(undefined)}>
+          <main className={'frame-main ' + themed.className} style={themed.style} onClick={() => setSelId(undefined)}>
             <header className="page-head">
               <input className="pagetitle" value={page.name} aria-label="Page name"
                 onChange={(e) => edit((ps) => ps.map((x) => (x.id === page.id ? { ...x, name: e.target.value } : x)))} />
@@ -289,7 +290,7 @@ export function Builder({ appId }: { appId: number | 'new' }) {
                   onChange={(portal) => edit((ps) => ps.map((x) => (x.id === page.id ? { ...x, portal } : x)))}
                   onReload={() => setReloadKey((k) => k + 1)} onForget={(p) => setBlocked((l) => l.filter((x) => x !== p))} />
               : sel
-              ? <Inspector block={sel} tables={tables} columns={selCols} views={selViews} siblings={page.blocks}
+              ? <Inspector block={sel} tables={tables} columns={selCols} views={selViews} siblings={page.blocks} pages={app.layout.pages.map((p) => ({ id: p.id, name: p.name }))}
                   popupViews={popupViews} onViewsChange={setViews}
                   onChange={(nb) => editBlocks((bs) => bs.map((b) => (b.id === nb.id ? nb : b)))} />
               : (

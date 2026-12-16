@@ -1,13 +1,18 @@
-import { useMemo, useRef, useState } from 'react'
+import { useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { ActionBtn } from './Actions'
 import { isAttachmentValue, Thumbs } from './attachments'
-import { cellText, formatCell, resolveColumns, ruleMatches } from './data'
+import { BulkBar, useSelection } from './BulkBar'
+import { cellText, formatCell, groupRows, resolveColumns, ruleMatches } from './data'
 import { CellEditor } from './editing'
 import type { EditApi } from './editing'
+import { Chip, GroupLabel } from './KanbanBlock'
+import { sectionOrder, toggled } from './kanban-core'
 import { notify } from './n8n'
 import type { Block, ColumnMeta, NcRecord } from './types'
+import './css/boards.css'
 
 const PAD = { compact: '3px 8px', normal: '7px 10px', comfortable: '12px 14px' }
+type Lead = 'actions' | 'tick' | 'num'   // the small columns that can sit before the data columns
 
 export function GridBlock({ block, rows, columns, onOpen, editing }: {
   block: Block; rows: NcRecord[]; columns: ColumnMeta[]; onOpen: (r: NcRecord) => void; editing?: EditApi
@@ -18,11 +23,6 @@ export function GridBlock({ block, rows, columns, onOpen, editing }: {
   const gridActions = (c.actions ?? []).filter((a) => a.inGrid !== false)
   const first = gridActions.length > 0 && c.actionsPos === 'first'
   const last = gridActions.length > 0 && !first
-  const actionCell = (r: NcRecord) => (
-    <td style={{ padding: PAD[s.density ?? 'normal'], borderBottom: s.borders === 'none' ? 'none' : '1px solid var(--line)', whiteSpace: 'nowrap' }}>
-      {gridActions.map((a) => <ActionBtn key={a.id} button={a} block={block} row={r} />)}
-    </td>
-  )
   const [q, setQ] = useState('')
   // Inline editing: double-click a value. A single click still opens the record, after a short wait so a double-click can win.
   const keyField = columns.find((x) => x.pk)?.title
@@ -38,6 +38,9 @@ export function GridBlock({ block, rows, columns, onOpen, editing }: {
     } catch (e) { notify((e as Error).message, 'error') }
   }
   const [page, setPage] = useState(0)
+  const bulk = !!c.bulk && !!keyField
+  const sel = useSelection()
+  const [closed, setClosed] = useState<Set<string>>(() => new Set())
 
   const shown = useMemo(() => {
     const t = q.trim().toLowerCase()
@@ -47,6 +50,35 @@ export function GridBlock({ block, rows, columns, onOpen, editing }: {
   const pages = size ? Math.max(1, Math.ceil(shown.length / size)) : 1
   const pg = Math.min(page, pages - 1)
   const visible = size ? shown.slice(pg * size, pg * size + size) : shown.slice(0, c.limit ?? 200)
+  const picked = bulk ? visible.filter((r) => sel.has(r[keyField!])).length : 0
+
+  // Grouping: the rows on this page, in sections by the group-by field (a dropdown's choices keep their order).
+  const groupCol = c.groupBy ? columns.find((x) => x.title === c.groupBy) : undefined
+  const sections = useMemo(() => {
+    if (!c.groupBy) return undefined
+    const g = groupRows(visible, c.groupBy)
+    return sectionOrder([...g.keys()], groupCol?.options).map((name) => ({ name, rows: g.get(name)! }))
+  }, [visible, c.groupBy, groupCol])
+  const index = useMemo(() => new Map(visible.map((r, i) => [r, i])), [visible])
+
+  // Frozen first column: the small leading columns and the first data column stay put when scrolling sideways. Their left
+  // offsets are measured from the table itself, so column widths (set or automatic) are always right.
+  const lead: Lead[] = [...(first ? ['actions' as const] : []), ...(bulk ? ['tick' as const] : []), ...(s.showRowNumbers ? ['num' as const] : [])]
+  const frozenN = s.freezeFirst && cols.length ? lead.length + 1 : 0
+  const [lefts, setLefts] = useState<number[]>([])
+  const tableRef = useRef<HTMLTableElement>(null)
+  useLayoutEffect(() => {
+    if (!frozenN) { if (lefts.length) setLefts([]); return }
+    const tr = tableRef.current?.querySelector('tr:not(.group-row)')
+    if (!tr) return
+    const next: number[] = []
+    let x = 0
+    for (let j = 0; j < frozenN; j++) { next.push(x); x += (tr.children[j] as HTMLElement | undefined)?.offsetWidth ?? 0 }
+    if (next.join() !== lefts.join()) setLefts(next)
+  })
+  const frozen = (j: number): string => (j < frozenN ? ' frozen' + (j === frozenN - 1 ? ' frozen-last' : '') : '')
+  const frz = (j: number, bg: string | undefined, head = false): React.CSSProperties =>
+    j < frozenN ? { position: 'sticky', left: lefts[j] ?? 0, top: head ? (s.stickyHeader === false ? 'auto' : 0) : undefined, zIndex: head ? 3 : 1, background: bg ?? 'var(--panel)' } : {}
 
   const border = s.borders === 'none' ? 'none' : '1px solid var(--line)'
   const cell = (extra: React.CSSProperties = {}): React.CSSProperties => ({
@@ -55,63 +87,99 @@ export function GridBlock({ block, rows, columns, onOpen, editing }: {
     borderRight: s.borders === 'all' ? border : undefined,
     ...extra,
   })
+  const head = (extra: React.CSSProperties = {}): React.CSSProperties => cell({ background: s.headerBg, color: s.headerFg, position: s.stickyHeader === false ? 'static' : 'sticky', top: 0, ...extra })
+  const actionCell = (r: NcRecord, j: number, bg?: string) => (
+    <td className={'actions-cell' + frozen(j)} style={cell({ whiteSpace: 'nowrap', ...frz(j, bg) })}>
+      {gridActions.map((a) => <ActionBtn key={a.id} button={a} block={block} row={r} />)}
+    </td>
+  )
+  const colCount = lead.length + cols.length + (last ? 1 : 0)
+
+  const row = (r: NcRecord) => {
+    const i = index.get(r) ?? 0
+    const hits = (c.rules ?? []).filter((x) => x.field && ruleMatches(r, x))
+    const rowRule = hits.find((x) => x.wholeRow)
+    const base = rowRule?.bg ?? (s.striped && i % 2 ? s.stripeBg || 'rgba(127,127,127,.08)' : s.rowBg)
+    const key = keyField ? r[keyField] : undefined
+    return (
+      <tr key={keyField ? String(key) : i} className={(s.rowClick === 'none' ? '' : 'clickable') + (bulk && sel.has(key) ? ' picked' : '')} style={{ background: base, color: rowRule?.fg }}
+        onClick={(e) => {
+          if (s.rowClick === 'none') return
+          e.stopPropagation()
+          if (editing) { window.clearTimeout(timer.current); timer.current = window.setTimeout(() => onOpen(r), 250) } else onOpen(r)
+        }}>
+        {lead.map((l, j) => l === 'actions' ? actionCell(r, j, base)
+          : l === 'tick' ? (
+            <td key="tick" className={'tick-cell' + frozen(j)} style={cell(frz(j, base))} onClick={(e) => e.stopPropagation()} onDoubleClick={(e) => e.stopPropagation()}>
+              <input type="checkbox" checked={sel.has(key)} onChange={() => sel.toggle(key)} aria-label="Select this row" />
+            </td>
+          ) : <td key="num" className={frozen(j).trim()} style={cell({ color: 'var(--mute)', ...frz(j, base) })}>{pg * size + i + 1}</td>)}
+        {cols.map((k, n) => {
+          const j = lead.length + n
+          const cellRule = hits.find((x) => !x.wholeRow && x.field === k.field)
+          const raw = r[k.field]
+          const pics = isAttachmentValue(raw)
+          const text = pics ? '' : formatCell(raw, k)
+          const canEd = !!editing && !!keyField && editing.can(k.field)
+          const col = columns.find((x) => x.title === k.field)
+          const cid = canEd ? `${String(r[keyField!])}|${k.field}` : ''
+          const isEd = canEd && !!ed && ed.key === r[keyField!] && ed.field === k.field
+          return (
+            <td key={k.field} className={(canEd ? 'ed-cell ' : '') + (isEd ? 'editing ' : '') + (flash === cid && cid ? 'flash' : '') + frozen(j)}
+              title={canEd && !isEd ? 'Double-click to edit' : undefined}
+              onDoubleClick={canEd ? (e) => { e.stopPropagation(); window.clearTimeout(timer.current); setEd({ key: r[keyField!], field: k.field }) } : undefined}
+              style={cell({ textAlign: k.align, fontWeight: k.bold ? 700 : undefined, background: cellRule?.bg, color: cellRule?.fg, verticalAlign: pics ? 'middle' : undefined, ...frz(j, cellRule?.bg ?? base) })}>
+              {/* `block` is an optional prop CellEditor is gaining (pickers for link and picture fields); passed as a spread so this compiles before and after */}
+              {isEd && col ? <CellEditor col={col} value={raw} onCancel={() => setEd(undefined)} onCommit={(v) => commit(r, k.field, v)} {...{ block }} />
+                : pics ? <Thumbs value={raw} size={k.imgSize} />
+                : k.format === 'badge' && text ? <Chip color={col?.colors?.[cellText(raw)]}>{text}</Chip> : text}
+            </td>
+          )
+        })}
+        {last && actionCell(r, colCount - 1, base)}
+      </tr>
+    )
+  }
 
   return (
     <div style={{ fontSize: s.fontSize, color: s.textColor, borderRadius: s.radius, overflow: 'hidden' }}>
       {s.search && <input className="grid-search" placeholder="Search…" value={q} onChange={(e) => { setQ(e.target.value); setPage(0) }} />}
       <div className="scroll" style={{ maxHeight: s.maxHeight ?? 360 }}>
-        <table className="grid" style={{ width: '100%' }}>
+        <table ref={tableRef} className="grid" style={{ width: '100%' }}>
           {s.showHeader !== false && (
             <thead>
               <tr>
-                {first && <th style={cell({ background: s.headerBg, color: s.headerFg, width: 1 })}>Actions</th>}
-                {s.showRowNumbers && <th style={cell({ background: s.headerBg, color: s.headerFg, width: 36 })}>#</th>}
-                {cols.map((k) => (
-                  <th key={k.field} style={cell({ background: s.headerBg, color: s.headerFg, width: k.width, textAlign: k.align, position: s.stickyHeader === false ? 'static' : 'sticky', top: 0 })}>
+                {lead.map((l, j) => l === 'actions' ? <th key="actions" className={frozen(j).trim()} style={head({ width: 1, ...frz(j, s.headerBg, true) })}>Actions</th>
+                  : l === 'tick' ? (
+                    <th key="tick" className={'tick-cell' + frozen(j)} style={head({ width: 34, ...frz(j, s.headerBg, true) })} onClick={(e) => e.stopPropagation()}>
+                      <input type="checkbox" checked={visible.length > 0 && picked >= visible.length} ref={(el) => { if (el) el.indeterminate = picked > 0 && picked < visible.length }}
+                        title={picked >= visible.length && visible.length ? 'Select none' : 'Select all shown'} aria-label="Select all shown"
+                        onChange={(e) => (e.target.checked ? sel.setAll(visible.map((r) => r[keyField!])) : sel.clear())} />
+                    </th>
+                  ) : <th key="num" className={frozen(j).trim()} style={head({ width: 36, ...frz(j, s.headerBg, true) })}>#</th>)}
+                {cols.map((k, n) => (
+                  <th key={k.field} className={frozen(lead.length + n).trim()} style={head({ width: k.width, textAlign: k.align, ...frz(lead.length + n, s.headerBg, true) })}>
                     {k.label || k.field}{editing?.can(k.field) && <span className="edit-flag" title="You can edit this column: double-click a value">✎</span>}
                   </th>
                 ))}
-                {last && <th style={cell({ background: s.headerBg, color: s.headerFg, width: 1 })}>Actions</th>}
+                {last && <th style={head({ width: 1 })}>Actions</th>}
               </tr>
             </thead>
           )}
           <tbody>
-            {visible.map((r, i) => {
-              const hits = (c.rules ?? []).filter((x) => x.field && ruleMatches(r, x))
-              const rowRule = hits.find((x) => x.wholeRow)
-              const base = rowRule?.bg ?? (s.striped && i % 2 ? s.stripeBg || 'rgba(127,127,127,.08)' : s.rowBg)
-              return (
-                <tr key={i} className={s.rowClick === 'none' ? '' : 'clickable'} style={{ background: base, color: rowRule?.fg }}
-                  onClick={(e) => {
-                    if (s.rowClick === 'none') return
-                    e.stopPropagation()
-                    if (editing) { window.clearTimeout(timer.current); timer.current = window.setTimeout(() => onOpen(r), 250) } else onOpen(r)
-                  }}>
-                  {first && actionCell(r)}
-                  {s.showRowNumbers && <td style={cell({ color: 'var(--mute)' })}>{pg * size + i + 1}</td>}
-                  {cols.map((k) => {
-                    const cellRule = hits.find((x) => !x.wholeRow && x.field === k.field)
-                    const raw = r[k.field]
-                    const pics = isAttachmentValue(raw)
-                    const text = pics ? '' : formatCell(raw, k)
-                    const canEd = !!editing && !!keyField && editing.can(k.field)
-                    const col = columns.find((x) => x.title === k.field)
-                    const cid = canEd ? `${String(r[keyField!])}|${k.field}` : ''
-                    const isEd = canEd && !!ed && ed.key === r[keyField!] && ed.field === k.field
-                    return (
-                      <td key={k.field} className={(canEd ? 'ed-cell ' : '') + (isEd ? 'editing ' : '') + (flash === cid && cid ? 'flash' : '')}
-                        title={canEd && !isEd ? 'Double-click to edit' : undefined}
-                        onDoubleClick={canEd ? (e) => { e.stopPropagation(); window.clearTimeout(timer.current); setEd({ key: r[keyField!], field: k.field }) } : undefined}
-                        style={cell({ textAlign: k.align, fontWeight: k.bold ? 700 : undefined, background: cellRule?.bg, color: cellRule?.fg, verticalAlign: pics ? 'middle' : undefined })}>
-                        {isEd && col ? <CellEditor col={col} value={raw} onCancel={() => setEd(undefined)} onCommit={(v) => commit(r, k.field, v)} />
-                          : pics ? <Thumbs value={raw} size={k.imgSize} /> : k.format === 'badge' && text ? <span className="badge">{text}</span> : text}
-                      </td>
-                    )
-                  })}
-                  {last && actionCell(r)}
-                </tr>
-              )
-            })}
+            {sections
+              ? sections.map((g) => {
+                const open = !closed.has(g.name)
+                return [
+                  <tr key={'g|' + g.name} className="group-row">
+                    <td colSpan={colCount} style={{ borderBottom: border }}>
+                      <GroupLabel name={g.name} count={g.rows.length} color={groupCol?.colors?.[g.name]} open={open} onToggle={() => setClosed((x) => toggled(x, g.name))} />
+                    </td>
+                  </tr>,
+                  ...(open ? g.rows.map(row) : []),
+                ]
+              })
+              : visible.map(row)}
           </tbody>
         </table>
       </div>
@@ -122,6 +190,7 @@ export function GridBlock({ block, rows, columns, onOpen, editing }: {
           <button disabled={pg >= pages - 1} onClick={(e) => { e.stopPropagation(); setPage(pg + 1) }}>›</button>
         </div>
       )}
+      {bulk && <BulkBar block={block} rows={shown} selected={sel.set} keyField={keyField!} onClear={sel.clear} />}
     </div>
   )
 }

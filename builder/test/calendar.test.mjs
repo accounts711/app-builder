@@ -40,3 +40,36 @@ test('people may hide a calendar only if the block AND the calendar both allow i
   assert.equal(canHide({ allowHide: true }, { allowHide: false }), false)       // this one is locked always-visible
   assert.equal(canHide({}, { allowHide: false }), false)
 })
+
+// calendar.ts (the colour rules) imports sibling files without their .ts endings, as Vite allows: tell Node where to find them.
+// Older Node (before 22.15 / 23.5) has no registerHooks: those checks are skipped there rather than failing.
+import * as nodeModule from 'node:module'
+const canLoad = typeof nodeModule.registerHooks === 'function'
+if (canLoad) nodeModule.registerHooks({ resolve(spec, ctx, next) { if (/^\.\.?\//.test(spec) && !/\.[a-z]+$/i.test(spec)) { try { return next(spec + '.ts', ctx) } catch { /* not one of ours: resolve as written */ } } return next(spec, ctx) } })
+const { optionColor, pick, styleFor } = canLoad ? await import('../src/calendar.ts') : {}
+const colourTest = (name, fn) => test(name, { skip: canLoad ? false : 'needs Node 22.15+ to load calendar.ts' }, fn)
+
+const cols = [
+  { title: 'Id', uidt: 'ID', pk: true },
+  { title: 'Stage', uidt: 'SingleSelect', options: ['Painted', 'In Kiln', 'Ready'], colors: { Painted: '#ffa374', 'In Kiln': '#ef4444' } },
+  { title: 'Note', uidt: 'SingleLineText' },
+]
+
+colourTest('colour per choice: the builder\'s own colour wins, else the colour NocoDB gives the choice, else nothing', () => {
+  const spec = { mode: 'option', field: 'Stage', map: { Painted: '#123456' } }
+  assert.equal(pick(spec, { Stage: 'Painted' }, cols), '#123456')       // set in the builder
+  assert.equal(pick(spec, { Stage: 'In Kiln' }, cols), '#ef4444')       // not set: NocoDB's colour for that choice
+  assert.equal(pick(spec, { Stage: 'Ready' }, cols), undefined)         // no colour anywhere: the caller falls back to the table colour
+  assert.equal(pick(spec, { Stage: 'In Kiln' }), undefined)             // older callers without columns behave as before
+  assert.equal(pick({ mode: 'option', field: 'Stage' }, { Stage: 'Painted' }, cols), '#ffa374') // no map at all (a field just chosen)
+  assert.equal(optionColor({ field: 'Stage', map: {} }, 'In Kiln', cols), '#ef4444')
+  assert.equal(optionColor({ field: 'Stage', map: { 'In Kiln': 'not a colour' } }, 'In Kiln', cols), '#ef4444') // a bad value is ignored, not injected
+  assert.equal(optionColor({ map: {} }, 'In Kiln', cols), undefined)    // no field chosen
+})
+
+colourTest('an entry\'s fill uses the choice colour from NocoDB when the builder set none', () => {
+  const src = { id: 's', label: 'Pieces', fill: { mode: 'option', field: 'Stage', map: {} }, border: { mode: 'none' }, text: { mode: 'auto' } }
+  assert.equal(styleFor(src, { Stage: 'Painted' }, 0, 6, cols).accent, '#ffa374')
+  assert.equal(styleFor(src, { Stage: 'Ready' }, 0, 6, cols).accent, '#2563eb')   // nothing for Ready: the table's palette colour
+  assert.equal(styleFor(src, { Stage: 'Painted' }, 0, 6).accent, '#2563eb')        // without columns nothing changes for older callers
+})

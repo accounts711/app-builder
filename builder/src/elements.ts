@@ -15,24 +15,26 @@ export const ELEMENT_GROUPS: { title: string; items: ElementInfo[] }[] = [
     { type: 'calendar', desc: 'Dates from one or more tables, colour coded', glyph: '▦' },
     { type: 'supersum', desc: 'A KPI worked out from figures in one or more tables', glyph: 'Σ' },
     { type: 'review', desc: 'Step through records from several tables, with status badges', glyph: '☰' },
+    { type: 'timeline', desc: 'Records as bars over the days of a week or two', glyph: '⟷' },
   ] },
   { title: 'Input', items: [
     { type: 'form', desc: 'Let people add records to a table', glyph: '✎' },
   ] },
   { title: 'Design', items: [
-    { type: 'text', desc: 'Headings and notes', glyph: 'T' },
+    { type: 'text', desc: 'Headings, notes and callouts (Markdown)', glyph: 'T' },
     { type: 'divider', desc: 'A line between sections', glyph: '―' },
     { type: 'button', desc: 'Trigger an n8n automation', glyph: '⚡' },
+    { type: 'notes', desc: 'A sticky note only editors see', glyph: '🗒' },
   ] },
 ]
 
-const NO_TABLE: BlockType[] = ['text', 'button', 'divider', 'calendar', 'supersum', 'review']
+const NO_TABLE: BlockType[] = ['text', 'button', 'divider', 'calendar', 'supersum', 'review', 'notes']
 
 export function newBlock(type: BlockType, tableId?: string): Block {
   return {
     id: uid(), type, title: BLOCK_LABELS[type],
-    config: type === 'button' ? { button: { id: uid(), label: 'Run automation', webhook: '' } } : type === 'calendar' ? { calendar: { sources: [], allowHide: false } } : type === 'supersum' ? { supersum: { figures: [], mode: 'builder', terms: [] } } : type === 'review' ? { review: { sources: [] } } : type === 'form' ? { form: { fields: [], roles: ['supervisor'] } } : {},
-    span: type === 'divider' || type === 'text' || type === 'calendar' || type === 'review' ? 12 : type === 'number' || type === 'button' || type === 'supersum' ? 3 : 6,
+    config: type === 'button' ? { button: { id: uid(), label: 'Run automation', webhook: '' } } : type === 'calendar' ? { calendar: { sources: [], allowHide: false } } : type === 'supersum' ? { supersum: { figures: [], mode: 'builder', terms: [] } } : type === 'review' ? { review: { sources: [] } } : type === 'form' ? { form: { fields: [], roles: ['supervisor'] } } : type === 'timeline' ? { timeline: { days: 7, weekStart: 1 } } : type === 'text' ? { markdown: true } : type === 'notes' ? { text: 'A note for whoever edits this app. People using the app never see it.', markdown: true } : {},
+    span: type === 'divider' || type === 'text' || type === 'calendar' || type === 'review' || type === 'timeline' || type === 'notes' ? 12 : type === 'number' || type === 'button' || type === 'supersum' ? 3 : 6,
     tableId: NO_TABLE.includes(type) ? undefined : tableId,
   }
 }

@@ -14,21 +14,65 @@ import type { BarState } from './FilterBar'
 import type { HistoryCtx } from './RecordHistory'
 import { RecordView, resolveRecord } from './RecordView'
 import { startLive } from './live'
-import { getColumns, getRecords, getSignature } from './nocodb'
-import { isKnownBlockType } from './types'
-import type { Block, ColumnMeta, NcRecord, PopupView } from './types'
+import { filterMatches } from './filter-core'
+import { NavCtx } from './navctx'
+import { countRecords, getColumns, getRecords, getSignature, getTableTitle } from './nocodb'
+import { TimelineBlock } from './TimelineBlock'
+import { isKnownBlockType, OP_LABELS } from './types'
+import type { Block, ColumnMeta, Filter, NcRecord, PopupView } from './types'
 
-function RecordModal({ row, cols, block, views, onClose, editing, history }: { row: NcRecord; cols: ColumnMeta[]; block: Block; views: PopupView[]; onClose: () => void; editing?: EditApi; history?: HistoryCtx }) {
+/**
+ * The record popup. `at` / `count` and the arrows step through the records the block is showing (the same list a "then go to
+ * the next record" button follows). The popup's own header is small: the record layout draws the title and buttons itself.
+ */
+function RecordModal({ row, cols, block, views, onClose, editing, history, at, count, onStep }: {
+  row: NcRecord; cols: ColumnMeta[]; block: Block; views: PopupView[]; onClose: () => void; editing?: EditApi; history?: HistoryCtx
+  at: number; count: number; onStep: (d: -1 | 1) => void
+}) {
   const r = resolveRecord(block, views)
+  const ownClose = r.layout?.headerButtons === false   // the record layout's own sticky header has the ✕ unless it is turned off
+  useEffect(() => {
+    const key = (e: KeyboardEvent) => {
+      if ((e.target as HTMLElement | null)?.closest('input, textarea, select, [contenteditable]')) return
+      if (e.key === 'Escape') onClose()
+      if (e.key === 'ArrowRight' && at < count - 1) onStep(1)
+      if (e.key === 'ArrowLeft' && at > 0) onStep(-1)
+    }
+    window.addEventListener('keydown', key)
+    return () => window.removeEventListener('keydown', key)
+  }, [at, count, onClose, onStep])
   return (
     <div className="modal-bg" onClick={(e) => { e.stopPropagation(); onClose() }}>
       <div className="modal" onClick={(e) => e.stopPropagation()}>
-        <header><b>Record</b><button onClick={onClose}>✕</button></header>
-        <RecordView row={row} cols={cols} layout={r.layout} block={r.block} editing={editing} history={history} />
+        {(count > 1 && at >= 0) || ownClose ? (
+          <header className="modal-nav">
+            {count > 1 && at >= 0 ? (
+              <span className="modal-steps">
+                <button type="button" onClick={() => onStep(-1)} disabled={at <= 0} title="Previous record (←)">‹</button>
+                <small>{at + 1} of {count}</small>
+                <button type="button" onClick={() => onStep(1)} disabled={at >= count - 1} title="Next record (→)">›</button>
+              </span>
+            ) : <span />}
+            {ownClose && <button type="button" onClick={onClose} aria-label="Close">✕</button>}
+          </header>
+        ) : null}
+        <RecordView row={row} cols={cols} layout={r.layout} block={r.block} editing={editing} history={history} onClose={ownClose ? undefined : onClose} />
       </div>
     </div>
   )
 }
+
+/** The handover asked for plain words instead of NocoDB's raw 404 when a block's table is not there (yet). */
+function friendlyError(e: unknown, block: Block, tableTitle?: string): string {
+  const msg = String((e as Error)?.message ?? e)
+  if (/NocoDB 404\b|Cannot GET|table not found|not found in schema/i.test(msg)) {
+    const name = tableTitle ?? (block.title && block.title !== 'Grid' ? block.title : block.tableId)
+    return `This table isn’t in ${/schema/i.test(msg) ? 'the database' : 'NocoDB'} yet (${name}). Create it, or pick another table in the inspector. Everything set up here is kept.`
+  }
+  return msg
+}
+
+const filterText = (f: Filter): string => f.any ? f.any.map(filterText).filter(Boolean).join(' or ') : `${f.field} ${OP_LABELS[f.op] ?? f.op}${f.values?.length ? ' ' + f.values.join(', ') : f.value ? ' ' + f.value : ''}`
 
 /** Editing chrome: only passed in the builder. Without it the block is a plain, live app block. */
 export interface EditProps {
@@ -85,22 +129,38 @@ function KnownLiveBlock({ block, pageName, popupViews, edit, onRows, getRows }: 
   const [rows, setRows] = useState<NcRecord[]>([])
   const [cols, setCols] = useState<ColumnMeta[]>([])
   const [err, setErr] = useState('')
+  const [loading, setLoading] = useState(!!block.tableId && block.type !== 'form')
+  const [total, setTotal] = useState<number>()   // the server's own count for a count tile (so the row limit cannot cap it)
   const [open, setOpen] = useState<NcRecord>()
   const [over, setOver] = useState(false)
   const [bar, setBar] = useState<BarState>(emptyBar)
   const [synced, setSynced] = useState<Date>()
-  const qkey = JSON.stringify([block.connectionId, block.tableId, block.viewId, block.config.filters, block.config.sort, block.config.limit])
+  // A filter handed over by a tile on another page ("open Pieces with Stage = Painted"): once the columns show this table has
+  // that field, the rows are asked for again with it, so the database does the filtering (not just the 200 rows loaded).
+  const nav = useContext(NavCtx)
+  const incoming = nav.incoming && cols.some((c) => c.title === nav.incoming!.field) ? nav.incoming : undefined
+  const filters = incoming ? [...(block.config.filters ?? []), incoming] : block.config.filters
+  // A timeline with no sort of its own loads the newest starts first, so a busy table keeps the entries around today within its limit.
+  const sort = block.config.sort ?? (block.type === 'timeline' && block.config.timeline?.startField ? { field: block.config.timeline.startField, dir: 'desc' as const } : undefined)
+  const qkey = JSON.stringify([block.connectionId, block.tableId, block.viewId, filters, sort, block.config.limit])
   const sec = block.config.refreshSec   // undefined = follow the database connection's rate (instant)
-  const q = { viewId: block.viewId, filters: block.config.filters, sort: block.config.sort, conn: block.connectionId }
+  const q = { viewId: block.viewId, filters, sort, conn: block.connectionId }
+  const countTile = block.type === 'number' && (block.config.agg ?? 'count') === 'count'
 
   const load = useCallback(() => {
-    if (!block.tableId || block.type === 'form') { setRows([]); setCols([]); return } // a form loads its own columns, and needs no rows
+    if (!block.tableId || block.type === 'form') { setRows([]); setCols([]); setLoading(false); return } // a form loads its own columns, and needs no rows
     setErr('')
-    Promise.all([getColumns(block.tableId, block.connectionId), getRecords(block.tableId, block.config.limit ?? 200, q)])
-      .then(([c, r]) => { setCols(c); setRows(r); setSynced(new Date()) })
-      .catch((e) => setErr(String(e.message ?? e)))
+    const tableId = block.tableId
+    Promise.all([
+      getColumns(tableId, block.connectionId),
+      getRecords(tableId, block.config.limit ?? 200, q),
+      countTile ? countRecords(tableId, q).catch(() => undefined) : Promise.resolve(undefined), // no count route (old NocoDB, Postgres without it): the rows are counted instead
+    ])
+      .then(([c, r, n]) => { setCols(c); setRows(r); setTotal(n); setSynced(new Date()) })
+      .catch(async (e) => { const title = await getTableTitle(tableId, block.connectionId).catch(() => undefined); setErr(friendlyError(e, block, title)) })
+      .finally(() => setLoading(false))
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [qkey])
+  }, [qkey, countTile])
   useEffect(load, [load])
 
   // Live updates: the server tells us when the table changes (or we check every `refreshSec` seconds when the block asks for that).
@@ -108,7 +168,7 @@ function KnownLiveBlock({ block, pageName, popupViews, edit, onRows, getRows }: 
     if (!block.tableId || block.type === 'form') return
     return startLive([{
       id: block.id, tableId: block.tableId, conn: block.connectionId, reload: load,
-      signature: () => getSignature(block.tableId!, { viewId: block.viewId, filters: block.config.filters, conn: block.connectionId }),
+      signature: () => getSignature(block.tableId!, { viewId: block.viewId, filters, conn: block.connectionId }),
     }], sec)
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [qkey, sec, load])
@@ -123,23 +183,41 @@ function KnownLiveBlock({ block, pageName, popupViews, edit, onRows, getRows }: 
     setRows((rs) => rs.map((r) => (r[keyField] === key ? { ...r, ...res.row } : r)))
     setOpen((o) => (o && o[keyField] === key ? { ...o, ...res.row } : o))
   }, [keyField, ctx.appId, block])
+  const allowed = !edit && ctx.appId != null && canEditBlock(block, ctx.role, ctx.user)
+  const editing = allowed ? makeEditApi(block, cols, (r, f, v) => save(r, f, v, 'grid'), 'grid') : undefined
+  const popupEditing = allowed ? makeEditApi(block, cols, (r, f, v) => save(r, f, v, 'popup'), 'popup') : undefined
+
+  // The incoming filter is applied to the loaded rows as well, so the list is right even before the filtered reload lands.
+  const shown = useMemo(() => {
+    const base = applyBar(rows, block.config, bar, cols)
+    return incoming ? base.filter((r) => filterMatches(r, incoming)) : base
+  }, [rows, block.config, bar, cols, incoming])
+  useEffect(() => { onRows(block.id, shown) }, [shown, block.id, onRows])
+
+  // The popup steps through the shown records; "then go to the next record" buttons use the same order.
+  const openAt = open && keyField ? shown.findIndex((r) => r[keyField] === open[keyField]) : -1
+  const step = useCallback((d: -1 | 1) => {
+    setOpen((o) => {
+      if (!o || !keyField) return o
+      const i = shown.findIndex((r) => r[keyField] === o[keyField])
+      return shown[i + d] ?? o
+    })
+  }, [shown, keyField])
   // Record buttons that change a record (not n8n ones) tell the block, so the row on screen shows the new values at once.
   const actionScope = useMemo(() => ({
     blockId: block.id,
+    reload: load,            // after copies are made
     applyRow: (key: unknown, row: NcRecord) => {
       if (!keyField) return
       setRows((rs) => rs.map((r) => (r[keyField] === key ? { ...r, ...row } : r)))
       setOpen((o) => (o && o[keyField] === key ? { ...o, ...row } : o))
     },
-  }), [block.id, keyField])
-  const allowed = !edit && ctx.appId != null && canEditBlock(block, ctx.role, ctx.user)
-  const editing = allowed ? makeEditApi(block, cols, (r, f, v) => save(r, f, v, 'grid'), 'grid') : undefined
-  const popupEditing = allowed ? makeEditApi(block, cols, (r, f, v) => save(r, f, v, 'popup'), 'popup') : undefined
+    next: () => step(1),
+    addRow: (row: NcRecord) => setRows((rs) => [row, ...rs]),
+  }), [block.id, keyField, load, step])
 
-  const shown = useMemo(() => applyBar(rows, block.config, bar, cols), [rows, block.config, bar, cols])
-  useEffect(() => { onRows(block.id, shown) }, [shown, block.id, onRows])
-
-  const bare = ['text', 'divider', 'button'].includes(block.type)
+  const bare = ['text', 'divider', 'button', 'notes'].includes(block.type)
+  if (block.type === 'notes' && !edit) return null   // notes are for whoever edits the app; people using it never see them
   const live = block.tableId && block.type !== 'form' && sec !== 0 && !err && (
     <span className="live" title={`Live: ${sec === undefined ? 'updates as soon as the database changes' : `checks every ${sec}s`}${synced ? ` · last loaded ${synced.toLocaleTimeString()}` : ''}`}>●</span>
   )
@@ -149,13 +227,14 @@ function KnownLiveBlock({ block, pageName, popupViews, edit, onRows, getRows }: 
     <ActionCtx.Provider value={actionScope}>
     <section data-block={block.id}
       className={'block' + (bare ? ' bare' : '') + (edit ? ' editable' : '') + (edit?.selected ? ' sel' : '') + (over ? ' over' : '')}
-      style={{ gridColumn: `span ${block.span}` }}
+      style={{ gridColumn: `span ${block.span}`, ['--span' as string]: block.span }}
       onClick={edit ? (e) => { e.stopPropagation(); edit.onSelect() } : undefined}
       onDragOver={edit ? (e) => { e.preventDefault(); setOver(true) } : undefined}
       onDragLeave={edit ? () => setOver(false) : undefined}
       onDrop={edit ? (e) => { e.preventDefault(); setOver(false); edit.onDropOn() } : undefined}>
       <BlockCss block={block} />
       {open && <RecordModal row={open} cols={cols} block={block} views={popupViews} onClose={() => setOpen(undefined)} editing={popupEditing}
+        at={openAt} count={shown.length} onStep={step}
         history={{ appId: ctx.appId ?? null, block, recordKey: keyField ? open[keyField] : undefined, version: JSON.stringify(open) }} />}
       {(edit || (!bare && block.title)) && (
         <header draggable={!!edit} onDragStart={edit?.onDragStart} title={edit ? 'Drag to move this element' : undefined}>
@@ -177,8 +256,11 @@ function KnownLiveBlock({ block, pageName, popupViews, edit, onRows, getRows }: 
         block.type === 'review' ? <ReviewBlock block={block} popupViews={popupViews} /> :
         block.type === 'form' ? <FormBlock block={block} /> :
         err ? <div className="empty err">{err}</div> : <>
+          {incoming && <div className="incoming-filter" title="Filtered by the tile you clicked. Choose a page in the side bar to clear it.">Showing: {filterText(incoming)}</div>}
           {block.config.filterBar?.length || block.config.allowFilters ? <FilterBar block={block} columns={cols} rows={rows} state={bar} onChange={setBar} /> : null}
-          <BlockView block={block} rows={shown} columns={cols} onOpen={setOpen} editing={editing} />
+          {block.type === 'timeline'
+            ? <TimelineBlock block={block} rows={shown} columns={cols} onOpen={setOpen} />
+            : <BlockView block={block} rows={shown} columns={cols} onOpen={setOpen} editing={editing} loading={loading} total={bar.adhoc.length || Object.keys(bar.preset).length ? undefined : total} />}
         </>}
     </section>
     </ActionCtx.Provider>

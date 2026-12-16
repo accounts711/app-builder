@@ -5,8 +5,9 @@ import { ColorInput } from './CalendarInspector'
 import { getColumns, listTables, listViews } from './nocodb'
 import { useSSState } from './SuperSumBlock'
 import { AGG_LABEL, checkFormula, FIGURE_LIMIT, FIGURE_LIMIT_MAX, formatResult, formulaCode, FUNCTION_HELP, OP_SYMBOL, parse, renameInCode, renameInTerms, validName } from './supersum-core'
-import { FILTER_OPS, OP_LABELS } from './types'
-import type { Block, BlockConfig, ColumnMeta, Filter, FigAgg, SSColorRule, SSFigure, SSNode, SSOp, SSTerm, SuperSumConfig, TableMeta, ViewMeta } from './types'
+import { FiltersEditor } from './FilterEditor'
+import { TablePicker } from './TablePicker'
+import type { Block, BlockConfig, ColumnMeta, FigAgg, SSColorRule, SSFigure, SSNode, SSOp, SSTerm, SuperSumConfig, TableMeta, ViewMeta } from './types'
 import { checkWhere } from './where'
 
 const NUMERIC = ['Number', 'Decimal', 'Currency', 'Percent', 'Rating', 'Duration', 'Year', 'AutoNumber', 'Formula', 'Lookup', 'Rollup']
@@ -54,7 +55,6 @@ function FigureCard({ fig, index, conns, taken, onChange, onRename, onRemove, bl
   const dbs = conns.filter((x) => isDb(x.type))
   const defaultDb = dbs.find((x) => x.isDefault)
   const filters = fig.filters ?? []
-  const updFilter = (i: number, p: Partial<Filter>) => set({ filters: filters.map((f, j) => (j === i ? { ...f, ...p } : f)) })
   const nameErr = nm === fig.name ? '' : !validName(nm) ? 'Use letters, numbers and _ only, starting with a letter.' : taken.some((t) => t.toLowerCase() === nm.toLowerCase() && t !== fig.name) ? 'Another figure already has that name.' : ''
   const whereErr = checkWhere(fig.where, names)
   let rowErr = ''
@@ -90,10 +90,7 @@ function FigureCard({ fig, index, conns, taken, onChange, onRename, onRemove, bl
           </label>
         )}
         <label>Table
-          <select value={fig.tableId ?? ''} onChange={(e) => set({ tableId: e.target.value || undefined, viewId: undefined, field: undefined, rowExpr: undefined, filters: [], where: undefined })}>
-            <option value="">— choose —</option>
-            {tables.map((t) => <option key={t.id} value={t.id}>{t.title}</option>)}
-          </select>
+          <TablePicker value={fig.tableId} tables={tables} conn={fig.connectionId} onChange={(id) => set({ tableId: id, viewId: undefined, field: undefined, rowExpr: undefined, filters: [], where: undefined })} />
         </label>
         {fig.tableId && (
           <>
@@ -130,21 +127,7 @@ function FigureCard({ fig, index, conns, taken, onChange, onRename, onRemove, bl
             )}
             {needsField && !fig.field && !fig.rowExpr?.trim() && <small className="ss-err">Choose the field to {fig.agg === 'distinct' ? 'count different values of' : 'work out'}.</small>}
 
-            <fieldset><legend>Only rows where… (point and click)</legend>
-              {filters.map((f, i) => (
-                <div className="frow" key={i}>
-                  <select value={f.field} onChange={(e) => updFilter(i, { field: e.target.value })}>
-                    <option value="">field…</option>{names.map((n) => <option key={n}>{n}</option>)}
-                  </select>
-                  <select value={f.op} onChange={(e) => updFilter(i, { op: e.target.value as Filter['op'] })}>
-                    {FILTER_OPS.map((o) => <option key={o} value={o}>{OP_LABELS[o]}</option>)}
-                  </select>
-                  {!['blank', 'notblank'].includes(f.op) && <input value={f.value ?? ''} placeholder="value" onChange={(e) => updFilter(i, { value: e.target.value })} />}
-                  <button type="button" onClick={() => set({ filters: filters.filter((_, j) => j !== i) })}>✕</button>
-                </div>
-              ))}
-              <button type="button" onClick={() => set({ filters: [...filters, { field: names[0] ?? '', op: 'eq', value: '' }] })}>+ Filter</button>
-            </fieldset>
+            <FiltersEditor filters={filters} columns={columns} onChange={(fs) => set({ filters: fs })} legend="Only rows where… (point and click)" />
 
             <label>…and/or filter code
               <textarea className={'code' + (whereErr ? ' bad' : '')} rows={2} spellCheck={false} value={fig.where ?? ''}

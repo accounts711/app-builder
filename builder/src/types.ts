@@ -1,31 +1,85 @@
 // Layout schema v1: the JSON stored in NocoDB and rendered by the React app.
-export type BlockType = 'grid' | 'kanban' | 'gallery' | 'number' | 'bar' | 'text' | 'button' | 'divider' | 'calendar' | 'supersum' | 'review' | 'form'
+export type BlockType = 'grid' | 'kanban' | 'gallery' | 'number' | 'bar' | 'text' | 'button' | 'divider' | 'calendar' | 'supersum' | 'review' | 'form' | 'timeline' | 'notes'
 export type Agg = 'count' | 'sum' | 'avg' | 'min' | 'max'
 
-export type FilterOp = 'eq' | 'neq' | 'like' | 'gt' | 'lt' | 'gte' | 'lte' | 'blank' | 'notblank'
-export const FILTER_OPS: FilterOp[] = ['eq', 'neq', 'like', 'gt', 'lt', 'gte', 'lte', 'blank', 'notblank']
+/**
+ * Operators of a fixed filter (and of grid rules, badges and calendar rules). The first nine are NocoDB's own; the rest are
+ * turned into NocoDB filter code by filter-core.ts: `within` (a date preset such as today or the next 7 days), `checked` /
+ * `unchecked` (tick boxes), `anyof` / `noneof` (several choices, in `values`).
+ */
+export type FilterOp = 'eq' | 'neq' | 'like' | 'gt' | 'lt' | 'gte' | 'lte' | 'blank' | 'notblank' | 'within' | 'checked' | 'unchecked' | 'anyof' | 'noneof'
+export const FILTER_OPS: FilterOp[] = ['eq', 'neq', 'like', 'gt', 'lt', 'gte', 'lte', 'blank', 'notblank', 'within', 'checked', 'unchecked', 'anyof', 'noneof']
 /** Plain-English labels shown in the UI; the stored value stays the NocoDB operator. */
 export const OP_LABELS: Record<FilterOp, string> = {
   eq: 'is', neq: 'is not', like: 'contains', gt: 'is greater than', lt: 'is less than',
   gte: 'is at least', lte: 'is at most', blank: 'is empty', notblank: 'is not empty',
+  within: 'is within', checked: 'is ticked', unchecked: 'is not ticked', anyof: 'is any of', noneof: 'is none of',
 }
+/** Operators that take no value. */
+export const NO_VALUE_OPS: FilterOp[] = ['blank', 'notblank', 'checked', 'unchecked']
+/** Date presets for the `within` operator (`past_N` / `next_N` also work for any number of days). */
+export const WITHIN_PRESETS: { id: string; label: string }[] = [
+  { id: 'today', label: 'today' }, { id: 'yesterday', label: 'yesterday' }, { id: 'tomorrow', label: 'tomorrow' },
+  { id: 'this_week', label: 'this week' }, { id: 'next_week', label: 'next week' }, { id: 'past_week', label: 'the past week' },
+  { id: 'past_7', label: 'the past 7 days' }, { id: 'next_7', label: 'the next 7 days' },
+  { id: 'past_30', label: 'the past 30 days' }, { id: 'next_30', label: 'the next 30 days' },
+  { id: 'this_month', label: 'this month' }, { id: 'past_or_today', label: 'today or earlier (overdue)' }, { id: 'future_or_today', label: 'today or later' },
+]
 
 /** A rule a record must meet for an "update" button to work on it. */
 export interface ButtonCondition { field: string; op: 'is' | 'isnt' | 'empty' | 'nempty'; value?: string }
 
 /**
+ * What a "duplicate" button makes. Without `days`: copies of the record, every field as it is except the name, the picked date,
+ * the dates that move, and money fields (left empty unless the person ticks them). With `days`: rows in a separate table, one
+ * per day, that point back to the record; money never goes there.
+ */
+export interface DuplicateSetup {
+  nameField?: string         // each copy gets its own name here (starts as the original's)
+  dateField?: string         // the date or date-time the person picks on the calendar
+  moveFields?: string[]      // other dates that move by the same number of days (an end date, a deadline)
+  money?: string[]           // fields holding money. Missing = guessed from their names until the builder ticks them
+  days?: DaysSetup           // set: add rows for extra days to a table of their own instead of copying the record
+}
+
+/** The table of extra days (made in the database by its owner) and how it connects to the record it is filled from. */
+export interface DaysSetup {
+  connectionId?: string      // the same database as the record's table
+  tableId?: string
+  linkField?: string         // column there that gets the main record's number
+  nameField?: string
+  dateField?: string
+  connect?: Record<string, string>   // column there -> field of the main record copied into it, per day
+  locked?: boolean           // true: the person adding days cannot change `connect`
+}
+
+/** Calendar entries that point at a main record (extra days of an event): which of its fields to show, read live. */
+export interface LinkedRecord {
+  linkField?: string         // column of the calendar's table holding the main record's number
+  connectionId?: string      // the same database as the calendar's table
+  tableId?: string           // the main table
+  fields?: string[]          // the only fields of it that are ever shown
+}
+
+/**
  * A button on each row / in the record popup. By default it sends the row's data to an n8n webhook.
  * With kind 'update' it changes the record itself instead (sets fixed values on some fields), with no workflow.
+ * With kind 'duplicate' it copies the record once per day the person picks, each copy with its own name.
  */
 export interface ActionButton {
-  kind?: 'n8n' | 'update'    // default n8n
+  kind?: 'n8n' | 'update' | 'duplicate' | 'copy'   // default n8n. copy = make one new record from chosen fields of this one (no calendar)
   connectionId?: string      // which n8n instance (default = the default n8n connection)
   id: string
   label: string
-  webhook: string            // n8n webhook path, e.g. /webhook/abc-123 (host comes from N8N_URL). Empty for update buttons.
-  set?: { field: string; value: string }[]   // update: the fields to change and their new values ("today" works for date fields)
-  roles?: Who[]              // update: who may press it besides admins: roles and/or named people (the server checks)
-  onlyWhen?: ButtonCondition // update: only works on records that meet this
+  webhook: string            // n8n webhook path, e.g. /webhook/abc-123 (host comes from N8N_URL). For update buttons: also call this workflow with the record after the change (optional)
+  set?: { field: string; value: string }[]   // update / copy: the fields to change and their new values ("today" works for date fields, "now" for date-time fields)
+  copy?: DuplicateSetup      // duplicate: which fields change on a copy
+  copyFields?: string[]      // copy: the fields taken from this record (the rest start empty, then `set` is applied)
+  prompt?: { field: string; label?: string }   // update: ask the person for a value when pressed, and write it to this field
+  then?: 'next'              // update: afterwards move the record popup on to the next record
+  roles?: Who[]              // update, duplicate, copy: who may press it besides admins: roles and/or named people (the server checks)
+  onlyWhen?: ButtonCondition // update, duplicate, copy: only works on records that meet this
+  conditions?: ButtonCondition[]   // more rules: every one of them must hold as well (AND)
   color?: string
   confirm?: string           // if set, asks this question before sending
   inGrid?: boolean           // default true
@@ -42,7 +96,7 @@ export interface RecordItem {
   hideLabel?: boolean
   imageMode?: 'thumbs' | 'carousel' | 'hero'   // field holding pictures: how to show them
   text?: string                                // text element; {Field name} is replaced by the record's value
-  size?: 'small' | 'normal' | 'large' | 'title'
+  size?: 'small' | 'normal' | 'large' | 'title' | 'xl'   // xl: extra large, for the heading field of a popup
   bold?: boolean
   align?: 'left' | 'center' | 'right'
   color?: string
@@ -54,6 +108,7 @@ export interface RecordItem {
 export interface RecordField { field: string; label?: string; span?: 1 | 2; hidden?: boolean }
 export interface RecordLayout {
   titleField?: string        // big heading of the popup
+  headerButtons?: boolean    // the popup's buttons sit beside the heading in a sticky header (default on, like Airtable); off = where the layout places them
   columns?: 1 | 2            // field grid columns
   showEmpty?: boolean        // show fields with no value (default true)
   fields?: RecordField[]     // legacy simple list; ignored when `items` is set
@@ -80,7 +135,12 @@ export interface BarFilter {
   kind?: 'select' | 'text'   // legacy (older apps): select = "is", text = "contains"
 }
 
-export interface Filter { field: string; op: FilterOp; value?: string }
+/**
+ * One fixed filter. `value` holds the text / number / date, or the preset id for `within`; `values` the choices for `anyof` /
+ * `noneof`. A filter with `any` is instead a group: the record passes when ANY of those filters matches (OR), and `field` / `op`
+ * are ignored. Filters in a list are combined with AND.
+ */
+export interface Filter { field: string; op: FilterOp; value?: string; values?: string[]; any?: Filter[] }
 export interface Sort { field: string; dir: 'asc' | 'desc' }
 
 export type CellFormat = 'text' | 'number' | 'currency' | 'percent' | 'date' | 'badge' | 'checkbox'
@@ -98,7 +158,7 @@ export interface GridColumn {
   imgSize?: 'small' | 'medium' | 'large'   // attachment columns: thumbnail size
   readOnly?: boolean         // when the block allows editing: keep this column locked
 }
-export interface CondRule { field: string; op: FilterOp; value?: string; bg?: string; fg?: string; wholeRow?: boolean }
+export interface CondRule { field: string; op: FilterOp; value?: string; values?: string[]; bg?: string; fg?: string; wholeRow?: boolean }
 export interface GridStyle {
   density?: 'compact' | 'normal' | 'comfortable'
   striped?: boolean
@@ -117,6 +177,33 @@ export interface GridStyle {
   pageSize?: number          // 0 = no pagination
   search?: boolean
   rowClick?: 'detail' | 'none'
+  freezeFirst?: boolean      // keep the first column in view when scrolling sideways
+}
+
+/** A number tile's look: caption, colour, icon, colour by value, and where a click goes. */
+export interface TileConfig {
+  caption?: string           // line under the number (default: "count", "sum of Price", ...)
+  color?: string             // colour of the number
+  icon?: string              // an emoji shown beside the number
+  colors?: SSColorRule[]     // colour the number by its value; the first rule that matches wins
+  format?: 'number' | 'currency' | 'percent' | 'compact'
+  decimals?: number
+  prefix?: string
+  suffix?: string
+  goto?: { pageId: string; filter?: Filter }   // clicking the tile opens this page; the filter is applied to its blocks that have that field
+}
+
+/** A timeline element: records of one table laid out as bars over days (a week or two at a time). */
+export interface TimelineConfig {
+  startField?: string        // date or date-time
+  endField?: string          // optional: the bar runs to this date (same day when missing)
+  titleField?: string
+  titleTemplate?: string     // e.g. "{Customer} · {Item}" (overrides titleField)
+  groupField?: string        // one row of the timeline per value of this field (missing = one row per record)
+  colorField?: string        // a single-select field whose option colours fill the bars
+  color?: string             // fixed bar colour when there is no colour field
+  days?: 7 | 14 | 30         // how many days are shown at once (default 7)
+  weekStart?: 0 | 1          // 0 = Sunday, 1 = Monday (default)
 }
 
 export interface BlockConfig {
@@ -146,15 +233,22 @@ export interface BlockConfig {
   filters?: Filter[]         // AND-combined, applied by NocoDB (where=)
   sort?: Sort                // applied by NocoDB (sort=)
   fields?: string[]          // grid: visible columns (by column title)
-  groupBy?: string           // kanban / bar: field to group by
+  groupBy?: string           // kanban / bar: field to group by. grid / gallery: rows are shown in collapsible groups by this field
+  laneOrder?: string[]       // kanban: the order of the columns (values not listed come after, in the order they appear)
+  hiddenLanes?: string[]     // kanban: values whose column is not shown
+  bulk?: boolean             // grid / kanban / gallery: people can tick several records and press a button for all of them
   titleField?: string        // kanban / gallery card title
   imageField?: string        // gallery: attachment field
   subtitleFields?: string[]  // kanban / gallery secondary lines
   agg?: Agg                  // number / bar
   field?: string             // number / bar: field to aggregate (not needed for count)
-  text?: string              // text block body
+  tile?: TileConfig          // number: caption, colour, icon, colour rules, click-through
+  text?: string              // text / notes block body
+  markdown?: boolean         // text block: the body is Markdown (headings, bold, lists, links). Missing = plain text (older apps)
+  callout?: 'info' | 'warning' | 'success'   // text block: shown as a coloured callout box
   limit?: number             // max rows fetched
   calendar?: CalendarConfig  // calendar block: one or more tables shown on one calendar
+  timeline?: TimelineConfig  // timeline block: bars over days from the block's table
   supersum?: SuperSumConfig  // super sum block: a calculation across figures from one or more tables
   form?: FormConfig          // form block: people add records to the table
   review?: ReviewConfig      // record review block: a list of records from one or more tables on the left, the chosen record on the right
@@ -207,9 +301,11 @@ export interface FormField {
   help?: string              // small text under the field
   placeholder?: string
   required?: boolean         // must be filled in (a tick box must be ticked)
-  default?: string           // the starting value. For a date, `today` means the day the form is opened.
+  default?: string           // the starting value. For a date, `today` means the day the form is opened; for a date-time, `now`.
   span?: 1 | 2               // in a two-column form: 2 = full width
   hidden?: boolean           // not shown: every new record gets `default` for this field (the server applies it)
+  camera?: boolean           // picture fields: on a phone, open the camera straight away
+  scan?: boolean             // number / text fields: offer a barcode / QR scanner button
 }
 export interface FormConfig {
   fields: FormField[]
@@ -302,6 +398,12 @@ export interface CalSource {
   rules?: CalRule[]
   recordViewId?: string           // saved popup layout used when an entry is clicked
   limit?: number                  // newest N rows fetched (default 500)
+  actions?: ActionButton[]        // buttons in the popup of this table's entries
+  linked?: LinkedRecord           // these rows point at a main record: show some of its details
+  editable?: boolean              // people may edit this table's records in the entry popup (same rules as a grid block's popup)
+  editRoles?: Who[]               // which roles and named people may edit (admins always can)
+  editFields?: string[]           // the fields that may be edited. Nothing is editable until fields are ticked.
+  editStyle?: 'plain' | 'box'     // 'box' = editable values look like text boxes and open with one click
 }
 export interface CalendarConfig {
   sources: CalSource[]
@@ -358,11 +460,29 @@ export interface PopupView {
   actions?: ActionButton[]
 }
 
+/** An app's own look. Every colour is a CSS colour (free hex); fonts are names from FONT_CHOICES (theme.ts) or any Google Font family. */
+export interface AppTheme {
+  bg?: string                // page background
+  panel?: string             // blocks, side bar and popups
+  border?: string            // lines around panels
+  primary?: string           // buttons, links, the active page (defaults to `color`)
+  accent?: string            // a second highlight colour (badges, tiles)
+  text?: string
+  muted?: string             // secondary text
+  headingFont?: string
+  bodyFont?: string
+  radius?: number            // corner radius of panels and buttons, px
+  logo?: string              // picture address shown in the side bar above the app name
+  mode?: 'light' | 'dark' | 'auto'   // dark mode: auto follows the device (default light)
+  stackOnPhone?: boolean     // every element takes the full width on narrow screens (default on)
+}
+
 export interface AppLayout {
   version: number            // layout format (see LAYOUT_VERSION in portable.ts): older ones are brought up to date when opened
   name: string
   color?: string             // interface colour, shown in the nav and on the app card
   icon?: string              // emoji shown next to the name
+  theme?: AppTheme           // the app's own colours, fonts, corners and logo
   access?: Who[]             // who can open this app: exactly these roles and people, whatever apps they were given in Settings (missing = the apps given to each person there; empty = admins only)
   idleMinutes?: number       // a screen left untouched this long times out and stops checking for updates (missing = 5, 0 = never)
   pages: Page[]
@@ -383,6 +503,8 @@ export type SaveMode = 'draft' | 'publish' | 'discard'
 export interface TableMeta {
   id: string
   title: string
+  base?: string              // the NocoDB base (project) this table is in, when the connection holds several
+  baseTitle?: string
 }
 
 export interface ViewMeta { id: string; title: string; type: number }
@@ -391,8 +513,14 @@ export interface ColumnMeta {
   title: string
   uidt: string
   pk?: boolean
+  id?: string                // NocoDB column id (needed to set link fields)
   options?: string[]         // choices of a single/multi select field
+  colors?: Record<string, string>   // choice -> colour, as set in NocoDB
+  linkTo?: string            // link fields: the id of the table they point at
+  linkType?: string          // link fields: bt (one), oo (one), hm / mm (many)
 }
+/** Link fields: NocoDB calls them LinkToAnotherRecord (older) or Links. */
+export const isLinkType = (uidt?: string) => uidt === 'LinkToAnotherRecord' || uidt === 'Links'
 
 export type NcRecord = Record<string, unknown>
 
@@ -411,4 +539,6 @@ export const BLOCK_LABELS: Record<BlockType, string> = {
   supersum: 'Super sum',
   review: 'Record review',
   form: 'Form',
+  timeline: 'Timeline',
+  notes: 'Editor notes',
 }

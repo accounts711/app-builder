@@ -39,7 +39,7 @@ export function describe(e: AuditEntry): { what: string; detail: string; tone: '
   const where = [e.block ?? e.page, e.app].filter(Boolean).join(' · ')
   switch (e.kind) {
     case 'record': {
-      if (e.action === 'create') return { what: 'Added a record', detail: [list(e.created, (k, v) => `${k}: ${fmtValue(v)}`), where].filter(Boolean).join('  ·  '), tone: 'normal' }
+      if (e.action === 'create') return { what: e.via === 'duplicate' ? `Copied a record${e.button ? ` with the “${String(e.button)}” button` : ''}` : 'Added a record', detail: [list(e.created, (k, v) => `${k}: ${fmtValue(v)}`), where].filter(Boolean).join('  ·  '), tone: 'normal' }
       const rec = e.key !== undefined && e.key !== null ? ` (${fmtValue(e.key, 30)})` : ''
       return { what: `Changed a record${rec}${e.via === 'button' && e.button ? ` with the “${String(e.button)}” button` : ''}`, detail: [list(e.changes, (k, v) => `${k}: ${fmtValue((v as { from?: unknown }).from)} → ${fmtValue((v as { to?: unknown }).to)}`), where].filter(Boolean).join('  ·  '), tone: 'normal' }
     }

@@ -1,0 +1,91 @@
+import { useEffect, useRef, useState } from 'react'
+import { linkOptions } from './api'
+import type { Block } from './types'
+import './css/forms.css'
+import { linkKey, linkTitle } from './form-core'
+
+interface Option { key: string; title: string }
+
+/**
+ * Chooses the one record a link field points at: a search box, the matching records underneath (newest first, narrowed as you
+ * type), and "none". `value` is the record's key (or the raw cell value from NocoDB); `onChange` gets the chosen key or null.
+ * In a cell (`cell`) it opens straight away, Enter picks the highlighted record, Esc gives up.
+ */
+export function LinkPicker({ block, field, value, appId, sourceId, onChange, onCancel, cell, disabled, placeholder, id, invalid }: {
+  block: Block; field: string; value: unknown; appId?: number; sourceId?: string
+  onChange: (key: string | null, title: string) => void
+  onCancel?: () => void                  // Esc or clicking away without choosing (cell editors)
+  cell?: boolean; disabled?: boolean; placeholder?: string; id?: string; invalid?: boolean
+}) {
+  const current = linkKey(value)
+  const [q, setQ] = useState('')
+  const [open, setOpen] = useState(!!cell)
+  const [opts, setOpts] = useState<Option[]>([])
+  const [more, setMore] = useState(false)
+  const [busy, setBusy] = useState(false)
+  const [err, setErr] = useState('')
+  const [hi, setHi] = useState(0)
+  const [shownTitle, setShownTitle] = useState(linkTitle(value))
+  const input = useRef<HTMLInputElement>(null)
+  const done = useRef(false)
+  // a form keeps only the key, so remember the name of the record chosen here to keep showing it
+  const chosen = useRef<Option | null>(null)
+  useEffect(() => { const k = linkKey(value); setShownTitle(chosen.current && chosen.current.key === k ? chosen.current.title : linkTitle(value)) }, [value])
+  useEffect(() => { if (cell) input.current?.focus() }, [cell])
+
+  // Ask the server a moment after typing stops, not on every key.
+  useEffect(() => {
+    if (!open) return
+    let on = true
+    setBusy(true); setErr('')
+    const t = window.setTimeout(() => {
+      linkOptions(appId, block, field, q, sourceId ? { id: sourceId } : undefined)
+        .then((r) => { if (!on) return; setOpts(r.options); setMore(r.more); setHi(0) })
+        .catch((e: Error) => { if (on) setErr(e.message || 'Could not load the records.') })
+        .finally(() => { if (on) setBusy(false) })
+    }, q ? 250 : 0)
+    return () => { on = false; window.clearTimeout(t) }
+  }, [open, q, appId, block, field, sourceId])
+
+  const choose = (o: Option | null) => {
+    if (done.current) return
+    done.current = true
+    setOpen(false); setQ('')
+    chosen.current = o
+    setShownTitle(o?.title ?? '')
+    onChange(o ? o.key : null, o?.title ?? '')
+    done.current = false
+  }
+  const giveUp = () => { setOpen(false); setQ(''); onCancel?.() }
+  const rows: (Option | null)[] = [null, ...opts]   // null = "none"
+  const key = (e: React.KeyboardEvent) => {
+    e.stopPropagation()
+    if (e.key === 'Escape') { e.preventDefault(); giveUp() }
+    else if (e.key === 'ArrowDown') { e.preventDefault(); setOpen(true); setHi((h) => Math.min(h + 1, rows.length - 1)) }
+    else if (e.key === 'ArrowUp') { e.preventDefault(); setHi((h) => Math.max(h - 1, 0)) }
+    else if (e.key === 'Enter') { e.preventDefault(); if (open && !busy) choose(rows[hi] ?? null); else setOpen(true) }
+  }
+  const stop = (e: React.SyntheticEvent) => e.stopPropagation()
+
+  return (
+    <div className={'lp' + (cell ? ' celled' : '')} onClick={stop} onDoubleClick={stop}>
+      <input ref={input} id={id} type="text" role="combobox" aria-expanded={open} aria-autocomplete="list" aria-invalid={invalid || undefined} disabled={disabled}
+        value={open ? q : shownTitle} placeholder={open ? 'Type to search…' : placeholder || (current ? '' : 'Choose a record…')}
+        onFocus={() => setOpen(true)} onClick={() => setOpen(true)} onChange={(e) => { setQ(e.target.value); setOpen(true) }} onKeyDown={key}
+        onBlur={() => { if (cell) giveUp(); else { setOpen(false); setQ('') } }} />
+      {!open && current && !disabled && <button type="button" className="lp-clear" aria-label="Clear" onMouseDown={(e) => e.preventDefault()} onClick={() => choose(null)}>✕</button>}
+      {open && (
+        <ul className="lp-list" role="listbox" onMouseDown={(e) => e.preventDefault() /* keep the box focused so the click lands before blur */}>
+          <li role="option" aria-selected={current === null} className={'none' + (hi === 0 ? ' on' : '') + (current === null ? ' sel' : '')} onClick={() => choose(null)}>— none —</li>
+          {opts.map((o, i) => (
+            <li key={o.key} role="option" aria-selected={o.key === current} className={(hi === i + 1 ? 'on' : '') + (o.key === current ? ' sel' : '')} onMouseEnter={() => setHi(i + 1)} onClick={() => choose(o)}>{o.title || o.key}</li>
+          ))}
+          {busy && <li className="lp-msg">Looking…</li>}
+          {!busy && err && <li className="lp-msg">{err}</li>}
+          {!busy && !err && opts.length === 0 && <li className="lp-msg">{q ? 'Nothing matches.' : 'No records to choose from.'}</li>}
+          {!busy && more && <li className="lp-msg">More records match: type to narrow them down.</li>}
+        </ul>
+      )}
+    </div>
+  )
+}

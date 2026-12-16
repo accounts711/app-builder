@@ -5,6 +5,8 @@ import { ColorInput } from './CalendarInspector'
 import { ActionsInspector } from './Actions'
 import { getColumns, getRecords, listTables, listViews } from './nocodb'
 import { EditingInspector, sourceAsBlock } from './editing'
+import { FiltersEditor } from './FilterEditor'
+import { TablePicker } from './TablePicker'
 import { RecordInspector } from './RecordView'
 import { BADGE_SLOTS, badgeUsed, cleanEmoji, fiveBadges, newReviewSource, REVIEW_PALETTE } from './review-core'
 import { Badge, BADGE_ICON_KEYS, BADGE_ICONS, BadgeGlyph } from './review-icons'
@@ -148,10 +150,7 @@ function SourceCard({ block, src, index, conns, popupViews, onViewsChange, onCha
           </label>
         )}
         <label>Table
-          <select value={src.tableId ?? ''} onChange={(e) => set({ tableId: e.target.value || undefined, ...reset })}>
-            <option value="">— choose —</option>
-            {tables.map((t) => <option key={t.id} value={t.id}>{t.title}</option>)}
-          </select>
+          <TablePicker value={src.tableId} tables={tables} conn={src.connectionId} onChange={(id) => set({ tableId: id, ...reset })} />
         </label>
 
         {src.tableId && (
@@ -205,18 +204,7 @@ function SourceCard({ block, src, index, conns, popupViews, onViewsChange, onCha
               <small className="hint">{badges.filter(badgeUsed).length} of {BADGE_SLOTS} in use.</small>
             </fieldset>
 
-            <fieldset><legend>Extra filters (AND)</legend>
-              {filters.map((f, i) => (
-                <div className="frow" key={i}>
-                  <select value={f.field} onChange={(e) => updFilter(i, { field: e.target.value })}><option value="">field…</option>{names.map((n) => <option key={n}>{n}</option>)}</select>
-                  <select value={f.op} onChange={(e) => updFilter(i, { op: e.target.value as Filter['op'] })}>{FILTER_OPS.map((o) => <option key={o} value={o}>{OP_LABELS[o]}</option>)}</select>
-                  {hasValue(f.op) && <input value={f.value ?? ''} placeholder="value" onChange={(e) => updFilter(i, { value: e.target.value })} />}
-                  <button type="button" onClick={() => set({ filters: filters.filter((_, j) => j !== i) })}>✕</button>
-                </div>
-              ))}
-              <button type="button" onClick={() => set({ filters: [...filters, { field: names[0] ?? '', op: 'eq', value: '' }] })}>+ Filter</button>
-              <small className="hint">Only matching records are loaded into the list.</small>
-            </fieldset>
+            <FiltersEditor filters={filters} columns={columns} onChange={(fs) => set({ filters: fs })} legend="Extra filters (all must match)" hint="Only matching records are loaded into the list." />
 
             <small className="hint">The panel on the right shows the chosen record. Design it below, just like the record popup of a grid.</small>
             <RecordInspector block={pseudo} columns={columns} sample={sample} popupViews={popupViews} onViewsChange={onViewsChange}

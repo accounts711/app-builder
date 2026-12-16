@@ -9,10 +9,16 @@ import { FilterBarInspector } from './FilterBar'
 import { getConnections, isDb } from './api'
 import type { ConnInfo } from './api'
 import { getRecords, listTables } from './nocodb'
+import { FiltersEditor } from './FilterEditor'
+import { TablePicker } from './TablePicker'
+import { TimelineInspector } from './TimelineInspector'
+import { GalleryInspector, KanbanInspector } from './KanbanInspector'
+import { TextInspector } from './TextInspector'
+import { TileInspector } from './TileInspector'
 import { GridInspector } from './GridInspector'
 import { RecordInspector } from './RecordView'
-import { BLOCK_LABELS, FILTER_OPS, isKnownBlockType, OP_LABELS } from './types'
-import type { Agg, Block, BlockConfig, ColumnMeta, Filter, NcRecord, PopupView, TableMeta, ViewMeta } from './types'
+import { BLOCK_LABELS, isKnownBlockType } from './types'
+import type { Agg, Block, BlockConfig, ColumnMeta, NcRecord, PopupView, TableMeta, ViewMeta } from './types'
 
 interface Props {
   block: Block
@@ -20,6 +26,7 @@ interface Props {
   columns: ColumnMeta[]
   views: ViewMeta[]
   siblings: Block[]
+  pages: { id: string; name: string }[]
   popupViews: PopupView[]
   onViewsChange: (v: PopupView[]) => void
   onChange: (b: Block) => void
@@ -39,7 +46,7 @@ export function Inspector(props: Props) {
   return <KnownInspector {...props} />
 }
 
-function KnownInspector({ block, tables, columns, views, siblings, popupViews, onViewsChange, onChange }: Props) {
+function KnownInspector({ block, tables, columns, views, siblings, pages, popupViews, onViewsChange, onChange }: Props) {
   const c = block.config
   const [sample, setSample] = useState<NcRecord>()
   const [conns, setConns] = useState<ConnInfo[]>([])
@@ -82,7 +89,9 @@ function KnownInspector({ block, tables, columns, views, siblings, popupViews, o
       {block.type === 'divider' ? (
         <small className="hint">A line that separates sections. Use Custom CSS below to restyle it.</small>
       ) : block.type === 'text' ? (
-        <label>Text<textarea rows={5} value={c.text ?? ''} onChange={(e) => setC({ text: e.target.value })} /></label>
+        <TextInspector block={block} onChange={onChange} />
+      ) : block.type === 'notes' ? (
+        <TextInspector block={block} onChange={onChange} plain />
       ) : block.type === 'button' ? (
         <ButtonInspector block={block} siblings={siblings} onChange={onChange} />
       ) : block.type === 'calendar' ? (
@@ -104,10 +113,7 @@ function KnownInspector({ block, tables, columns, views, siblings, popupViews, o
             </label>
           )}
           <label>Table
-            <select value={block.tableId ?? ''} onChange={(e) => onChange({ ...block, tableId: e.target.value || undefined, viewId: undefined, config: { limit: c.limit, actions: c.actions, recordViewId: c.recordViewId, css: c.css } })}>
-              <option value="">— choose —</option>
-              {blockTables.map((t) => <option key={t.id} value={t.id}>{t.title}</option>)}
-            </select>
+            <TablePicker value={block.tableId} tables={blockTables} conn={block.connectionId} onChange={(id) => onChange({ ...block, tableId: id, viewId: undefined, config: { limit: c.limit, actions: c.actions, recordViewId: c.recordViewId, css: c.css } })} />
           </label>
 
           {block.tableId && (
@@ -119,24 +125,7 @@ function KnownInspector({ block, tables, columns, views, siblings, popupViews, o
                 </select>
                 <small>Rows come from this NocoDB view and respect its filters and sort. Extra filters below apply on top.</small>
               </label>
-              <fieldset><legend>Extra filters (AND)</legend>
-                {(c.filters ?? []).map((f, i) => {
-                  const upd = (p: Partial<Filter>) => setC({ filters: (c.filters ?? []).map((x, j) => (j === i ? { ...x, ...p } : x)) })
-                  return (
-                    <div className="frow" key={i}>
-                      <select value={f.field} onChange={(e) => upd({ field: e.target.value })}>
-                        <option value="">field…</option>{names.map((n) => <option key={n}>{n}</option>)}
-                      </select>
-                      <select value={f.op} onChange={(e) => upd({ op: e.target.value as Filter['op'] })}>
-                        {FILTER_OPS.map((o) => <option key={o} value={o}>{OP_LABELS[o]}</option>)}
-                      </select>
-                      {!['blank', 'notblank'].includes(f.op) && <input value={f.value ?? ''} placeholder="value" onChange={(e) => upd({ value: e.target.value })} />}
-                      <button onClick={() => setC({ filters: (c.filters ?? []).filter((_, j) => j !== i) })}>✕</button>
-                    </div>
-                  )
-                })}
-                <button onClick={() => setC({ filters: [...(c.filters ?? []), { field: names[0] ?? '', op: 'eq', value: '' }] })}>+ Filter</button>
-              </fieldset>
+              <FiltersEditor filters={c.filters ?? []} columns={columns} onChange={(filters) => setC({ filters })} legend="Extra filters (all must match)" />
               <div className="frow">
                 <select value={c.sort?.field ?? ''} onChange={(e) => setC({ sort: e.target.value ? { field: e.target.value, dir: c.sort?.dir ?? 'asc' } : undefined })}>
                   <option value="">Sort: view default</option>{names.map((n) => <option key={n}>{n}</option>)}
@@ -162,18 +151,21 @@ function KnownInspector({ block, tables, columns, views, siblings, popupViews, o
             </label>
           )}
           {block.tableId && <FilterBarInspector block={block} columns={columns} onChange={onChange} />}
-          {block.tableId && ['grid', 'kanban', 'gallery'].includes(block.type) && (
+          {block.tableId && ['grid', 'kanban', 'gallery', 'timeline'].includes(block.type) && (
             <RecordInspector block={block} columns={columns} sample={sample} popupViews={popupViews} onViewsChange={onViewsChange} onChange={onChange} />
           )}
-          {block.tableId && ['grid', 'kanban', 'gallery'].includes(block.type) && <EditingInspector block={block} columns={columns} onChange={onChange} />}
-          {block.tableId && ['grid', 'kanban', 'gallery'].includes(block.type) && (
+          {block.tableId && ['grid', 'kanban', 'gallery', 'timeline'].includes(block.type) && <EditingInspector block={block} columns={columns} onChange={onChange} />}
+          {block.tableId && ['grid', 'kanban', 'gallery', 'timeline'].includes(block.type) && (
             <ActionsInspector block={block} sample={sample} onChange={onChange} />
           )}
           {block.tableId && block.type === 'grid' && <GridInspector key={block.id} block={block} columns={columns} onChange={onChange} />}
+          {block.tableId && block.type === 'timeline' && <TimelineInspector block={block} columns={columns} onChange={onChange} />}
 
           {block.tableId && (block.type === 'kanban' || block.type === 'bar') && (
             <Select label="Group by" value={c.groupBy} opts={names} onPick={(v) => setC({ groupBy: v })} />
           )}
+          {block.tableId && block.type === 'kanban' && <KanbanInspector block={block} columns={columns} onChange={onChange} />}
+          {block.tableId && block.type === 'gallery' && <GalleryInspector block={block} columns={columns} onChange={onChange} />}
           {block.tableId && (block.type === 'kanban' || block.type === 'gallery') && (
             <>
               <Select label="Card title" value={c.titleField} opts={names} onPick={(v) => setC({ titleField: v })} />
@@ -210,6 +202,7 @@ function KnownInspector({ block, tables, columns, views, siblings, popupViews, o
               {(c.agg ?? 'count') !== 'count' && (
                 <Select label="Field" value={c.field} opts={numeric.length ? numeric : names} onPick={(v) => setC({ field: v })} />
               )}
+              {block.type === 'number' && <TileInspector block={block} columns={columns} pages={pages} onChange={onChange} />}
             </>
           )}
         </>

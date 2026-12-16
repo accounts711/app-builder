@@ -1,0 +1,69 @@
+import { useState } from 'react'
+import { attachments, firstImage } from './attachments'
+import { BulkBar, BulkHead, CardTick, useSelection } from './BulkBar'
+import { groupRows } from './data'
+import type { EditApi } from './editing'
+import { CardButtons, CardLines, GroupLabel, cardTitle } from './KanbanBlock'
+import { sectionOrder, toggled } from './kanban-core'
+import type { Block, ColumnMeta, NcRecord } from './types'
+import './css/boards.css'
+
+/**
+ * Picture cards in a grid. With a group-by field the cards sit in collapsible sections, one per value, with a count. The picture
+ * area is only drawn when a picture field is chosen, so tables without pictures do not show an empty grey box.
+ */
+export function GalleryBlock({ block, rows, columns, onOpen }: {
+  block: Block; rows: NcRecord[]; columns: ColumnMeta[]; onOpen: (r: NcRecord) => void; editing?: EditApi
+}) {
+  const c = block.config
+  const keyField = columns.find((x) => x.pk)?.title
+  const sel = useSelection()
+  const [closed, setClosed] = useState<Set<string>>(() => new Set())
+  const shown = rows.slice(0, c.limit ?? 24)
+  const bulk = !!c.bulk && !!keyField
+  const groupCol = c.groupBy ? columns.find((x) => x.title === c.groupBy) : undefined
+  const picked = bulk ? shown.filter((r) => sel.has(r[keyField!])).length : 0
+
+  const card = (r: NcRecord, i: number) => {
+    const key = keyField ? r[keyField] : i
+    const img = c.imageField ? firstImage(r[c.imageField], block.connectionId) : undefined
+    const count = c.imageField ? attachments(r[c.imageField], block.connectionId).filter((a) => a.image).length : 0
+    return (
+      <div className={'card g' + (bulk && sel.has(key) ? ' picked' : '')} key={String(key)} onClick={(e) => { e.stopPropagation(); onOpen(r) }}>
+        {bulk && <CardTick on={sel.has(key)} onToggle={() => sel.toggle(key)} />}
+        {c.imageField && (
+          <div className="picwrap">
+            {img ? <img src={img.thumb} alt={img.title} loading="lazy" style={{ objectFit: c.imageFit ?? 'cover' }} /> : <div className="ph" />}
+            {count > 1 && <span className="piccount">{count}</span>}
+          </div>
+        )}
+        <b>{cardTitle(c, r, columns)}</b>
+        <CardLines fields={c.subtitleFields ?? []} row={r} columns={columns} />
+        <CardButtons block={block} row={r} />
+      </div>
+    )
+  }
+  const grid = (list: NcRecord[]) => <div className="gallery">{list.map((r) => card(r, shown.indexOf(r)))}</div>
+
+  let body: React.ReactNode
+  if (c.groupBy) {
+    const g = groupRows(shown, c.groupBy)
+    body = sectionOrder([...g.keys()], groupCol?.options).map((name) => {
+      const open = !closed.has(name)
+      return (
+        <section className="gallery-group" key={name}>
+          <GroupLabel name={name} count={g.get(name)!.length} color={groupCol?.colors?.[name]} open={open} onToggle={() => setClosed((s) => toggled(s, name))} />
+          {open && grid(g.get(name)!)}
+        </section>
+      )
+    })
+  } else body = grid(shown)
+
+  return (
+    <div className="board">
+      {bulk && <BulkHead total={shown.length} picked={picked} onAll={() => sel.setAll(shown.map((r) => r[keyField!]))} onNone={sel.clear} />}
+      {body}
+      {bulk && <BulkBar block={block} rows={shown} selected={sel.set} keyField={keyField!} onClear={sel.clear} />}
+    </div>
+  )
+}

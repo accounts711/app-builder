@@ -82,7 +82,7 @@ export function Home({ role, session, onSignOut }: { role: Role; session: Sessio
       <div className="appgrid">
         {apps?.map((a) => (
           <div key={a.rowId} className="appcard">
-            <span className="iface-icon big" style={{ background: a.layout.color || '#166ee1' }}>{a.layout.icon || '📋'}</span>
+            <span className="iface-icon big" style={{ background: a.layout.theme?.primary || a.layout.color || '#166ee1' }}>{a.layout.icon || '📋'}</span>
             <Link to={`/app/${a.rowId}`} className="appname">{a.layout.name}</Link>
             <small>
               {a.layout.pages.length} page{a.layout.pages.length === 1 ? '' : 's'}

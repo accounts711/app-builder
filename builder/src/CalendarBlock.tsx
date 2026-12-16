@@ -1,10 +1,14 @@
-import { useCallback, useEffect, useMemo, useState } from 'react'
-import type { CSSProperties } from 'react'
+import { Fragment, useCallback, useContext, useEffect, useMemo, useState } from 'react'
+import type { ContextType, CSSProperties } from 'react'
+import { ActionBtn } from './Actions'
+import { getLinked, updateRecord } from './api'
+import type { LinkedData } from './api'
 import { ConnContext } from './attachments'
 import { addDays, buildEntries, CAL_PALETTE, cleanColor, dayKey, groupByDay, startOfDay, timeLabel } from './calendar'
 import type { Entry } from './calendar'
 import { canHide, displayName } from './calendar-core'
 import { cellText } from './data'
+import { ActionCtx, canEditBlock, EditCtx, makeEditApi, sourceAsBlock } from './editing'
 import { startLive } from './live'
 import { getColumns, getRecords, getSignature } from './nocodb'
 import { RecordView, resolveRecord } from './RecordView'
@@ -14,17 +18,45 @@ type View = 'month' | 'week' | 'agenda'
 interface Loaded { rows: NcRecord[]; cols: ColumnMeta[]; err?: string }
 
 const usable = (s: CalSource) => !!(s.tableId && s.startField)
+/** Entries that point at a main record, with at least one of its fields chosen to be shown. */
+const hasMain = (s: CalSource) => !!(s.linked?.linkField && s.linked.tableId && s.linked.fields?.length)
+type Main = LinkedData & { err?: string }
 
-function RecordModal({ entry, views, onClose }: { entry: Entry; views: PopupView[]; onClose: () => void }) {
+function RecordModal({ entry, block, views, main, missing, scope, onClose }: {
+  entry: Entry; block: Block; views: PopupView[]; main: [string, string][]; missing: boolean; scope: ContextType<typeof ActionCtx>; onClose: () => void
+}) {
+  const ctx = useContext(EditCtx)
   const s = entry.src
-  const pseudo: Block = { id: `cal-${s.id}`, type: 'grid', title: s.label, span: 12, tableId: s.tableId, connectionId: s.connectionId, config: { recordViewId: s.recordViewId } }
+  const pseudo: Block = { id: `cal-${s.id}`, type: 'grid', title: s.label, span: 12, tableId: s.tableId, connectionId: s.connectionId, config: { recordViewId: s.recordViewId, actions: s.actions } }
   const r = resolveRecord(pseudo, views)
+  // The record view's header shows the buttons not placed on the layout. Only a layout with that header switched off needs them underneath.
+  const items = r.layout?.items
+  const unplaced = r.layout?.headerButtons === false && items?.length ? (s.actions ?? []).filter((a) => a.inRecord !== false && !items.some((i) => i.kind === 'button' && i.buttonId === a.id)) : []
+  // Editing in the popup: the same rules as a grid block's popup (who, which fields), set per table. Only in the finished app and Preview.
+  const sb = sourceAsBlock(block, s)
+  const save = async (row: NcRecord, field: string, value: unknown) => {
+    const pk = entry.cols.find((c) => c.pk)?.title
+    if (!pk || ctx.appId == null) throw new Error('Save the app first, then open it to edit records.')
+    const key = row[pk]
+    const res = await updateRecord(ctx.appId, block, key, { [field]: value }, 'popup', { id: s.id, tableId: s.tableId })
+    scope.applyRow?.(key, res.row) // the entry on the calendar and in this popup show the new value at once
+  }
+  const editing = ctx.appId != null && canEditBlock(sb, ctx.role, ctx.user) ? makeEditApi(sb, entry.cols, save, 'popup') : undefined
   return (
     <div className="modal-bg" onClick={(e) => { e.stopPropagation(); onClose() }}>
       <div className="modal" onClick={(e) => e.stopPropagation()}>
-        <header><b>{s.label}</b><button onClick={onClose}>✕</button></header>
         <ConnContext.Provider value={s.connectionId}>
-          <RecordView row={entry.row} cols={entry.cols} layout={r.layout} block={r.block} />
+          <ActionCtx.Provider value={scope}>
+            <RecordView row={entry.row} cols={entry.cols} layout={r.layout} block={r.block} editing={editing} onClose={onClose} sourceId={s.id} />
+            {editing && <p className="cal-edit-hint">{editing.box ? 'Click a value to change it.' : 'Double-click a value to change it.'}</p>}
+            {(main.length > 0 || missing) && (
+              <div className="dup-linked">
+                <h4>From the main record</h4>
+                {missing ? <small>The main record could not be found.</small> : <dl>{main.map(([f, v]) => <Fragment key={f}><dt>{f}</dt><dd>{v || '—'}</dd></Fragment>)}</dl>}
+              </div>
+            )}
+            {unplaced.length > 0 && <div className="rec-actions">{unplaced.map((a) => <ActionBtn key={a.id} button={a} block={r.block} row={entry.row} />)}</div>}
+          </ActionCtx.Provider>
         </ConnContext.Provider>
       </div>
     </div>
@@ -81,6 +113,51 @@ export function CalendarBlock({ block, popupViews }: { block: Block; popupViews:
     // eslint-disable-next-line react-hooks/exhaustive-deps
     [keyAll, sec, loadOne])
 
+  // Details of the main records some entries point at (extra days of an event). The server hands back only the ticked fields.
+  const { appId } = useContext(EditCtx)
+  const [mains, setMains] = useState<Record<string, Main>>({})
+  const mainKeys = (s: CalSource) => [...new Set((data[s.id]?.rows ?? []).map((r) => String(r[s.linked!.linkField!] ?? '')).filter(Boolean))].sort()
+  const withMain = sources.filter(hasMain)
+  const mainAll = JSON.stringify(withMain.map((s) => [s.id, s.connectionId, s.linked, mainKeys(s)]))
+  const readMain = (s: CalSource) => { const keys = mainKeys(s); return keys.length ? getLinked(appId, block.id, s.id, s.linked!, keys) : Promise.resolve<LinkedData>({ fields: [], records: {} }) }
+  const loadMain = (s: CalSource) => {
+    readMain(s)
+      .then((d) => setMains((m) => ({ ...m, [s.id]: d })))
+      .catch((e) => setMains((m) => ({ ...m, [s.id]: { fields: [], records: {}, err: String((e as Error).message ?? e) } })))
+  }
+  useEffect(() => { withMain.forEach(loadMain) },
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [mainAll, appId])
+  useEffect(() => startLive(
+    withMain.map((s) => ({
+      id: `${s.id}~main`, tableId: s.linked!.tableId!, conn: s.connectionId, reload: () => loadMain(s),
+      signature: async () => JSON.stringify(await readMain(s)), // people need not be able to read that table themselves
+    })), sec),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [mainAll, sec, appId])
+  /** The main record's ticked fields for an entry, as text. */
+  const mainOf = (e: Entry): [string, string][] => {
+    const field = e.src.linked?.linkField, d = hasMain(e.src) ? mains[e.src.id] : undefined
+    const rec = d && field ? d.records[String(e.row[field] ?? '')] : undefined
+    return rec ? d!.fields.map((f) => [f, cellText(rec[f])]) : []
+  }
+  const mainMissing = (e: Entry) => {
+    const field = e.src.linked?.linkField, d = hasMain(e.src) ? mains[e.src.id] : undefined
+    const key = field ? String(e.row[field] ?? '') : ''
+    return !!(d && !d.err && d.fields.length && key && !d.records[key])
+  }
+  /** What the buttons in an entry's popup need: where the server finds them, and how to refresh afterwards. */
+  const scopeFor = (s: CalSource): ContextType<typeof ActionCtx> => ({
+    blockId: block.id, sourceId: s.id,
+    reload: () => { sources.forEach((x) => { void loadOne(x) }) }, // new rows may land in this table or another one shown here
+    applyRow: (key: unknown, row: NcRecord) => {
+      const pk = data[s.id]?.cols.find((c) => c.pk)?.title
+      if (!pk) return
+      setData((d) => ({ ...d, [s.id]: { ...d[s.id], rows: d[s.id].rows.map((r) => (r[pk] === key ? { ...r, ...row } : r)) } }))
+      setOpen((o) => (o && o.src.id === s.id && o.row[pk] === key ? { ...o, row: { ...o.row, ...row } } : o))
+    },
+  })
+
   const entries = useMemo(
     () => sources.flatMap((s, i) => (hidden.has(s.id) && canHide(cfg, s) ? [] : buildEntries(s, i, data[s.id]?.rows ?? [], data[s.id]?.cols ?? [], cfg?.radius))),
     [sources, data, hidden, cfg?.radius, cfg?.allowHide],
@@ -91,6 +168,7 @@ export function CalendarBlock({ block, popupViews }: { block: Block; popupViews:
     return m
   }, [sources, data])
   const errors = sources.filter((s) => data[s.id]?.err)
+  const mainErrors = withMain.filter((s) => mains[s.id]?.err)
 
   // ---- date range being shown ----
   const monthStart = new Date(cursor.getFullYear(), cursor.getMonth(), 1)
@@ -121,7 +199,7 @@ export function CalendarBlock({ block, popupViews }: { block: Block; popupViews:
 
   const chip = (e: Entry, day: Date, compact = false) => {
     const contL = +e.firstDay < +day, contR = +e.lastDay > +day
-    const detail = (e.src.detailFields ?? []).map((f) => `${f}: ${cellText(e.row[f])}`).filter((x) => !x.endsWith(': '))
+    const detail = [...(e.src.detailFields ?? []).map((f): [string, string] => [f, cellText(e.row[f])]), ...mainOf(e)].filter(([, v]) => v).map(([f, v]) => `${f}: ${v}`)
     return (
       <button key={e.key + dayKey(day)} className={'cal-chip' + (contL ? ' cl' : '') + (contR ? ' cr' : '')} style={e.style}
         title={[e.title, e.src.label, ...detail].join('\n')} onClick={(ev) => { ev.stopPropagation(); setOpen(e) }}>
@@ -184,6 +262,7 @@ export function CalendarBlock({ block, popupViews }: { block: Block; popupViews:
         </div>
       )}
       {errors.map((s) => <div key={s.id} className="empty err">{s.label}: {data[s.id].err}</div>)}
+      {mainErrors.map((s) => <div key={`m${s.id}`} className="empty err">{s.label}, details from the main record: {mains[s.id].err}</div>)}
 
       {view === 'agenda' ? (
         <div className="cal-agenda">
@@ -199,7 +278,7 @@ export function CalendarBlock({ block, popupViews }: { block: Block; popupViews:
                       <span className="cal-bar-mark" style={{ background: e.accent, ...(e.style.border ? { outline: String(e.style.border) } : {}) }} />
                       <span className="cal-atext">
                         <b>{e.title}</b>
-                        <small>{[e.src.label, timeLabel(e), ...(e.src.detailFields ?? []).map((f) => cellText(e.row[f]))].filter(Boolean).join(' · ')}</small>
+                        <small>{[e.src.label, timeLabel(e), ...(e.src.detailFields ?? []).map((f) => cellText(e.row[f])), ...mainOf(e).filter(([, v]) => v).map(([f, v]) => `${f}: ${v}`)].filter(Boolean).join(' · ')}</small>
                       </span>
                     </button>
                   ))}
@@ -214,7 +293,7 @@ export function CalendarBlock({ block, popupViews }: { block: Block; popupViews:
           {days.map(dayCell)}
         </div>
       )}
-      {open && <RecordModal entry={open} views={popupViews} onClose={() => setOpen(undefined)} />}
+      {open && <RecordModal entry={open} block={block} views={popupViews} main={mainOf(open)} missing={mainMissing(open)} scope={scopeFor(open.src)} onClose={() => setOpen(undefined)} />}
     </div>
   )
 }

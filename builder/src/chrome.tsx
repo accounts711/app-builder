@@ -2,10 +2,13 @@ import { useEffect, useRef, useState } from 'react'
 import type { ReactNode } from 'react'
 import { COLORS, ELEMENT_GROUPS, ICONS, TEMPLATES, buildTemplate } from './elements'
 import { getColumns } from './nocodb'
+import { cleanHex } from './theme'
+import { ThemePanel } from './ThemePanel'
 import { BLOCK_LABELS } from './types'
 import { appLabel, pageLabel } from './access-core'
-import type { Block, BlockType, PortalConfig, TableMeta, Who } from './types'
+import type { AppTheme, Block, BlockType, PortalConfig, TableMeta, Who } from './types'
 import { WhoPicker } from './Who'
+import './css/theme.css'
 
 function useOutside(onClose: () => void) {
   const ref = useRef<HTMLDivElement>(null)
@@ -88,18 +91,47 @@ export function TemplateMenu({ tables, onPick }: { tables: TableMeta[]; onPick: 
   )
 }
 
-/** Icon tile that opens a small colour + icon chooser. */
-export function IdentityPicker({ color, icon, idleMinutes, onChange }: { color: string; icon: string; idleMinutes?: number; onChange: (p: { color?: string; icon?: string; idleMinutes?: number }) => void }) {
+/**
+ * A colour picked freely: the browser's colour chooser plus a box for the hex code. While typing, the text is passed on as it
+ * is; leaving the box tidies it (or clears it when it is not a colour). `fallback` is what the chooser shows when nothing is set.
+ */
+export function HexInput({ value, onChange, fallback = '#2563eb', placeholder = '#hex' }: { value?: string; onChange: (v?: string) => void; fallback?: string; placeholder?: string }) {
+  const hex = cleanHex(value) ?? cleanHex(fallback) ?? '#2563eb'
+  const bad = !!value && !cleanHex(value)
+  return (
+    <span className="hexin">
+      <input type="color" value={hex.slice(0, 7)} onChange={(e) => onChange(e.target.value)} />
+      <input className={bad ? 'bad' : ''} value={value ?? ''} placeholder={placeholder} spellCheck={false} onChange={(e) => onChange(e.target.value || undefined)} onBlur={() => { if (value !== undefined) onChange(cleanHex(value)) }} />
+    </span>
+  )
+}
+
+/** Icon tile that opens a small colour + icon chooser, with a door to the app's full theme. */
+export function IdentityPicker({ color, icon, idleMinutes, theme, onChange, onTheme }: {
+  color: string; icon: string; idleMinutes?: number; theme?: AppTheme
+  onChange: (p: { color?: string; icon?: string; idleMinutes?: number }) => void
+  onTheme?: (t?: AppTheme) => void   // set: a "Theme…" button opens the theme panel
+}) {
   const [open, setOpen] = useState(false)
+  const [themeOpen, setThemeOpen] = useState(false)
+  const [typed, setTyped] = useState<string>()   // the hex box while someone is typing in it
   return (
     <div className="rel">
-      <button className="iface-icon big" style={{ background: color }} title="Change colour and icon" onClick={() => setOpen(!open)}>{icon}</button>
+      <button className="iface-icon big" style={{ background: color }} title="Change colour and icon" onClick={() => { setOpen(!open); setThemeOpen(false) }}>{icon}</button>
+      {themeOpen && onTheme && <ThemePanel theme={theme} onChange={onTheme} onClose={() => setThemeOpen(false)} />}
       {open && (
         <Popover onClose={() => setOpen(false)} className="down">
           <div className="pop-title">Colour</div>
           <div className="swatches">
             {COLORS.map((c) => <button key={c} className={'swatch' + (c === color ? ' on' : '')} style={{ background: c }} onClick={() => onChange({ color: c })} aria-label={c} />)}
           </div>
+          <div className="idpick-color">
+            <input type="color" value={cleanHex(color)?.slice(0, 7) ?? '#166ee1'} aria-label="Any colour" onChange={(e) => { setTyped(undefined); onChange({ color: e.target.value }) }} />
+            <input value={typed ?? color} aria-label="Colour as hex" spellCheck={false} placeholder="#hex"
+              onChange={(e) => { setTyped(e.target.value); const c = cleanHex(e.target.value); if (c) onChange({ color: c }) }}
+              onBlur={() => setTyped(undefined)} />
+          </div>
+          {onTheme && <button type="button" className="idpick-theme" onClick={() => { setOpen(false); setThemeOpen(true) }}>🎨 Theme… {theme && Object.keys(theme).length ? '(on)' : ''}</button>}
           <div className="pop-title">Icon</div>
           <div className="swatches">
             {ICONS.map((i) => <button key={i} className={'emoji' + (i === icon ? ' on' : '')} onClick={() => onChange({ icon: i })}>{i}</button>)}
