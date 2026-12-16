@@ -1,5 +1,6 @@
 // The record review block's logic, kept free of React so it can be tested on its own.
-// (No relative runtime imports: the tests run this file straight from the TypeScript source.)
+// (Runtime imports name the .ts file: the tests run this file straight from the TypeScript source.)
+import { isRelativeDate, resolveDay } from './filter-core.ts'
 import type { Filter, NcRecord, ReviewBadge, ReviewSource, Sort } from './types'
 
 interface Col { title: string; uidt?: string; pk?: boolean; options?: string[]; colors?: Record<string, string> }
@@ -78,7 +79,8 @@ export function matchFilter(row: NcRecord, f: Filter, now: Date = new Date()): b
   }
   if (f.op === 'like') return s.toLowerCase().includes(want.toLowerCase())
   const dv = dayOf(s)
-  const dw = /^today$/i.test(want) ? todayISO(now) : dayOf(want)
+  // "today", "one week ago", "days_ago:3" … work like the date filters (see filter-core.ts), as well as an exact date
+  const dw = isRelativeDate(want) ? resolveDay(want, now) : dayOf(want)
   if (dv && dw) {
     switch (f.op) {
       case 'eq': return dv === dw

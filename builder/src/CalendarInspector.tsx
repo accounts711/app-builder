@@ -1,3 +1,4 @@
+import { FiltersEditor } from './FilterEditor'
 import { useEffect, useState } from 'react'
 import { ActionsInspector } from './Actions'
 import { getConnections, isDb } from './api'
@@ -195,17 +196,7 @@ function SourceCard({ src, index, conns, popupViews, blockAllowsHide, onChange, 
             <EditingInspector block={sourceAsBlock(pseudo, src)} columns={columns} panelOnly
               onChange={(b) => set({ editable: b.config.editable || undefined, editRoles: b.config.editRoles, editFields: b.config.editFields, editStyle: b.config.editStyle })} />
 
-            <fieldset><legend>Extra filters (AND)</legend>
-              {filters.map((f, i) => (
-                <div className="frow" key={i}>
-                  <select value={f.field} onChange={(e) => updFilter(i, { field: e.target.value })}><option value="">field…</option>{names.map((n) => <option key={n}>{n}</option>)}</select>
-                  <select value={f.op} onChange={(e) => updFilter(i, { op: e.target.value as Filter['op'] })}>{FILTER_OPS.map((o) => <option key={o} value={o}>{OP_LABELS[o]}</option>)}</select>
-                  {!['blank', 'notblank'].includes(f.op) && <input value={f.value ?? ''} placeholder="value" onChange={(e) => updFilter(i, { value: e.target.value })} />}
-                  <button type="button" onClick={() => set({ filters: filters.filter((_, j) => j !== i) })}>✕</button>
-                </div>
-              ))}
-              <button type="button" onClick={() => set({ filters: [...filters, { field: names[0] ?? '', op: 'eq', value: '' }] })}>+ Filter</button>
-            </fieldset>
+            <FiltersEditor filters={filters} columns={columns} onChange={(fs) => set({ filters: fs })} legend="Extra filters (all must match)" hint="Only matching entries are loaded onto the calendar." />
 
             <fieldset className="colorbox"><legend>Fill colour</legend>
               <ColorSource label="Colour comes from" spec={src.fill} onChange={(fill) => set({ fill })} columns={columns} rows={rows} modes={['fixed', 'field', 'option']} />

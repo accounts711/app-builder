@@ -100,7 +100,7 @@ export function AppFrame({ layout, pageId, onPage, pageTo, actions, footer, appI
           <div className="view-canvas">
             {page?.blocks.length === 0 && <div className="empty big">This page is empty.</div>}
             {page?.blocks.map((b) => (
-              <LiveBlock key={b.id} block={b} pageName={page.name} popupViews={layout.popupViews ?? []} onRows={onRows} getRows={getRows} />
+              <LiveBlock key={(page?.id ?? '') + ':' + b.id} block={b} pageName={page.name} popupViews={layout.popupViews ?? []} onRows={onRows} getRows={getRows} />
             ))}
           </div>
         )}

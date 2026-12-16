@@ -17,14 +17,6 @@ export const OP_LABELS: Record<FilterOp, string> = {
 }
 /** Operators that take no value. */
 export const NO_VALUE_OPS: FilterOp[] = ['blank', 'notblank', 'checked', 'unchecked']
-/** Date presets for the `within` operator (`past_N` / `next_N` also work for any number of days). */
-export const WITHIN_PRESETS: { id: string; label: string }[] = [
-  { id: 'today', label: 'today' }, { id: 'yesterday', label: 'yesterday' }, { id: 'tomorrow', label: 'tomorrow' },
-  { id: 'this_week', label: 'this week' }, { id: 'next_week', label: 'next week' }, { id: 'past_week', label: 'the past week' },
-  { id: 'past_7', label: 'the past 7 days' }, { id: 'next_7', label: 'the next 7 days' },
-  { id: 'past_30', label: 'the past 30 days' }, { id: 'next_30', label: 'the next 30 days' },
-  { id: 'this_month', label: 'this month' }, { id: 'past_or_today', label: 'today or earlier (overdue)' }, { id: 'future_or_today', label: 'today or later' },
-]
 
 /** A rule a record must meet for an "update" button to work on it. */
 export interface ButtonCondition { field: string; op: 'is' | 'isnt' | 'empty' | 'nempty'; value?: string }
@@ -148,7 +140,8 @@ export interface BarFilter {
  * `noneof`. A filter with `any` is instead a group: the record passes when ANY of those filters matches (OR), and `field` / `op`
  * are ignored. Filters in a list are combined with AND.
  */
-export interface Filter { field: string; op: FilterOp; value?: string; values?: string[]; any?: Filter[] }
+/** `date`: the field is a date, so the value is compared as a day (an exact date, or a relative one such as "today"). */
+export interface Filter { field: string; op: FilterOp; value?: string; values?: string[]; any?: Filter[]; date?: boolean }
 export interface Sort { field: string; dir: 'asc' | 'desc' }
 
 export type CellFormat = 'text' | 'number' | 'currency' | 'percent' | 'date' | 'badge' | 'checkbox'
@@ -231,6 +224,8 @@ export interface BlockConfig {
   historyNocodb?: boolean    // ...and also the changes made in NocoDB itself
   editStyle?: 'plain' | 'box' // record popup: 'box' = editable values look like text boxes and open with one click (default plain: double-click)
   allowFilters?: boolean     // viewers may add their own filter conditions
+  filterMatch?: 'all' | 'any' // filters people can change: rows must match all of them (AND, the default) or any one (OR)
+  filterMatchLocked?: boolean // true = people cannot switch between all and any (default: they can)
   allowFilterFields?: string[] // which fields they may filter by (empty = all)
   imageFit?: 'cover' | 'contain' // gallery / kanban pictures
   record?: RecordLayout      // layout of the record popup (grid / kanban / gallery)

@@ -1,12 +1,18 @@
-import { FILTER_OPS, NO_VALUE_OPS, OP_LABELS, WITHIN_PRESETS } from './types'
+import { DateValueInput, WithinInput } from './DateInputs'
+import { FILTER_OPS, NO_VALUE_OPS, OP_LABELS } from './types'
 import type { ColumnMeta, Filter, FilterOp } from './types'
+
+const DATE_TYPES = ['Date', 'DateTime', 'CreatedTime', 'LastModifiedTime']
+export const isDateCol = (col?: ColumnMeta) => DATE_TYPES.includes(col?.uidt ?? '')
+/** On a date field the comparisons read like Airtable's. */
+const DATE_LABELS: Partial<Record<FilterOp, string>> = { lt: 'is before', gt: 'is after', lte: 'is on or before', gte: 'is on or after' }
 
 /** Operators that make sense for a field of this type (every operator when the type is unknown). */
 export function opsFor(col?: ColumnMeta): FilterOp[] {
   if (!col) return FILTER_OPS
   const t = col.uidt
   if (t === 'Checkbox') return ['checked', 'unchecked']
-  if (['Date', 'DateTime', 'CreatedTime', 'LastModifiedTime'].includes(t)) return ['within', 'eq', 'neq', 'gt', 'lt', 'gte', 'lte', 'blank', 'notblank']
+  if (DATE_TYPES.includes(t)) return ['eq', 'within', 'lt', 'gt', 'lte', 'gte', 'neq', 'blank', 'notblank']
   if (t === 'SingleSelect' || t === 'MultiSelect') return ['eq', 'neq', 'anyof', 'noneof', 'blank', 'notblank']
   if (['Number', 'Decimal', 'Currency', 'Percent', 'Rating', 'Duration', 'Year'].includes(t)) return ['eq', 'neq', 'gt', 'lt', 'gte', 'lte', 'blank', 'notblank']
   return ['eq', 'neq', 'like', 'gt', 'lt', 'gte', 'lte', 'blank', 'notblank', 'anyof', 'noneof']
@@ -16,25 +22,29 @@ export function opsFor(col?: ColumnMeta): FilterOp[] {
  * The operator and value controls of one fixed filter (or grid rule, badge condition, calendar rule). The value box follows the
  * operator: a preset list for "is within", tick boxes of the field's choices for "is any of", nothing for "is empty".
  */
-export function FilterOpValue({ f, col, onChange }: { f: { op: FilterOp; value?: string; values?: string[] }; col?: ColumnMeta; onChange: (p: { op?: FilterOp; value?: string; values?: string[] }) => void }) {
+export function FilterOpValue({ f, col, onChange }: { f: { op: FilterOp; value?: string; values?: string[] }; col?: ColumnMeta; onChange: (p: { op?: FilterOp; value?: string; values?: string[]; date?: boolean }) => void }) {
   const ops = opsFor(col)
   const list = ops.includes(f.op) ? ops : [f.op, ...ops]
   const choices = col?.options ?? []
   const vals = f.values ?? []
+  const dated = isDateCol(col)
+  // A date field's value is compared as a day (exact or relative), so the filter says so: `date: true`.
+  const set = (p: { op?: FilterOp; value?: string; values?: string[] }) => onChange(dated ? { ...p, date: true } : p)
   return (
     <>
       <select value={f.op} aria-label="Condition" onChange={(e) => {
         const op = e.target.value as FilterOp
-        onChange({ op, value: op === 'within' || NO_VALUE_OPS.includes(op) ? undefined : f.value, values: op === 'anyof' || op === 'noneof' ? vals : undefined })
+        let value = f.value
+        if (op === 'within' || NO_VALUE_OPS.includes(op)) value = undefined
+        else if (dated && (f.op === 'within' || !value)) value = 'today'   // a period is not a day: start again from today
+        set({ op, value, values: op === 'anyof' || op === 'noneof' ? vals : undefined })
       }}>
-        {list.map((o) => <option key={o} value={o}>{OP_LABELS[o] ?? o}</option>)}
+        {list.map((o) => <option key={o} value={o}>{(dated && DATE_LABELS[o]) || OP_LABELS[o] || o}</option>)}
       </select>
       {NO_VALUE_OPS.includes(f.op) ? null : f.op === 'within' ? (
-        <select value={f.value ?? ''} aria-label="When" onChange={(e) => onChange({ value: e.target.value })}>
-          <option value="">choose…</option>
-          {WITHIN_PRESETS.map((p) => <option key={p.id} value={p.id}>{p.label}</option>)}
-          {f.value && !WITHIN_PRESETS.some((p) => p.id === f.value) && <option value={f.value}>{f.value}</option>}
-        </select>
+        <WithinInput value={f.value} onChange={(value) => set({ value })} />
+      ) : dated && ['eq', 'neq', 'lt', 'gt', 'lte', 'gte'].includes(f.op) ? (
+        <DateValueInput value={f.value} onChange={(value) => set({ value })} />
       ) : f.op === 'anyof' || f.op === 'noneof' ? (
         choices.length ? (
           <span className="fvals">
@@ -50,7 +60,7 @@ export function FilterOpValue({ f, col, onChange }: { f: { op: FilterOp; value?:
           {f.value && !choices.includes(f.value) && <option value={f.value}>{f.value}</option>}
         </select>
       ) : (
-        <input value={f.value ?? ''} placeholder={['Date', 'DateTime'].includes(col?.uidt ?? '') ? 'YYYY-MM-DD or today' : 'value'} aria-label="Value" onChange={(e) => onChange({ value: e.target.value })} />
+        <input value={f.value ?? ''} placeholder="value" aria-label="Value" onChange={(e) => onChange({ value: e.target.value })} />
       )}
     </>
   )
@@ -75,8 +85,14 @@ export function FilterRow({ f, columns, onChange, onRemove, allowGroup }: { f: F
   }
   const col = columns.find((x) => x.title === f.field)
   return (
-    <div className="frow">
-      <select value={f.field} aria-label="Field" onChange={(e) => { const c = columns.find((x) => x.title === e.target.value); const ops = opsFor(c); onChange({ ...f, field: e.target.value, op: ops.includes(f.op) ? f.op : ops[0], value: ops.includes(f.op) ? f.value : undefined, values: undefined }) }}>
+    <div className={'frow' + (isDateCol(col) ? ' wrap dated' : '')}>
+      <select value={f.field} aria-label="Field" onChange={(e) => {
+        const c = columns.find((x) => x.title === e.target.value)
+        const ops = opsFor(c)
+        const keep = ops.includes(f.op) && isDateCol(c) === isDateCol(col)   // a date's value means nothing to a text field, and back
+        // A date field starts as "is today", like Airtable; anything else keeps what it can.
+        onChange({ ...f, field: e.target.value, op: keep ? f.op : ops[0], value: keep ? f.value : isDateCol(c) ? 'today' : undefined, values: undefined, date: isDateCol(c) || undefined })
+      }}>
         <option value="">field…</option>{names.map((n) => <option key={n}>{n}</option>)}
       </select>
       <FilterOpValue f={f} col={col} onChange={(p) => onChange({ ...f, ...p })} />
@@ -95,7 +111,7 @@ export function FiltersEditor({ filters, columns, onChange, legend = 'Fixed filt
         <FilterRow key={i} f={f} columns={columns} allowGroup onChange={(n) => onChange(filters.map((x, j) => (j === i ? n : x)))} onRemove={() => onChange(filters.filter((_, j) => j !== i))} />
       ))}
       <button type="button" onClick={() => onChange([...filters, { field: names[0] ?? '', op: 'eq', value: '' }])}>+ Filter</button>
-      <small className="hint">{hint ?? 'Applied by the database before rows are loaded.'} “Is within” follows today’s date; “is any of” takes several choices; “or” groups filters where any one may match.</small>
+      <small className="hint">{hint ?? 'Applied by the database before rows are loaded.'} Dates can be relative, like Airtable: “today”, “one week ago”, a number of days ago or from now, or an exact date; “is within” the past or next week, month, year or number of days. They follow today’s date. “Is any of” takes several choices; “or” groups filters where any one may match.</small>
     </fieldset>
   )
 }

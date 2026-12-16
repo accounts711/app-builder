@@ -1,4 +1,9 @@
 import { cellText } from './data'
+import { presetRange, resolveDay } from './filter-core'
+
+/** The people's bar always called today + the next 7 days "next_week" (fixed filters use that id for the calendar week). */
+export const barPeriod = (id?: string) => (id === 'next_week' ? 'next_wk' : id ?? '')
+const periodOf = (id: string) => presetRange(barPeriod(id))
 import type { BarFilter, CondOp, ColumnMeta, NcRecord } from './types'
 
 /** Like Airtable, the operators on offer depend on what kind of field is being filtered. */
@@ -46,12 +51,8 @@ export const OPS: Record<FieldKind, OpDef[]> = {
   attachment: EMPTY,
 }
 
-export const DATE_PRESETS: { id: string; label: string }[] = [
-  { id: 'today', label: 'today' }, { id: 'yesterday', label: 'yesterday' }, { id: 'tomorrow', label: 'tomorrow' },
-  { id: 'past_week', label: 'the past week' }, { id: 'past_month', label: 'the past month' }, { id: 'past_year', label: 'the past year' },
-  { id: 'next_week', label: 'the next week' }, { id: 'next_month', label: 'the next month' }, { id: 'next_year', label: 'the next year' },
-  { id: 'this_month', label: 'this month' },
-]
+// Date values ("today", "one week ago", "number of days from now", an exact date) and "is within" periods come from
+// filter-core.ts, so the filters people change and the fixed filters a designer sets mean the same thing.
 
 export const opDef = (kind: FieldKind, op?: CondOp): OpDef => OPS[kind].find((o) => o.op === op) ?? OPS[kind][0]
 export const defaultOp = (kind: FieldKind): CondOp => OPS[kind][0].op
@@ -69,6 +70,8 @@ export function isActive(c: Cond, kind: FieldKind): boolean {
   const inp = opDef(kind, c.op).input
   if (inp === 'none') return true
   if (inp === 'many') return (c.values?.length ?? 0) > 0
+  if (inp === 'date') return !!resolveDay(c.value)       // "number of days ago" needs its number
+  if (inp === 'preset') return !!periodOf(c.value ?? '')
   return (c.value ?? '').trim() !== ''
 }
 
@@ -83,24 +86,6 @@ function toDay(v: unknown): Date | undefined {
   const d = m ? new Date(+m[1], +m[2] - 1, +m[3]) : new Date(s)
   return Number.isNaN(+d) ? undefined : day(d)
 }
-const addDays = (d: Date, n: number) => new Date(d.getFullYear(), d.getMonth(), d.getDate() + n)
-const addMonths = (d: Date, n: number) => new Date(d.getFullYear(), d.getMonth() + n, d.getDate())
-function presetRange(id: string, now = new Date()): [Date, Date] | undefined {
-  const t = day(now)
-  switch (id) {
-    case 'today': return [t, t]
-    case 'yesterday': return [addDays(t, -1), addDays(t, -1)]
-    case 'tomorrow': return [addDays(t, 1), addDays(t, 1)]
-    case 'past_week': return [addDays(t, -7), t]
-    case 'past_month': return [addMonths(t, -1), t]
-    case 'past_year': return [addMonths(t, -12), t]
-    case 'next_week': return [t, addDays(t, 7)]
-    case 'next_month': return [t, addMonths(t, 1)]
-    case 'next_year': return [t, addMonths(t, 12)]
-    case 'this_month': return [new Date(t.getFullYear(), t.getMonth(), 1), new Date(t.getFullYear(), t.getMonth() + 1, 0)]
-  }
-}
-
 export function matches(row: NcRecord, c: Cond, kind: FieldKind): boolean {
   const v = row[c.field]
   if (c.op === 'empty') return empty(v)
@@ -113,7 +98,7 @@ export function matches(row: NcRecord, c: Cond, kind: FieldKind): boolean {
     case 'contains': return txt.includes(val)
     case 'ncontains': return !txt.includes(val)
     case 'is':
-      if (kind === 'date') { const a = toDay(v), b = toDay(c.value); return !!a && !!b && +a === +b }
+      if (kind === 'date') { const a = toDay(v), b = toDay(resolveDay(c.value)); return !!a && !!b && +a === +b }
       return txt === val
     case 'isnt': return txt !== val
     case 'anyof': return vals.includes(txt)
@@ -128,13 +113,14 @@ export function matches(row: NcRecord, c: Cond, kind: FieldKind): boolean {
       return c.op === 'eq' ? n === x : c.op === 'neq' ? n !== x : c.op === 'gt' ? n > x : c.op === 'gte' ? n >= x : c.op === 'lt' ? n < x : n <= x
     }
     case 'before': case 'after': case 'onbefore': case 'onafter': {
-      const a = toDay(v), b = toDay(c.value)
+      const a = toDay(v), b = toDay(resolveDay(c.value))
       if (!a || !b) return false
       return c.op === 'before' ? a < b : c.op === 'after' ? a > b : c.op === 'onbefore' ? a <= b : a >= b
     }
     case 'within': {
-      const a = toDay(v), r = presetRange(c.value ?? '')
-      return !!a && !!r && a >= r[0] && a <= r[1]
+      // the period's first day, up to (not including) the day after its last
+      const a = toDay(v), r = periodOf(c.value ?? '')
+      return !!a && !!r && a >= toDay(r[0])! && a < toDay(r[1])!
     }
     case 'checked': return v === true || v === 1 || v === '1' || v === 'true'
     case 'unchecked': return !(v === true || v === 1 || v === '1' || v === 'true')

@@ -1,7 +1,7 @@
 import { errorText, getBaseIds } from './api'
 import { firstImage } from './attachments'
 import { DEMO, demoColumns, demoRows, demoTables, demoViewFilter } from './demo'
-import { filterMatches, filtersWhere } from './filter-core'
+import { filterMatches, filtersWhere, markDateFilters } from './filter-core'
 import type { ColumnMeta, Filter, NcRecord, Sort, TableMeta, ViewMeta } from './types'
 import { parseWhere, whereFields, whereMatches } from './where'
 
@@ -87,9 +87,21 @@ export async function getColumns(tableId: string, conn?: string): Promise<Column
  */
 export const buildWhere = (filters: Filter[] = [], code?: string): string => filtersWhere(filters, code)
 
+/**
+ * The filters with their date fields marked (see markDateFilters), from the table's fields, which are cached. A filter saved
+ * before relative dates existed, on a date field, then compares whole days like a new one. If the fields cannot be read,
+ * the filters go as they are.
+ */
+async function withDates(tableId: string, opts: QueryOpts): Promise<QueryOpts> {
+  if (!opts.filters?.length) return opts
+  const cols = await getColumns(tableId, opts.conn).catch(() => [] as ColumnMeta[])
+  return { ...opts, filters: markDateFilters(opts.filters, cols) }
+}
+
 /** How many rows match, counted by the database itself (so a tile needs no rows). Postgres connections answer the same request. */
 export async function countRecords(tableId: string, opts: QueryOpts = {}): Promise<number> {
   if (DEMO) return (await getRecords(tableId, 100000, opts)).length
+  opts = await withDates(tableId, opts)
   const where = buildWhere(opts.filters, opts.where)
   const r = await req<{ count?: number }>(`/api/v2/tables/${tableId}/records/count?` +
     (opts.viewId ? `viewId=${encodeURIComponent(opts.viewId)}&` : '') + (where ? `where=${encodeURIComponent(where)}` : ''), opts.conn)
@@ -116,6 +128,7 @@ const noUpdatedAt = new Set<string>()  // tables (by connection|id) that have no
  */
 export async function getSignature(tableId: string, opts: QueryOpts = {}): Promise<string> {
   if (DEMO) return 'demo'
+  opts = await withDates(tableId, opts)
   const where = buildWhere(opts.filters, opts.where)
   const base = `/api/v2/tables/${tableId}/records?limit=1` +
     (opts.viewId ? `&viewId=${encodeURIComponent(opts.viewId)}` : '') +
@@ -144,6 +157,7 @@ export async function listViews(tableId: string, conn?: string): Promise<ViewMet
 }
 
 export async function getRecords(tableId: string, limit = 200, opts: QueryOpts = {}): Promise<NcRecord[]> {
+  opts = await withDates(tableId, opts)
   if (DEMO) {
     if (opts.where?.trim()) {
       const have = new Set((demoColumns[tableId] ?? []).map((c) => c.title.toLowerCase()))

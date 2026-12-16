@@ -1,12 +1,16 @@
 import { useState } from 'react'
 import { Popover } from './chrome'
 import { uid } from './data'
-import { DATE_PRESETS, choices, defaultOp, isActive, kindOf, matches, opDef, OPS, startOp } from './filters'
+import { DateValueInput, WithinInput } from './DateInputs'
+import { barPeriod, choices, defaultOp, isActive, kindOf, matches, opDef, OPS, startOp } from './filters'
 import type { Cond, FieldKind } from './filters'
 import type { BarFilter, Block, BlockConfig, CondOp, ColumnMeta, NcRecord } from './types'
 
-/** What the person using the app has changed. Presets keep the designer's defaults until touched. */
-export interface BarState { preset: Record<string, Partial<Cond>>; adhoc: (Cond & { id: string })[] }
+/**
+ * What the person using the app has changed. Presets keep the designer's defaults until touched; `match` is their choice of
+ * all / any (unset = the designer's default). Kept only while the page is open: leaving the page starts again from the defaults.
+ */
+export interface BarState { preset: Record<string, Partial<Cond>>; adhoc: (Cond & { id: string })[]; match?: 'all' | 'any' }
 export const emptyBar: BarState = { preset: {}, adhoc: [] }
 const pkey = (b: BarFilter) => b.id ?? b.field
 
@@ -38,7 +42,9 @@ export function applyBar(rows: NcRecord[], cfg: BlockConfig, st: BarState, colum
   for (const a of st.adhoc) conds.push([a, kindOf(colOf(columns, a.field)?.uidt)])
   const live = conds.filter(([c, k]) => c.field && isActive(c, k))
   if (!live.length) return rows
-  return rows.filter((r) => live.every(([c, k]) => matches(r, c, k)))
+  // AND (every filter) unless this person, or the designer's default, chose OR (any one filter)
+  const any = (cfg.filterMatchLocked ? cfg.filterMatch : st.match ?? cfg.filterMatch) === 'any'
+  return rows.filter((r) => any ? live.some(([c, k]) => matches(r, c, k)) : live.every(([c, k]) => matches(r, c, k)))
 }
 
 // ---------- value control (used by the viewer bar and the designer's "starting value") ----------
@@ -72,14 +78,8 @@ export function CondValue({ kind, op, value, values, options, onChange }: {
     case 'none': return null
     case 'text': return <input placeholder="value" value={value ?? ''} onChange={(e) => onChange({ value: e.target.value })} />
     case 'number': return <input type="number" placeholder="0" value={value ?? ''} onChange={(e) => onChange({ value: e.target.value })} />
-    case 'date': return <input type="date" value={value ?? ''} onChange={(e) => onChange({ value: e.target.value })} />
-    case 'preset':
-      return (
-        <select value={value ?? ''} onChange={(e) => onChange({ value: e.target.value })}>
-          <option value="">choose…</option>
-          {DATE_PRESETS.map((p) => <option key={p.id} value={p.id}>{p.label}</option>)}
-        </select>
-      )
+    case 'date': return <DateValueInput value={value} onChange={(v) => onChange({ value: v })} />
+    case 'preset': return <WithinInput value={barPeriod(value)} hide={['next_week']} onChange={(v) => onChange({ value: v })} />
     case 'one':
       return options.length
         ? (
@@ -133,11 +133,26 @@ export function FilterBar({ block, columns, rows, state, onChange }: {
 }) {
   const c = block.config
   const allowed = (c.allowFilterFields?.length ? c.allowFilterFields : columns.filter((x) => !x.pk).map((x) => x.title))
-  const dirty = state.adhoc.length > 0 || Object.keys(state.preset).length > 0
+  const dirty = state.adhoc.length > 0 || Object.keys(state.preset).length > 0 || state.match !== undefined
+  // All / any: offered once there can be two filters. The designer picks the default and may lock it.
+  const shown = (c.filterBar ?? []).filter((b) => b.field).length + state.adhoc.length
+  const canTwo = shown >= 2 || (!!c.allowFilters && shown >= 1)
+  const match = (c.filterMatchLocked ? c.filterMatch : state.match ?? c.filterMatch) ?? 'all'
   const patchPreset = (b: BarFilter, p: Partial<Cond>) => onChange({ ...state, preset: { ...state.preset, [pkey(b)]: { ...state.preset[pkey(b)], ...p } } })
 
   return (
     <div className="filterbar" onClick={(e) => e.stopPropagation()}>
+      {canTwo && (c.filterMatchLocked
+        ? (match === 'any' ? <span className="fmatch fixed">Any of these:</span> : null)
+        : (
+          <label className="fmatch" title="All: a record must match every filter (AND). Any: one matching filter is enough (OR).">
+            <span>Match</span>
+            <select value={match} aria-label="Match all or any of the filters" onChange={(e) => onChange({ ...state, match: e.target.value as 'all' | 'any' })}>
+              <option value="all">all (and)</option>
+              <option value="any">any (or)</option>
+            </select>
+          </label>
+        ))}
       {(c.filterBar ?? []).filter((b) => b.field).map((b) => {
         const [cond, kind] = effective(b, columns, state)
         const col = colOf(columns, cond.field)
@@ -230,6 +245,18 @@ export function FilterBarInspector({ block, columns, onChange }: { block: Block;
         <button onClick={() => set([...bar, { id: uid(), field: fields[0]?.title ?? '' }])}>+ Add filter</button>
 
         <label className="check"><input type="checkbox" checked={!!c.allowFilters} onChange={(e) => setC({ allowFilters: e.target.checked })} />Let people add their own filters</label>
+        {(bar.length > 1 || c.allowFilters) && (
+          <>
+            <label>Records must match
+              <select value={c.filterMatch ?? 'all'} onChange={(e) => setC({ filterMatch: e.target.value === 'any' ? 'any' : undefined })}>
+                <option value="all">all of the filters (and)</option>
+                <option value="any">any one of the filters (or)</option>
+              </select>
+            </label>
+            <label className="check"><input type="checkbox" checked={!c.filterMatchLocked} onChange={(e) => setC({ filterMatchLocked: e.target.checked ? undefined : true })} />People can switch between all and any</label>
+            <small className="hint">This is where it starts. Whatever people change (filters, all / any) goes back to this when they leave the page or press Reset.</small>
+          </>
+        )}
         {c.allowFilters && (
           <fieldset><legend>Fields they can filter by (none ticked = all)</legend>
             {fields.map((x) => (

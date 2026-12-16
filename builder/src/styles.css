@@ -879,3 +879,18 @@ fieldset.tall { max-height: none; }
 .dup-linked dl { display: grid; grid-template-columns: minmax(90px, max-content) minmax(0, 1fr); gap: 4px 12px; margin: 0; font-size: 13px; }
 .dup-linked dt { color: var(--mute); }
 .dup-linked dd { margin: 0; overflow-wrap: anywhere; }
+/* Date filters: the field and the condition share the first line, the day (mode + number of days or date) gets the next. */
+.frow.dated > select { flex: 1 1 0; min-width: 0; }
+.frow.dated > button { order: 2; flex: none; }
+.frow.dated > .datein { flex: 1 1 100%; order: 3; }
+.datein { display: flex; gap: 4px; min-width: 0; }
+.datein select { flex: 1 1 auto; min-width: 0; }
+.datein input { min-width: 0; flex: 1 1 auto; }
+.datein input.days { flex: 0 0 64px; width: 64px; }
+/* "Match all / any" at the start of the people's filter bar. */
+.fmatch { display: inline-flex; align-items: center; gap: 6px; font-size: 13px; color: var(--mute); }
+.fmatch select { flex: 0 0 auto; width: auto; }
+.fmatch.fixed { font-weight: 600; }
+/* A date filter chip: the day controls stay together. */
+.fchip .datein { flex: 1 1 auto; }
+.fchip .datein input.days { flex: 0 0 64px; }

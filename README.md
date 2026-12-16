@@ -622,8 +622,16 @@ with counts). **Bulk select** (tick it on in Properties) adds tick boxes to rows
 which run on every ticked record one after another (records a button's conditions rule out are skipped and counted).
 Grids can **freeze the first column**. Single-select badges use NocoDB's option colours.
 
-**Fixed filters** now offer *is within* (today, yesterday, tomorrow, this / next week, past 7 / 30 days, this month, up to today,
-today onwards), *is ticked* / *is not ticked*, *is any of* / *is none of* (tick several choices) and **"or" groups** (any one of
+**Relative dates, like Airtable.** On a date field, *is / is not / is before / is after / is on or before / is on or after* compare
+with **today, tomorrow, yesterday, one week ago, one week from now, one month ago, one month from now, a number of days ago, a
+number of days from now** (with a number box) or an **exact date** (a date picker). *Is within* offers the past / next week,
+month and year, **the past / next number of days**, this / last / next calendar week, this / last / next calendar month, this
+calendar year, today or earlier, and today onwards. They follow today's date (a filter "before one week ago" moves every day)
+and compare whole days, so date-time fields work too; an empty date "is not" any day. The same choices are in the fixed
+filters, the filters people can change, and record review badges (type e.g. `one_week_ago` or `days_ago:3` as the value).
+Filters saved before (a date, or "today" typed in) keep working.
+
+**Fixed filters** now offer *is within*, *is ticked* / *is not ticked*, *is any of* / *is none of* (tick several choices) and **"or" groups** (any one of
 a few filters). They are turned into NocoDB's own filter code, so the database does the work before rows are loaded.
 
 **Several bases, one token:** a NocoDB connection can cover more than one base (Settings → the connection → *Test and load bases*,
@@ -642,13 +650,19 @@ operator and value, and whether people may change the operator. The operators de
 | Number | =, ≠, >, ≥, <, ≤, is empty, is not empty |
 | Single select | is, is not, is any of, is none of, is empty, is not empty |
 | Multiple select | has any of, has all of, has none of, is empty, is not empty |
-| Date | is, is before, is after, is on or before, is on or after, is within (today, past week/month/year, next week/month/year, this month…), is empty, is not empty |
+| Date | is, is before, is after, is on or before, is on or after (today, tomorrow, yesterday, one week/month ago or from now, a number of days ago or from now, or an exact date), is within (past/next week, month, year or number of days, calendar week/month/year…), is empty, is not empty |
 | Checkbox | is checked, is not checked |
 | Pictures / files | is empty, is not empty |
 
 Select choices come from the field's own options in NocoDB. "Let people add their own filters" gives viewers a **+ Filter**
 button (field, operator, value), optionally limited to chosen fields. Filters apply to the rows the block has loaded
 (its row limit, default 200), so raise the limit on big tables.
+
+**All or any (AND / OR).** "Records must match" sets whether a record has to match **all** the filters (and) or **any one** of
+them (or); people see a **Match all / any** switch at the start of the bar and can change it, unless you untick "People can
+switch between all and any". Everything a person changes (values, operators, their own filters, all / any) lasts only while
+they are on the page: leaving it, or pressing **Reset**, goes back to what you set up. A filter with no value yet is ignored
+either way; "is empty" / "is not empty" filters always count, so with *any* they can let most records through.
 
 **Grid customisation:** per-column label, format (number, currency, percent, date, badge, checkbox), alignment, width,
 prefix/suffix; density, borders, stripes, header colours, row numbers, search, pagination; conditional highlight rules.
