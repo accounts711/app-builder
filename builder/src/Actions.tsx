@@ -603,6 +603,17 @@ function DaysCfg({ days, onChange, cols, money, tableId, connectionId }: { days:
   )
 }
 
+type Place = 'both' | 'table' | 'popup' | 'bulk' | 'none'
+/**
+ * Where a button shows, as one choice. `rows`: the element shows buttons on its table rows or cards (grids and kanbans);
+ * elsewhere (calendars, galleries, timelines, record review tables) a button is in the popup, the ticked bar, or nowhere.
+ */
+function placeOf(a: ActionButton, rows: boolean): Place {
+  if (bulkOnly(a)) return 'bulk'
+  const g = rows && a.inGrid !== false, r = a.inRecord !== false
+  return g && r ? 'both' : g ? 'table' : r ? 'popup' : inBulkBar(a) ? 'bulk' : 'none'
+}
+
 const labelHint = (a: ActionButton) => isUpdate(a) ? 'Button label, e.g. Mark as paid' : isDuplicate(a) ? 'Button label, e.g. Duplicate' : isCopy(a) ? 'Button label, e.g. Another piece' : 'Button label, e.g. Send invoice'
 const confirmHint = (a: ActionButton) => isUpdate(a) ? 'Ask before changing (optional)' : isCopy(a) ? 'Ask before copying (optional)' : 'Ask before sending (optional)'
 
@@ -615,12 +626,23 @@ export function ActionsInspector({ block, sample, onChange, noBulk }: { block: B
   // Grids, kanbans and galleries can tick several records; a button for them turns ticking on.
   // (A record review's table sources look like grids here but cannot tick records: they pass noBulk.)
   const canBulk = !noBulk && (block.type === 'grid' || block.type === 'kanban' || block.type === 'gallery')
-  // Older buttons follow "On table rows / cards" for the bar; once a place is changed, the bar keeps its own setting.
-  const pinBulk = (a: ActionButton) => (a.inBulk === undefined && canBulk && !isDuplicate(a) ? { inBulk: inBulkBar(a) } : {})
+  const rows = !noBulk && (block.type === 'grid' || block.type === 'kanban')   // shows buttons on its rows / cards
+  /** Where a button shows here; "several ticked" only where people can tick records. */
+  const place = (a: ActionButton): Place => { const p = placeOf(a, rows); return p === 'bulk' && (!canBulk || isDuplicate(a)) ? 'none' : p }
   const change = (actions: ActionButton[], p: Partial<BlockConfig>) => onChange({ ...block, config: { ...c, ...p, actions } as BlockConfig })
   const setBulk = (i: number, on: boolean) => {
     const next = list.map((a, j) => (j === i ? { ...a, inBulk: on } : a))
     on ? change(next, { bulk: true }) : set(next)
+  }
+  /** One choice for where a button shows; "several ticked" stays a tick of its own for the other places. */
+  const setPlace = (i: number, p: Place) => {
+    const a = list[i]
+    if (p === 'bulk') return change(list.map((x, j) => (j === i ? { ...x, inGrid: false, inRecord: false, inBulk: true } : x)), { bulk: true })
+    const where = { both: { inGrid: true, inRecord: true }, table: { inGrid: true, inRecord: false }, popup: { inGrid: false, inRecord: true }, none: { inGrid: false, inRecord: false } }[p]
+    // The bar for ticked records: off for "nowhere" and when leaving "only when ticked"; a button that followed its table
+    // place (older buttons) goes with the table choice; one ticked "Also when several…" keeps it.
+    const bulk = !canBulk || isDuplicate(a) ? {} : p === 'none' || place(a) === 'bulk' ? { inBulk: false } : a.inBulk === undefined ? { inBulk: where.inGrid } : {}
+    upd(i, { ...bulk, ...where })
   }
   const [cols, setCols] = useState<ColumnMeta[]>([])
   useEffect(() => {
@@ -670,16 +692,22 @@ export function ActionsInspector({ block, sample, onChange, noBulk }: { block: B
               </>
             )}
             <div className="btn-where">
-              <small>Shows</small>
-              {block.type !== 'calendar' && <label className="check"><input type="checkbox" checked={a.inGrid !== false} onChange={(e) => upd(i, { ...pinBulk(a), inGrid: e.target.checked })} />On each table row / card</label>}
-              <label className="check"><input type="checkbox" checked={a.inRecord !== false} onChange={(e) => upd(i, { inRecord: e.target.checked })} />In the record popup</label>
-              {canBulk && !isDuplicate(a) && (
-                <label className="check"><input type="checkbox" checked={inBulkBar(a)} onChange={(e) => setBulk(i, e.target.checked)} />When several records are ticked</label>
+              <label>Shows
+                <select value={place(a)} onChange={(e) => setPlace(i, e.target.value as Place)}>
+                  {rows && <option value="both">Table and pop-out</option>}
+                  {rows && <option value="table">Table only</option>}
+                  <option value="popup">{rows ? 'Pop-out only' : 'In the pop-out'}</option>
+                  {canBulk && !isDuplicate(a) && <option value="bulk">Only when several are ticked</option>}
+                  <option value="none">Nowhere (hidden)</option>
+                </select>
+              </label>
+              {canBulk && !isDuplicate(a) && place(a) !== 'bulk' && place(a) !== 'none' && (
+                <label className="check"><input type="checkbox" checked={inBulkBar(a)} onChange={(e) => setBulk(i, e.target.checked)} />Also when several records are ticked</label>
               )}
               {canBulk && !isDuplicate(a) && inBulkBar(a) && (
                 <small className="hint">{bulkOnly(a) ? 'Only in the bar that appears once people tick several records. ' : ''}Before it runs for the ticked records, a warning shows what will change and how many records, and people must confirm.</small>
               )}
-              {canBulk && !isDuplicate(a) && a.inGrid === false && a.inRecord === false && !inBulkBar(a) && <small className="hint">Not shown anywhere: tick at least one place.</small>}
+              {place(a) === 'none' && <small className="hint">Not shown anywhere: choose where it shows.</small>}
             </div>
             <div className="row">
               <input type="color" value={a.color || '#2563eb'} onChange={(e) => upd(i, { color: e.target.value })} />

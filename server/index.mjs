@@ -784,9 +784,10 @@ async function buttonTarget(who, body, kind) {
     if (!src) throw fail(404, 'That table was not found in this block (it may have been changed or removed).')
     holder = src; tableId = src.tableId; connectionId = src.connectionId
   }
-  // The button is one the block (or the saved record layout it uses) really has, and is of this kind.
+  // The button is one the block (or the saved record layout it uses) really has, and is of this kind. The block's own button
+  // wins over the layout's copy, as on the page (RecordView resolveRecord).
   const view = holder.recordViewId ? layout?.popupViews?.find((v) => v.id === holder.recordViewId) : undefined
-  const btn = [...(view?.actions ?? []), ...(holder.actions ?? [])].find((a) => a && a.id === String(buttonId) && a.kind === kind)
+  const btn = [...(holder.actions ?? []), ...(view?.actions ?? [])].find((a) => a && a.id === String(buttonId) && a.kind === kind)
   if (!btn) throw fail(404, 'That button was not found (it may have been changed or removed).')
   if (who.role !== 'editor' && !listAllows(btn.roles, who)) throw fail(403, 'You are not allowed to use this button.')
   const sets = kind === 'update' || kind === 'copy' ? (Array.isArray(btn.set) ? btn.set : []).filter((s) => s && typeof s.field === 'string' && s.field) : []

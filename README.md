@@ -621,7 +621,11 @@ rules; a failed save puts the card back). Column order and hidden columns are se
 take the option's own colour from NocoDB and show a count. **Grid and Gallery** can **group by** a field (collapsible groups
 with counts). **Bulk select** (tick it on in Properties) adds tick boxes to rows and cards and a bar with the block's buttons,
 which run on every ticked record one after another (records a button's conditions rule out are skipped and counted).
-Each button says where it **shows**: on each row / card, in the record popup, and/or **when several records are ticked**.
+Each button has one **Shows** choice: **Table and pop-out**, **Table only**, **Pop-out only**, **Only when several are ticked**
+(or Nowhere), plus "Also when several records are ticked" for the first three. A pop-out-only button can also be made straight
+in the popup designer (**＋ Button** in its Buttons list: name and colour it there, then set what it does in the Buttons section).
+A shared popup layout ("Save as reusable view…") carries the buttons it places, so every element that opens it shows them;
+editing or deleting the button in the element that owns it updates the layout's copy.
 **"+ Changes several ticked records at once"** adds a button that appears only in that bar (it also turns ticking on). Before any
 button runs for ticked records, a **warning** lists what will change (e.g. *Status → "Ready"*), how many records, and how many
 are skipped, and nothing happens until the person confirms. Your own "Ask before changing" question appears at the top of it.

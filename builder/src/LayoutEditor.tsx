@@ -6,7 +6,7 @@ import {
   isGroup, isSystemField, membersOf, moveGroup, place, presetOf, removeItem, resolve, typeIcon,
 } from './layout-core'
 import { FieldValue, PlainItem } from './RecordView'
-import type { Block, ColumnMeta, NcRecord, RecordItem, RecordLayout } from './types'
+import type { ActionButton, Block, ColumnMeta, NcRecord, RecordItem, RecordLayout } from './types'
 import './css/layout.css'
 
 export const ROW_H = 52
@@ -78,9 +78,12 @@ function Seg<T extends string>({ value, options, onChange, label }: { value: T; 
   )
 }
 
-export function LayoutEditor({ block, columns, sample, initial, onSave, onCancel }: {
+export function LayoutEditor({ block, columns, sample, initial, ownButtons, onSave, onCancel }: {
   block: Block; columns: ColumnMeta[]; sample?: NcRecord; initial: RecordItem[]
-  onSave: (items: RecordItem[]) => void; onCancel: () => void
+  /** Ids of the buttons this element owns (the others come from a shared layout): only these can be renamed here. */
+  ownButtons?: string[]
+  /** `buttons`: the buttons as they are now (labels and colours may have changed here), plus new ones placed on the layout. */
+  onSave: (items: RecordItem[], buttons: ActionButton[]) => void; onCancel: () => void
 }) {
   const [items, setItemsRaw] = useState<RecordItem[]>(initial)
   const [sel, setSel] = useState<string>()
@@ -90,28 +93,63 @@ export function LayoutEditor({ block, columns, sample, initial, onSave, onCancel
   const [find, setFind] = useState('')
   const [moreStyle, setMoreStyle] = useState(false)
   const [dragging, setDragging] = useState(false)
-  const past = useRef<RecordItem[][]>([])
-  const future = useRef<RecordItem[][]>([])
+  // Undo history: the layout and the buttons' labels and colours together.
+  type Snap = { items: RecordItem[]; actions: ActionButton[] }
+  const past = useRef<Snap[]>([])
+  const future = useRef<Snap[]>([])
   const canvas = useRef<HTMLDivElement>(null)
   const drag = useRef<{ id: string; mode: 'move' | 'resize'; sx: number; sy: number; base: RecordItem[]; o: RecordItem; moved: boolean } | null>(null)
-  const actions = block.config.actions ?? []
-
-  /** Every change goes through here so Undo can step back. */
+  // Buttons: the block's own, plus new pop-out-only ones made here. Label and colour can be changed here; what a button does
+  // is set in the block's "Buttons" section.
+  const [actions, setActions] = useState<ActionButton[]>(() => block.config.actions ?? [])
+  const fresh = useRef(new Set<string>())   // ids of buttons made in this designer
+  const [btnMenu, setBtnMenu] = useState(false)
+  const newButton = (kind: 'update' | 'n8n') => {
+    const a: ActionButton = kind === 'update'
+      ? { id: uid(), kind: 'update', label: 'New button', webhook: '', set: [], inGrid: false, inRecord: true }
+      : { id: uid(), label: 'Run automation', webhook: '', inGrid: false, inRecord: true }
+    fresh.current.add(a.id)
+    setActions((l) => [...l, a]); setBtnMenu(false)
+    add({ kind: 'button', buttonId: a.id, w: 3, h: 1 })
+  }
+  const itemsRef = useRef(items); itemsRef.current = items
+  const actionsRef = useRef(actions); actionsRef.current = actions
   // Changes to the same thing in a row (typing a label, dragging a colour) make one undo step, not one per keystroke.
   const lastKey = useRef<{ key: string; at: number } | undefined>(undefined)
-  const commit = useCallback((next: RecordItem[] | ((x: RecordItem[]) => RecordItem[]), key?: string) => {
-    setItemsRaw((cur) => {
-      const n = typeof next === 'function' ? next(cur) : next
-      if (n === cur) return cur
-      const now = Date.now()
-      const same = key && lastKey.current?.key === key && now - lastKey.current.at < 1500
-      if (!same) { past.current = [...past.current.slice(-99), cur]; future.current = [] }
-      lastKey.current = key ? { key, at: now } : undefined
-      return n
-    })
-  }, [])
-  const undo = useCallback(() => setItemsRaw((cur) => { const p = past.current.pop(); if (!p) return cur; future.current.push(cur); return p }), [])
-  const redo = useCallback(() => setItemsRaw((cur) => { const f = future.current.pop(); if (!f) return cur; past.current.push(cur); return f }), [])
+  const remember = (key?: string) => {
+    const now = Date.now()
+    const same = key && lastKey.current?.key === key && now - lastKey.current.at < 1500
+    if (!same) { past.current = [...past.current.slice(-99), { items: itemsRef.current, actions: actionsRef.current }]; future.current = [] }
+    lastKey.current = key ? { key, at: now } : undefined
+  }
+  const patchButton = (id: string, p: Partial<ActionButton>) => {
+    remember(`btn:${id}:${Object.keys(p).join()}`)
+    setActions((l) => l.map((a) => (a.id === id ? { ...a, ...p } : a)))
+  }
+  // New buttons that are no longer on the layout (removed, or undone) are not kept.
+  const save = () => {
+    const placed = new Set(items.filter((i) => i.kind === 'button').map((i) => i.buttonId))
+    onSave(items, actions.filter((a) => !fresh.current.has(a.id) || placed.has(a.id)))
+  }
+
+  /** Every change goes through here so Undo can step back. */
+  const commit = (next: RecordItem[] | ((x: RecordItem[]) => RecordItem[]), key?: string) => {
+    const cur = itemsRef.current
+    const n = typeof next === 'function' ? next(cur) : next
+    if (n === cur) return
+    remember(key)
+    itemsRef.current = n
+    setItemsRaw(n)
+  }
+  const step = (from: React.MutableRefObject<Snap[]>, to: React.MutableRefObject<Snap[]>) => {
+    const p = from.current.pop()
+    if (!p) return
+    to.current.push({ items: itemsRef.current, actions: actionsRef.current })
+    itemsRef.current = p.items; actionsRef.current = p.actions
+    setItemsRaw(p.items); setActions(p.actions); lastKey.current = undefined
+  }
+  const undo = () => step(past, future)
+  const redo = () => step(future, past)
 
   useEffect(() => {
     if (!menu) return
@@ -148,7 +186,7 @@ export function LayoutEditor({ block, columns, sample, initial, onSave, onCancel
     const dx = Math.round((e.clientX - d.sx) / (colW + GAP))
     const dy = Math.round((e.clientY - d.sy) / (ROW_H + GAP))
     if (!d.moved && !dx && !dy) return
-    if (!d.moved) { d.moved = true; past.current = [...past.current.slice(-99), d.base]; future.current = []; setDragging(true) }
+    if (!d.moved) { d.moved = true; past.current = [...past.current.slice(-99), { items: d.base, actions: actionsRef.current }]; future.current = []; lastKey.current = undefined; setDragging(true) }
     let next: RecordItem[]
     if (d.mode === 'move' && isGroup(d.o)) next = moveGroup(d.base, d.id, clamp(d.o.x + dx, 0, COLS - d.o.w), Math.max(0, d.o.y + dy))
     else {
@@ -255,7 +293,7 @@ export function LayoutEditor({ block, columns, sample, initial, onSave, onCancel
           <button type="button" className="icon" title="Undo (⌘Z)" aria-label="Undo" disabled={!past.current.length} onClick={undo}>↺ Undo</button>
           <button type="button" className="icon" title="Redo (⌘⇧Z)" aria-label="Redo" disabled={!future.current.length} onClick={redo}>↻ Redo</button>
           <button onClick={onCancel}>Cancel</button>
-          <button className="primary" onClick={() => onSave(items)}>Save layout</button>
+          <button className="primary" onClick={save}>Save layout</button>
         </header>
         <div className="editor-body">
           <div className="palette-col">
@@ -281,7 +319,15 @@ export function LayoutEditor({ block, columns, sample, initial, onSave, onCancel
               </button>
             ))}
             <h4>Buttons</h4>
-            {actions.length === 0 && <small className="hint">Add buttons in the block's "Buttons" section first.</small>}
+            <div className="pal-add">
+              <button type="button" className="plus" aria-haspopup="menu" aria-expanded={btnMenu} onClick={() => setBtnMenu(!btnMenu)}>＋ Button</button>
+              {btnMenu && (
+                <div className="design-menu palette" role="menu">
+                  <button role="menuitem" onClick={() => newButton('update')}><span className="ic">✎</span><b>Changes the record</b><small>e.g. set Status to Collected</small></button>
+                  <button role="menuitem" onClick={() => newButton('n8n')}><span className="ic">⚡</span><b>Sends to n8n</b><small>runs a workflow</small></button>
+                </div>
+              )}
+            </div>
             {actions.map((a) => {
               const on = placedButtons.get(a.id)
               return (
@@ -401,7 +447,23 @@ export function LayoutEditor({ block, columns, sample, initial, onSave, onCancel
                 {selected.kind === 'image' && (
                   <label>Picture address (https://…)<input value={selected.url ?? ''} onChange={(e) => patch(selected.id, { url: e.target.value || undefined })} /></label>
                 )}
-                {selected.kind === 'button' && <small className="hint">The button's label, colour and action are set in the block's "Buttons" section.</small>}
+                {selected.kind === 'button' && (() => {
+                  const a = actions.find((x) => x.id === selected.buttonId)
+                  if (!a) return <small className="hint">This button was deleted from the block's "Buttons" section.</small>
+                  if (ownButtons && !ownButtons.includes(a.id) && !fresh.current.has(a.id)) {
+                    return <small className="hint">“{a.label}” comes with this shared popup layout from another element. Change it in that element's “Buttons” section.</small>
+                  }
+                  return (
+                    <>
+                      <label>Button label<input value={a.label} onChange={(e) => patchButton(a.id, { label: e.target.value })} /></label>
+                      <label>Button colour<input type="color" value={a.color || '#2563eb'} onChange={(e) => patchButton(a.id, { color: e.target.value })} /></label>
+                      <small className="hint">
+                        {fresh.current.has(a.id) ? 'A new pop-out-only button. ' : ''}
+                        What it does ({a.kind === 'update' ? 'which fields it changes' : 'which n8n workflow it runs'}) is set in the block's “Buttons” section after you save this layout; it is listed there as “Pop-out only”.
+                      </small>
+                    </>
+                  )
+                })()}
 
                 {styleable && (
                   <div className="look">

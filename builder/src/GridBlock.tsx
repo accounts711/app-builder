@@ -67,6 +67,63 @@ export function GridBlock({ block, rows, columns, onOpen, editing }: {
   const frozenN = s.freezeFirst && cols.length ? lead.length + 1 : 0
   const [lefts, setLefts] = useState<number[]>([])
   const tableRef = useRef<HTMLTableElement>(null)
+  // "Fill the screen height": the list reaches down to the bottom of the window (leaving room for the pager), on any screen.
+  const scrollRef = useRef<HTMLDivElement>(null)
+  const [fillH, setFillH] = useState<number>()
+  useLayoutEffect(() => {
+    if (!s.fillHeight) { setFillH(undefined); return }
+    const el = scrollRef.current
+    if (!el) return
+    // the area that scrolls (the page's main area in the editor and the app, else the window)
+    let scroller: HTMLElement | null = el.parentElement
+    while (scroller && !/(auto|scroll)/.test(getComputedStyle(scroller).overflowY)) scroller = scroller.parentElement
+    const block = el.closest('.block') as HTMLElement | null
+    const canvas = el.closest('.view-canvas') as HTMLElement | null   // (watched: elements above or below may change size)
+    const fit = () => {
+      const r = el.getBoundingClientRect()
+      const box = scroller ? scroller.getBoundingClientRect() : { top: 0 }
+      const top = r.top - box.top + (scroller?.scrollTop ?? window.scrollY)        // from the top of the scrolling content
+      const room = scroller?.clientHeight ?? window.innerHeight
+      // Everything that comes after the list, level by level up to the scrolling area: the pager and the bar for ticked records,
+      // paddings, elements below it, the editor's "+ Add element" bar. (Measured, not the containers' heights: a page area that
+      // stretches to the window would otherwise look full already.)
+      const num = (v: string) => parseFloat(v) || 0
+      let below = 0
+      let node: HTMLElement = el
+      const host = scroller ?? document.body
+      while (node !== host && node.parentElement) {
+        const parent = node.parentElement
+        const nb = node.getBoundingClientRect().bottom
+        let after = 0, sticky = 0, seen = false
+        for (const c of parent.children) {
+          if (c === node) { seen = true; continue }
+          if (!seen) continue
+          const cs = getComputedStyle(c)
+          if (cs.position === 'absolute' || cs.position === 'fixed' || cs.display === 'none') continue
+          const h = c.getBoundingClientRect()
+          // a sticky bar reports where it is stuck on screen; in the page it comes after what is above it
+          if (cs.position === 'sticky') sticky += num(cs.marginTop) + h.height + num(cs.marginBottom)
+          else after = Math.max(after, h.bottom + num(cs.marginBottom) - nb)
+        }
+        const ps = getComputedStyle(parent)
+        below += after + sticky + num(ps.paddingBottom) + (parent === host ? 0 : num(ps.borderBottomWidth)) + num(getComputedStyle(node).marginBottom)
+        node = parent
+      }
+      setFillH(Math.max(240, Math.floor(room - top - below)))
+    }
+    fit()
+    // refit when the window, or anything above or below the list, changes size (a text growing, the ticked bar appearing)
+    addEventListener('resize', fit)
+    const ro = new ResizeObserver(fit)
+    for (const n of [document.documentElement, scroller, el.parentElement, block, canvas, ...(canvas ? [...canvas.children] : [])]) if (n) ro.observe(n)
+    // elements added to (or removed from) the page later: watch them too, and refit
+    const mo = canvas ? new MutationObserver((changes) => {
+      for (const c of changes) c.addedNodes.forEach((n) => { if (n instanceof Element) ro.observe(n) })
+      fit()
+    }) : undefined
+    if (canvas) mo!.observe(canvas, { childList: true })
+    return () => { removeEventListener('resize', fit); ro.disconnect(); mo?.disconnect() }
+  }, [s.fillHeight])
   useLayoutEffect(() => {
     if (!frozenN) { if (lefts.length) setLefts([]); return }
     const tr = tableRef.current?.querySelector('tr:not(.group-row)')
@@ -144,7 +201,7 @@ export function GridBlock({ block, rows, columns, onOpen, editing }: {
   return (
     <div style={{ fontSize: s.fontSize, color: s.textColor, borderRadius: s.radius, overflow: 'hidden' }}>
       {s.search && <input className="grid-search" placeholder="Search…" value={q} onChange={(e) => { setQ(e.target.value); setPage(0) }} />}
-      <div className="scroll" style={{ maxHeight: s.maxHeight ?? 360 }}>
+      <div className="scroll" ref={scrollRef} style={s.fillHeight ? { height: fillH, maxHeight: fillH } : { maxHeight: s.maxHeight ?? 360 }}>
         <table ref={tableRef} className="grid" style={{ width: '100%' }}>
           {s.showHeader !== false && (
             <thead>

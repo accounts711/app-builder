@@ -9,7 +9,8 @@ Goal: make a record popup look clean and grouped, using the app builder's own de
 
 ## The editor
 - **Left:** `＋ Design elements` (menu), `Find a field…`, the field list (click = add; ✓ = already placed, click selects it),
-  `More fields (n)` (NocoDB system columns: leave them out), Buttons.
+  `More fields (n)` (NocoDB system columns: leave them out), Buttons (`＋ Button` makes a new pop-out-only button; select a placed
+  button to change its label and colour; what it does is set afterwards in the block's Buttons section).
 - **Middle:** the popup as it will look (12 columns, rows 52 px). Drag an element to move it, drag its bottom-right corner to resize.
   Overlapping elements are pushed down. Round `＋` under the canvas = same design menu.
 - **Right:** the selected element: Label/Title/Text, **Look** presets, `＋ Colours and styling`, Width/Height, Duplicate, Remove.

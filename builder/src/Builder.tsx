@@ -15,7 +15,7 @@ import { cleanGroup, groupNames, moveGroup, movePage, navItems, renameGroup, set
 import { NavGroup, useFolded } from './NavGroup'
 import { getColumns, listTables, listViews } from './nocodb'
 import { go, Link } from './router'
-import type { AppRow, Block, BlockType, ColumnMeta, NcRecord, Page, PopupView, PortalConfig, SaveMode, TableMeta, ViewMeta } from './types'
+import type { ActionButton, AppRow, Block, BlockType, ColumnMeta, NcRecord, Page, PopupView, PortalConfig, SaveMode, TableMeta, ViewMeta } from './types'
 
 const newApp = (): AppRow => ({
   layout: { version: LAYOUT_VERSION, name: 'Untitled app', color: DEFAULT_COLOR, icon: DEFAULT_ICON, pages: [{ id: uid(), name: 'Home', blocks: [] }] },
@@ -99,6 +99,34 @@ export function Builder({ appId }: { appId: number | 'new' }) {
   const editBlocks = (fn: (b: Block[]) => Block[]) =>
     edit((ps) => ps.map((p) => (p.id === page.id ? { ...p, blocks: fn(p.blocks) } : p)))
   const setViews = (v: PopupView[]) => editLayout({ popupViews: v })
+  /**
+   * A shared popup layout carries copies of the buttons it places. When the element (or a record review / calendar table of it)
+   * that owns a button changes or deletes it in its "Buttons" section, the copy follows, so every element that opens the layout
+   * shows the same button. Reads the newest layout (a popup layout save may have just updated the same view).
+   */
+  const syncViewButtons = (before: Block | undefined, after: Block) => {
+    if (!before) return
+    type Owner = { id: string; recordViewId?: string; actions?: ActionButton[] }
+    const owners = (b: Block): Owner[] => [
+      { id: '', recordViewId: b.config.recordViewId, actions: b.config.actions },
+      ...(b.config.review?.sources ?? []), ...(b.config.calendar?.sources ?? []),
+    ]
+    const was = new Map(owners(before).map((o) => [o.id, o]))
+    const pairs = owners(after).filter((o) => o.recordViewId && was.has(o.id)).map((o) => ({ view: o.recordViewId!, before: was.get(o.id)!.actions ?? [], after: o.actions ?? [] }))
+    if (!pairs.length) return
+    setApp((a) => {
+      let views = a.layout.popupViews ?? []
+      for (const p of pairs) {
+        const v = views.find((x) => x.id === p.view)
+        if (!v?.actions?.length) continue
+        const now = new Map(p.after.map((x) => [x.id, x]))
+        const gone = new Set(p.before.map((x) => x.id).filter((id) => !now.has(id)))
+        const actions = v.actions.filter((x) => !gone.has(x.id)).map((x) => now.get(x.id) ?? x)
+        if (JSON.stringify(actions) !== JSON.stringify(v.actions)) views = views.map((x) => (x.id === v.id ? { ...x, actions } : x))
+      }
+      return views === (a.layout.popupViews ?? []) ? a : { ...a, layout: { ...a.layout, popupViews: views } }
+    })
+  }
 
   const add = (type: BlockType) => {
     const b = newBlock(type, tables[0]?.id)
@@ -310,7 +338,7 @@ export function Builder({ appId }: { appId: number | 'new' }) {
               : sel
               ? <Inspector block={sel} tables={tables} columns={selCols} views={selViews} siblings={page.blocks} pages={app.layout.pages.map((p) => ({ id: p.id, name: p.name }))}
                   popupViews={popupViews} onViewsChange={setViews}
-                  onChange={(nb) => editBlocks((bs) => bs.map((b) => (b.id === nb.id ? nb : b)))} />
+                  onChange={(nb) => { editBlocks((bs) => bs.map((b) => (b.id === nb.id ? nb : b))); syncViewButtons(sel, nb) }} />
               : (
                 <div className="props-empty">
                   <h3>Properties</h3>

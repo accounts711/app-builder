@@ -266,8 +266,11 @@ function RecordViewInner({ row, cols, layout, block, preview, editing, history, 
 export function resolveRecord(block: Block, views?: PopupView[]): { layout?: RecordLayout; block: Block } {
   const v = block.config.recordViewId ? views?.find((x) => x.id === block.config.recordViewId) : undefined
   if (!v) return { layout: block.config.record, block }
-  const have = new Set((v.actions ?? []).map((a) => a.id))
-  const actions = [...(v.actions ?? []), ...(block.config.actions ?? []).filter((a) => !have.has(a.id))]
+  // The block's own buttons win (they are the ones edited in its "Buttons" section); the view adds the buttons its layout
+  // places that this block does not have (made in another block, or pop-out-only buttons of the view).
+  const own = block.config.actions ?? []
+  const have = new Set(own.map((a) => a.id))
+  const actions = [...own, ...(v.actions ?? []).filter((a) => !have.has(a.id))]
   return { layout: v.layout, block: { ...block, config: { ...block.config, actions } } }
 }
 
@@ -300,9 +303,27 @@ export function RecordInspector({ block, columns, sample, popupViews, onViewsCha
     onViewsChange([...popupViews, v])
     onChange({ ...block, config: { ...c, recordViewId: v.id } as BlockConfig })
   }
+  /**
+   * The block's own copy of the shared layout: its own buttons, plus the layout's copies of other elements' buttons as new
+   * pop-out-only buttons of its own (new ids, so they never change the shared layout or the element they came from), with the
+   * layout's button tiles pointed at them.
+   */
+  const ownCopy = (): Pick<BlockConfig, 'record' | 'actions'> => {
+    if (!linked) return {}
+    const ownIds = new Set((c.actions ?? []).map((a) => a.id))
+    const renamed = new Map<string, string>()
+    const actions = (effBlock.config.actions ?? []).map((a) => {
+      if (ownIds.has(a.id)) return a
+      const id = uid(); renamed.set(a.id, id)
+      return { ...a, id, inGrid: false, inRecord: true, inBulk: false }
+    })
+    const record = structuredClone(linked.layout)
+    if (record.items) record.items = record.items.map((i) => (i.kind === 'button' && i.buttonId && renamed.has(i.buttonId) ? { ...i, buttonId: renamed.get(i.buttonId) } : i))
+    return { record, actions }
+  }
   const detach = () => {
     if (!linked) return
-    onChange({ ...block, config: { ...c, recordViewId: undefined, record: structuredClone(linked.layout), actions: effBlock.config.actions } as BlockConfig })
+    onChange({ ...block, config: { ...c, recordViewId: undefined, ...ownCopy() } as BlockConfig })
   }
   // The heading field may have been removed from the table: keep it listed so a save cannot silently drop it.
   const titleGone = layout.titleField && columns.length > 0 && !columns.some((x) => x.title === layout.titleField)
@@ -367,7 +388,7 @@ export function RecordInspector({ block, columns, sample, popupViews, onViewsCha
           {!linked && <button onClick={saveAsView}>Save as reusable view…</button>}
           {linked && <button onClick={async () => { const n = await askText('New name', linked.name, { title: 'Rename view', ok: 'Rename' }); if (n) onViewsChange(popupViews.map((v) => (v.id === linked.id ? { ...v, name: n } : v))) }}>Rename</button>}
           {linked && <button onClick={detach} title="Make this block's own copy">Detach copy</button>}
-          {linked && <button onClick={async () => { if (await askConfirm(`Delete saved view “${linked.name}”? Blocks using it keep a copy.`, { title: 'Delete view', ok: 'Delete', danger: true })) { onViewsChange(popupViews.filter((v) => v.id !== linked.id)); onChange({ ...block, config: { ...c, recordViewId: undefined, record: structuredClone(linked.layout), actions: effBlock.config.actions } as BlockConfig }) } }}>Delete view</button>}
+          {linked && <button onClick={async () => { if (await askConfirm(`Delete saved view “${linked.name}”? Blocks using it keep a copy.`, { title: 'Delete view', ok: 'Delete', danger: true })) { onViewsChange(popupViews.filter((v) => v.id !== linked.id)); onChange({ ...block, config: { ...c, recordViewId: undefined, ...ownCopy() } as BlockConfig }) } }}>Delete view</button>}
           {layout.items?.length ? <button onClick={async () => { if (await askConfirm('Go back to the simple automatic list? Your drag-and-drop layout will be removed from this block.', { title: 'Reset layout', ok: 'Reset', danger: true })) setL({ items: undefined }) }}>Reset to list</button> : null}
         </div>
         <div className="preview">
@@ -377,13 +398,27 @@ export function RecordInspector({ block, columns, sample, popupViews, onViewsCha
       </div>
       {editing && (
         <LayoutEditor
-          block={effBlock} columns={columns} sample={sample}
+          block={effBlock} columns={columns} sample={sample} ownButtons={(c.actions ?? []).map((a) => a.id)}
           initial={layout.items?.length ? layout.items : defaultItems(layout, columns, effBlock)}
           onCancel={() => setEditing(false)}
-          onSave={(items) => {
+          onSave={(items, buttons) => {
             const next = { ...layout, items }
-            if (linked) onViewsChange(popupViews.map((v) => (v.id === linked.id ? { ...v, layout: next, actions: [...usedActions(items), ...(v.actions ?? []).filter((a) => !usedActions(items).some((u) => u.id === a.id))] } : v)))
-            else onChange({ ...block, config: { ...c, record: next } as BlockConfig })
+            const latest = (a: ActionButton) => buttons.find((b) => b.id === a.id) ?? a
+            const own = c.actions ?? []
+            const ownIds = new Set(own.map((a) => a.id))
+            const viewIds = new Set((linked?.actions ?? []).map((a) => a.id))
+            // the block keeps its buttons (with any new label or colour) and gets the new pop-out-only ones made in the designer
+            const added = buttons.filter((b) => !ownIds.has(b.id) && !viewIds.has(b.id))
+            const actions = [...own.map(latest), ...added]
+            if (linked) {
+              // a shared layout carries a copy of every button it places, so each block that opens it shows them
+              const placed = new Set(items.filter((i) => i.kind === 'button').map((i) => i.buttonId))
+              // (a button another element owns comes from the layout's copy as it was: it is changed in its own element)
+              const pool = [...actions, ...(linked.actions ?? []), ...buttons]
+              const carried = [...placed].map((id) => pool.find((a) => a.id === id)).filter((a): a is ActionButton => !!a)
+              onViewsChange(popupViews.map((v) => (v.id === linked.id ? { ...v, layout: next, actions: carried } : v)))
+              if (JSON.stringify(actions) !== JSON.stringify(own)) onChange({ ...block, config: { ...c, actions } as BlockConfig })
+            } else onChange({ ...block, config: { ...c, record: next, actions } as BlockConfig })
             setEditing(false)
           }}
         />

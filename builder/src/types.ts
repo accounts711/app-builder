@@ -184,6 +184,7 @@ export interface GridStyle {
   fontSize?: number
   radius?: number
   maxHeight?: number
+  fillHeight?: boolean       // as tall as the window allows (a list-only page); maxHeight is then ignored
   pageSize?: number          // 0 = no pagination
   search?: boolean
   rowClick?: 'detail' | 'none'
