@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState } from 'react'
-import type { ReactNode } from 'react'
+import type { HTMLAttributes, ReactNode } from 'react'
 
 /** Which side bar headings are folded, remembered on this device (per app). */
 export function useFolded(appKey: string, activeGroup: string | undefined): [(name: string) => boolean, (name: string) => void] {
@@ -17,12 +17,13 @@ export function useFolded(appKey: string, activeGroup: string | undefined): [(na
 }
 
 /** A heading in the side bar that folds its pages away. `tools` (builder only) are the move / rename buttons. */
-export function NavGroup({ name, folded, onToggle, children, tools, count }: {
+export function NavGroup({ name, folded, onToggle, children, tools, count, headDrop, dropping }: {
   name: string; folded: boolean; onToggle: () => void; children: ReactNode; tools?: ReactNode; count: number
+  headDrop?: HTMLAttributes<HTMLDivElement>; dropping?: boolean  // the designer's side bar: a page dropped on the heading joins the section
 }) {
   return (
     <div className={'navgroup' + (folded ? ' folded' : '')}>
-      <div className="navgroup-head">
+      <div className={'navgroup-head' + (dropping ? ' drop-in' : '')} {...headDrop}>
         <button type="button" className="navgroup-toggle" aria-expanded={!folded} onClick={(e) => { e.stopPropagation(); onToggle() }}>
           <span className="navgroup-chev" aria-hidden="true">▾</span>
           <span className="navgroup-name">{name}</span>

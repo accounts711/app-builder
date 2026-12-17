@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { cleanGroup, flatten, groupNames, moveGroup, movePage, navItems, renameGroup, setGroup } from '../src/nav-core.ts'
+import { cleanGroup, flatten, groupNames, moveGroup, movePage, navItems, placePage, renameGroup, setGroup } from '../src/nav-core.ts'
 
 const pg = (id, group) => ({ id, name: id.toUpperCase(), blocks: [], ...(group !== undefined ? { group } : {}) })
 const ids = (pages) => pages.map((p) => p.id).join(',')
@@ -54,4 +54,28 @@ test('putting a page in a section joins an existing one whatever the capitals, a
   assert.ok(!('group' in setGroup(pages, 'a', '')[0]))
   assert.equal(setGroup(pages, 'b', 'x'.repeat(100))[1].group.length, 40)
   assert.equal(cleanGroup(undefined), undefined)
+})
+
+test('moving a page to another section puts it at that section’s end (or in front of a chosen page); no section jumps', () => {
+  const pages = [pg('a'), pg('b', 'S'), pg('c', 'S'), pg('d'), pg('e', 'T'), pg('f', 'T')]
+  // a comes after T's pages, and T stays where it was (it used to jump to a's place)
+  assert.equal(shape(navItems(placePage(pages, 'a', { group: 'T' }))), '[S: b,c] d [T: e,f,a]')
+  assert.equal(shape(navItems(setGroup(pages, 'a', 't'))), '[S: b,c] d [T: e,f,a]', 'the Section box does the same')
+  assert.equal(shape(navItems(placePage(pages, 'b', { group: 'T', before: 'f' }))), 'a [S: c] d [T: e,b,f]')
+  // in front of a page of its own section: a reorder
+  assert.equal(shape(navItems(placePage(pages, 'c', { group: 'S', before: 'b' }))), 'a [S: c,b] d [T: e,f]')
+  // the last page of a section leaves: the section goes, the page stays in its place
+  assert.equal(shape(navItems(placePage([pg('a'), pg('b', 'S'), pg('c')], 'b', {}))), 'a b c')
+  assert.equal(shape(navItems(placePage([pg('a'), pg('b', 'S'), pg('c')], 'b', { group: 'S' }))), 'a [S: b] c')
+})
+
+test('a page taken out of a section lands just after it, or in front of a chosen top-level page', () => {
+  const pages = [pg('a'), pg('b', 'S'), pg('c', 'S'), pg('d')]
+  assert.equal(shape(navItems(placePage(pages, 'b', {}))), 'a [S: c] b d')
+  assert.equal(shape(navItems(placePage(pages, 'c', { before: 'a' }))), 'c a [S: b] d')
+  assert.equal(shape(navItems(placePage(pages, 'd', { before: 'a' }))), 'd a [S: b,c]')
+  assert.equal(shape(navItems(placePage(pages, 'd', { group: 'New' }))), 'a [S: b,c] [New: d]', 'a new section where the page was')
+  assert.equal(shape(navItems(placePage(pages, 'b', { group: '  new  ' }))), 'a [S: c] [new: b] d')
+  assert.equal(ids(placePage(pages, 'zzz', { group: 'S' })), 'a,b,c,d')
+  assert.equal(ids(placePage(pages, 'b', { group: 'S', before: 'b' })), 'a,b,c,d', 'in front of itself: nothing moves')
 })

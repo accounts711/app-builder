@@ -598,7 +598,10 @@ Layout schema v1: `{version, name, pages:[{id,name,blocks:[…]}], popupViews}`.
   the page moves under that heading in the side bar. Pages with the same section sit together under one heading that people
   can **click to fold away** (the choice is remembered on their device, and the heading of the page they open unfolds by
   itself). Pages with no section stay at the top level. In the builder, hover a page or heading for **↑ ↓** to reorder it,
-  and **✎** on a heading to rename the whole section. A section is only a heading: it has no settings of its own, and it
+  and **✎** on a heading to rename the whole section. To **move a page to another section**, drag it in the side bar: drop
+  it in front of another page (in that page's section), onto a section's heading (it goes to the end of that section), or
+  onto **Drop here to take it out of …**, which appears while you drag a page that is in a section. Or hover the page and
+  click **⇄** to pick a section, **No section** or **New section…**. Other sections stay where they are. A section is only a heading: it has no settings of its own, and it
   disappears for anyone who can't see any of its pages (page access is still set per page). On a phone the headings become
   small labels in the scrolling row of pages.
 - **+ Add element** (bottom left) opens a grouped menu. Drag an element by its handle to reorder it.

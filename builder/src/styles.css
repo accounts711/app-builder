@@ -830,7 +830,7 @@ em.rv-hto { font-weight: 400; color: var(--mute); background: transparent; }
 .navmove { display: inline-flex; opacity: 0; max-width: 0; overflow: hidden; transition: opacity .12s; } /* takes no room until you point at the row */
 .navmove button { border: 0; background: none; padding: 0 4px; color: var(--mute); cursor: pointer; font-size: 12px; }
 .navmove button:disabled { opacity: .3; cursor: default; }
-.navitem:hover .navmove, .navgroup-head:hover .navmove, .navmove:focus-within { opacity: 1; max-width: 90px; }
+.navitem:hover .navmove, .navgroup-head:hover .navmove, .navmove:focus-within { opacity: 1; max-width: 110px; }
 .sectionfield { display: inline-flex; align-items: center; gap: 6px; font-size: 12px; color: var(--mute); }
 .sectionfield input { width: 130px; font-size: 13px; padding: 3px 8px; }
 .page-head .sectionfield { margin-left: auto; }
@@ -931,3 +931,11 @@ fieldset.tall { max-height: none; }
 
 /* Long unbroken text (a database filter, an address) wraps instead of widening the side panel. */
 .props code, .props button.linkish { overflow-wrap: anywhere; white-space: normal; max-width: 100%; text-align: left; }
+
+/* moving pages in the designer's side bar: drag a page in front of another, onto a section heading, or out of its section */
+.appnav.editing .navitem[draggable] { cursor: grab; }
+.navitem.dragging { opacity: .45; }
+.navitem.drop-before { box-shadow: inset 0 2px 0 var(--iface, var(--accent)); }
+.navgroup-head.drop-in { background: color-mix(in srgb, var(--iface, var(--accent)) 16%, transparent); border-radius: 7px; }
+.nav-drop-top { margin-top: 8px; padding: 8px 10px; border: 1.5px dashed color-mix(in srgb, var(--ink) 25%, transparent); border-radius: 7px; color: var(--mute); font-size: 12px; text-align: center; }
+.nav-drop-top.over { border-color: var(--iface, var(--accent)); color: var(--ink); background: color-mix(in srgb, var(--iface, var(--accent)) 10%, transparent); }

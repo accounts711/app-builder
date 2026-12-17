@@ -12,7 +12,7 @@ import { Inspector } from './Inspector'
 import { PortalFrame } from './PortalFrame'
 import { PortalInspector } from './PortalInspector'
 import { LiveBlock } from './LiveBlock'
-import { cleanGroup, groupNames, moveGroup, movePage, navItems, renameGroup, setGroup } from './nav-core'
+import { cleanGroup, groupKey, groupNames, moveGroup, movePage, navItems, placePage, renameGroup, setGroup } from './nav-core'
 import { NavGroup, useFolded } from './NavGroup'
 import { getColumns, listTables, listViews } from './nocodb'
 import { go, Link } from './router'
@@ -31,6 +31,9 @@ export function Builder({ appId }: { appId: number | 'new' }) {
   const [selCols, setSelCols] = useState<ColumnMeta[]>([])
   const [selViews, setSelViews] = useState<ViewMeta[]>([])
   const [dragId, setDragId] = useState<string>()
+  // a page being dragged in the side bar, and where it would land (a page it goes in front of, a section's heading, or the top level)
+  const [navDrag, setNavDrag] = useState<string>()
+  const [navOver, setNavOver] = useState<string>()
   const [status, setStatus] = useState('Loading…')
   // "Unsaved changes" means the layout differs from what was last loaded or saved, so an edit that changes nothing (a box
   // re-saving the same value when it loses focus, ↑ on the first element) does not count.
@@ -142,6 +145,24 @@ export function Builder({ appId }: { appId: number | 'new' }) {
     const p: Page = { id: uid(), name, blocks, ...(portal ? { portal } : {}) }
     edit((ps) => [...ps, p]); setPageId(p.id); setSelId(undefined)
   }
+  /** The ⇄ button on a page in the side bar: pick a section (or none, or a new one); the page goes to its end. */
+  const moveToSection = async (p: Page) => {
+    const mine = groupKey(p)
+    const others = groupNames(app.layout.pages).filter((n) => n.toLowerCase() !== mine)
+    const choices = [
+      ...others.map((n, i) => ({ label: n, value: 's' + i })),
+      ...(mine ? [{ label: 'No section', value: 'none' }] : []),
+      { label: 'New section…', value: 'new' },
+      { label: 'Cancel', value: 'cancel' },
+    ]
+    const pick = await askChoice({ title: `Move “${p.name}”`, message: mine ? `It is in “${cleanGroup(p.group)}” now. Move it to:` : 'Move it into a section:', choices })
+    if (!pick || pick === 'cancel') return
+    let to: string | undefined
+    if (pick === 'new') { to = await askText('Name of the new section:', '', { title: 'New section', ok: 'Move' }); if (!to) return }
+    else if (pick !== 'none') to = others[Number(pick.slice(1))]
+    edit((ps) => placePage(ps, p.id, { group: to }))
+  }
+
   const deletePage = async (p: Page) => {
     if (app.layout.pages.length < 2) return
     if (p.blocks.length && !(await askConfirm(`Delete the page “${p.name}” and its ${p.blocks.length} element(s)?`, { title: 'Delete page', ok: 'Delete', danger: true }))) return
@@ -240,19 +261,30 @@ export function Builder({ appId }: { appId: number | 'new' }) {
               <IdentityPicker color={color} icon={app.layout.icon || DEFAULT_ICON} idleMinutes={app.layout.idleMinutes} theme={app.layout.theme} onTheme={(theme) => editLayout({ theme })} onChange={(p) => editLayout(p)} />
               <input className="nameinput" value={app.layout.name} onChange={(e) => editLayout({ name: e.target.value })} aria-label="Interface name" />
             </div>
-            <div className="nav-pages">
+            <div className="nav-pages" onDragEnd={() => { setNavDrag(undefined); setNavOver(undefined) }}>
               {navItems(app.layout.pages).map((it, idx, all) => {
+                // dropping a dragged page here: `over` marks the spot, `to` says where it goes
+                const dropOn = (over: string, to: { group?: string; before?: string }) => ({
+                  onDragOver: (e: React.DragEvent) => { if (!navDrag || to.before === navDrag) return; e.preventDefault(); e.stopPropagation(); if (navOver !== over) setNavOver(over) },
+                  onDragLeave: () => setNavOver((o) => (o === over ? undefined : o)),
+                  onDrop: (e: React.DragEvent) => { e.preventDefault(); e.stopPropagation(); const id = navDrag; setNavDrag(undefined); setNavOver(undefined); if (id) edit((ps) => placePage(ps, id, to)) },
+                })
                 const row = (p: Page, i: number, list: Page[]) => (
-                  <div key={p.id} className={'navitem' + (p.id === page.id ? ' on' : '')} onClick={() => { setPageId(p.id); setSelId(undefined) }}>
+                  <div key={p.id} className={'navitem' + (p.id === page.id ? ' on' : '') + (navOver === 'p:' + p.id ? ' drop-before' : '') + (navDrag === p.id ? ' dragging' : '')}
+                    draggable
+                    onDragStart={(e) => { e.dataTransfer.effectAllowed = 'move'; e.dataTransfer.setData('text/plain', p.name); setNavDrag(p.id) }}
+                    {...dropOn('p:' + p.id, { group: p.group, before: p.id })}
+                    onClick={() => { setPageId(p.id); setSelId(undefined) }}>
                     <span className="navname">{p.name}</span>
                     {p.portal && <span className="navlock" title="Portal page: your own HTML">🌐</span>}
                     {p.roles && <span className="navlock" title="Restricted page">🔒</span>}
-                    {list.length > 1 && (
-                      <span className="navmove">
+                    <span className="navmove">
+                      <button title="Move to another section" aria-label={`Move ${p.name} to another section`} onClick={(e) => { e.stopPropagation(); void moveToSection(p) }}>⇄</button>
+                      {list.length > 1 && <>
                         <button disabled={i === 0} title="Move up" aria-label={`Move ${p.name} up`} onClick={(e) => { e.stopPropagation(); edit((ps) => movePage(ps, p.id, -1)) }}>↑</button>
                         <button disabled={i === list.length - 1} title="Move down" aria-label={`Move ${p.name} down`} onClick={(e) => { e.stopPropagation(); edit((ps) => movePage(ps, p.id, 1)) }}>↓</button>
-                      </span>
-                    )}
+                      </>}
+                    </span>
                     {app.layout.pages.length > 1 && (
                       <button className="navdel" title="Delete page" onClick={(e) => { e.stopPropagation(); deletePage(p) }}>✕</button>
                     )}
@@ -264,6 +296,7 @@ export function Builder({ appId }: { appId: number | 'new' }) {
                 }
                 return (
                   <NavGroup key={'g:' + it.name.toLowerCase()} name={it.name} count={it.pages.length} folded={isFolded(it.name)} onToggle={() => toggleFold(it.name)}
+                    dropping={navOver === 'g:' + it.name.toLowerCase()} headDrop={dropOn('g:' + it.name.toLowerCase(), { group: it.name })}
                     tools={(
                       <span className="navmove">
                         <button title="Rename this section" aria-label={`Rename section ${it.name}`} onClick={async (e) => {
@@ -279,6 +312,20 @@ export function Builder({ appId }: { appId: number | 'new' }) {
                   </NavGroup>
                 )
               })}
+              {(() => {
+                // while a page from a section is dragged: a spot to drop it out of its section (onto the top level)
+                const from = navDrag ? app.layout.pages.find((x) => x.id === navDrag) : undefined
+                if (!from || !groupKey(from)) return null
+                const over = navOver === 'top'
+                return (
+                  <div className={'nav-drop-top' + (over ? ' over' : '')}
+                    onDragOver={(e) => { e.preventDefault(); if (!over) setNavOver('top') }}
+                    onDragLeave={() => setNavOver((o) => (o === 'top' ? undefined : o))}
+                    onDrop={(e) => { e.preventDefault(); setNavDrag(undefined); setNavOver(undefined); edit((ps) => placePage(ps, from.id, {})) }}>
+                    Drop here to take it out of “{cleanGroup(from.group)}”
+                  </div>
+                )
+              })()}
               <TemplateMenu tables={tables} onPick={addPage} />
             </div>
             <div className="nav-foot">

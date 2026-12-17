@@ -62,13 +62,40 @@ export function renameGroup(pages: Page[], from: string, to: string): Page[] {
   })
 }
 
-/** Puts one page in a section (or none). Typing the name of an existing section joins it, whatever the capitals. */
-export function setGroup(pages: Page[], id: string, name: string | undefined): Page[] {
-  const clean = cleanGroup(name)
-  const existing = clean ? groupNames(pages).find((n) => n.toLowerCase() === clean.toLowerCase()) : undefined
-  return pages.map((p) => {
-    if (p.id !== id) return p
-    const { group: _g, ...rest } = p
-    return clean ? { ...rest, group: existing ?? clean } : rest
-  })
+/**
+ * Moves a page into a section (an existing one, matched whatever the capitals, or a new one), or out to the top level (no
+ * name), without other sections jumping about. `before`: the page it goes in front of, in that section or at the top level;
+ * missing = at the end of an existing section. A new section, or a page taken out to the top level, goes where the page was
+ * (just after the section it left, if that section still has pages).
+ */
+export function placePage(pages: Page[], id: string, to: { group?: string; before?: string }): Page[] {
+  const page = pages.find((p) => p.id === id)
+  if (!page || to.before === id) return pages
+  const clean = cleanGroup(to.group)
+  const name = clean ? groupNames(pages).find((n) => n.toLowerCase() === clean.toLowerCase()) ?? clean : undefined
+  const { group: _g, ...rest } = page
+  const moved: Page = name ? { ...rest, group: name } : rest
+  const before = navItems(pages)
+  const was = before.findIndex((i) => (i.kind === 'page' ? i.page.id === id : i.pages.some((p) => p.id === id)))
+  const left = before[was]
+  const items = navItems(pages.filter((p) => p.id !== id))
+  const here = left.kind === 'group' && left.pages.length > 1 ? was + 1 : was // where the page was, among what is left
+  if (name) {
+    const k = name.toLowerCase()
+    const gi = items.findIndex((i) => i.kind === 'group' && i.name.toLowerCase() === k)
+    if (gi >= 0) {
+      const g = items[gi] as Extract<NavItem, { kind: 'group' }>
+      const at = to.before ? g.pages.findIndex((p) => p.id === to.before) : -1
+      const list = [...g.pages]
+      list.splice(at < 0 ? list.length : at, 0, moved)
+      items[gi] = { ...g, pages: list }
+    } else items.splice(Math.min(here, items.length), 0, { kind: 'group', name, pages: [moved] })
+  } else {
+    const at = to.before ? items.findIndex((i) => i.kind === 'page' && i.page.id === to.before) : -1
+    items.splice(at >= 0 ? at : Math.min(here, items.length), 0, { kind: 'page', page: moved })
+  }
+  return flatten(items)
 }
+
+/** Puts one page in a section (or none). Typing the name of an existing section joins it (at its end), whatever the capitals. */
+export const setGroup = (pages: Page[], id: string, name: string | undefined): Page[] => placePage(pages, id, { group: name })
