@@ -13,6 +13,10 @@ import { FILTER_OPS, OP_LABELS } from './types'
 import type { Block, BlockConfig, CalColor, CalColorMode, CalendarConfig, CalRule, CalSource, ColumnMeta, Filter, LinkedRecord, PopupView, TableMeta, ViewMeta } from './types'
 
 const DATE_TYPES = ['Date', 'DateTime', 'CreatedTime', 'LastModifiedTime']
+/** Choices for "entries per day" (0 = all). */
+const PER_DAY = [2, 3, 4, 5, 6, 8, 10, 15, 20, 30, 0]
+/** The choices, plus the number saved before (the old slider allowed 1 to 10), so it still shows. */
+const perDayChoices = (cur?: number) => (cur === undefined || PER_DAY.includes(cur) ? PER_DAY : [...PER_DAY.slice(0, -1), cur, 0].sort((a, b) => (a || 1e9) - (b || 1e9)))
 const TEXTISH = ['SingleLineText', 'LongText', 'SingleSelect', 'Email', 'URL', 'PhoneNumber', 'Formula', 'Lookup']
 
 /** A colour picker that also takes a pasted value (#hex, rgb(), or a colour name). */
@@ -93,8 +97,8 @@ function ColorSource({ label, spec, onChange, columns, rows, modes, hint }: {
   )
 }
 
-function SourceCard({ src, index, conns, popupViews, blockAllowsHide, onChange, onRemove }: {
-  src: CalSource; index: number; conns: ConnInfo[]; popupViews: PopupView[]; blockAllowsHide: boolean; onChange: (s: CalSource) => void; onRemove: () => void
+function SourceCard({ src, index, conns, popupViews, blockAllowsHide, legendOn, onChange, onRemove }: {
+  src: CalSource; index: number; conns: ConnInfo[]; popupViews: PopupView[]; blockAllowsHide: boolean; legendOn: boolean; onChange: (s: CalSource) => void; onRemove: () => void
 }) {
   const [tables, setTables] = useState<TableMeta[]>([])
   const [columns, setColumns] = useState<ColumnMeta[]>([])
@@ -146,6 +150,11 @@ function SourceCard({ src, index, conns, popupViews, blockAllowsHide, onChange, 
           <small>Starts as the table’s name; type your own nickname to change it. Only you can set names, people using the app can’t rename a calendar.</small>
         </label>
         <label className="check"><input type="checkbox" checked={src.allowHide ?? true} disabled={!blockAllowsHide} onChange={(e) => set({ allowHide: e.target.checked ? undefined : false })} />People can hide/show this calendar{!blockAllowsHide ? ' (switched off for the whole calendar block, below)' : ''}</label>
+        <label className="check"><input type="checkbox" checked={!!src.startHidden} disabled={!blockAllowsHide || src.allowHide === false || !legendOn}
+          onChange={(e) => set({ startHidden: e.target.checked || undefined })} />Hidden when the page opens (people show it from the legend)</label>
+        {(!blockAllowsHide || src.allowHide === false || !legendOn) && (
+          <small className="hint">{src.startHidden ? 'Shown anyway: ' : 'Can’t start hidden: '}people need to be able to hide/show it{!legendOn ? ' and see the legend (“Show the legend” is off below)' : !blockAllowsHide ? ' (switch it on for the whole calendar below)' : ''} to switch it on.</small>
+        )}
         {dbs.length > 1 && (
           <label>Database connection
             <select value={src.connectionId ?? ''} onChange={(e) => set({ connectionId: e.target.value || undefined, tableId: undefined, viewId: undefined, startField: undefined, endField: undefined, titleField: undefined, actions: undefined, linked: undefined })}>
@@ -331,7 +340,7 @@ export function CalendarInspector({ block, popupViews, onChange }: { block: Bloc
     <>
       <small className="hint">Show rows from one or more tables on one calendar. Each table gets its own colours.</small>
       {sources.map((s, i) => (
-        <SourceCard key={s.id} src={s} index={i} conns={conns} popupViews={popupViews} blockAllowsHide={cal.allowHide ?? true}
+        <SourceCard key={s.id} src={s} index={i} conns={conns} popupViews={popupViews} blockAllowsHide={cal.allowHide ?? true} legendOn={cal.legend ?? true}
           onChange={(n) => setCal({ sources: sources.map((x) => (x.id === s.id ? n : x)) })}
           onRemove={() => setCal({ sources: sources.filter((x) => x.id !== s.id) })} />
       ))}
@@ -352,7 +361,32 @@ export function CalendarInspector({ block, popupViews, onChange }: { block: Bloc
           <label className="check"><input type="checkbox" checked={cal.showTime ?? true} onChange={(e) => setCal({ showTime: e.target.checked })} />Show start times</label>
           <label className="check"><input type="checkbox" checked={cal.legend ?? true} onChange={(e) => setCal({ legend: e.target.checked })} />Show the legend</label>
           <label className="check"><input type="checkbox" checked={cal.allowHide ?? true} onChange={(e) => setCal({ allowHide: e.target.checked })} />People can hide/show calendars from the legend (you can still lock single calendars above)</label>
-          <label>Entries per day in month view: {cal.maxPerDay ?? 4}<input type="range" min={1} max={10} value={cal.maxPerDay ?? 4} onChange={(e) => setCal({ maxPerDay: +e.target.value })} /></label>
+          <label>Entries per day in month view
+            <select value={cal.maxPerDay ?? 4} onChange={(e) => setCal({ maxPerDay: +e.target.value })}>
+              {perDayChoices(cal.maxPerDay).map((n) => <option key={n} value={n}>{n === 0 ? 'All (the day grows)' : `${n}, then “+ more”`}</option>)}
+            </select>
+          </label>
+          <fieldset className="tall"><legend>Week view</legend>
+            <label>Entries look
+              <select value={cal.weekChip ?? 'compact'} onChange={(e) => setCal({ weekChip: e.target.value === 'compact' ? undefined : e.target.value as CalendarConfig['weekChip'] })}>
+                <option value="compact">Compact: one line each</option>
+                <option value="two">Bigger: title on two lines, time and table below</option>
+                <option value="card">Card: title, time, table and the “Extra details” fields</option>
+              </select>
+            </label>
+            <label>Text size
+              <select value={cal.weekText ?? 'normal'} onChange={(e) => setCal({ weekText: e.target.value === 'large' ? 'large' : undefined })}>
+                <option value="normal">Normal</option><option value="large">Large</option>
+              </select>
+            </label>
+            <label>Entries per day
+              <select value={cal.weekMaxPerDay ?? ''} onChange={(e) => setCal({ weekMaxPerDay: e.target.value === '' ? undefined : +e.target.value })}>
+                <option value="">Same as month view</option>
+                {perDayChoices(cal.weekMaxPerDay).map((n) => <option key={n} value={n}>{n === 0 ? 'All (the day grows)' : `${n}, then “+ more”`}</option>)}
+              </select>
+            </label>
+            <small className="hint">A card shows each table's “Extra details” fields under the title (set them per table above).</small>
+          </fieldset>
           <label>Corner roundness: {cal.radius ?? 6}px<input type="range" min={0} max={16} value={cal.radius ?? 6} onChange={(e) => setCal({ radius: +e.target.value })} /></label>
           <label>Live updates
             <select value={c.refreshSec ?? 'auto'} onChange={(e) => setC({ refreshSec: e.target.value === 'auto' ? undefined : +e.target.value })}>

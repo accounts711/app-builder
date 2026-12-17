@@ -26,3 +26,16 @@ export const displayName = (s: { label?: string }, index: number) => s.label?.tr
  * A switch that was never set counts as allowed, so apps built before these switches work as they did.
  */
 export const canHide = (cfg: Pick<CalendarConfig, 'allowHide'> | undefined, s: Pick<CalSource, 'allowHide'>): boolean => cfg?.allowHide !== false && s.allowHide !== false
+
+/**
+ * Is this calendar hidden when the page opens? Only when people can show it again: hiding is allowed for it and the legend
+ * (where they switch it on) is shown.
+ */
+export const startsHidden = (cfg: Pick<CalendarConfig, 'allowHide' | 'legend'> | undefined, s: Pick<CalSource, 'allowHide' | 'startHidden'>): boolean =>
+  !!s.startHidden && canHide(cfg, s) && cfg?.legend !== false
+
+/** How many entries a day shows before "+N more" (Infinity = all). The week view follows the month view unless set. */
+export function perDay(cfg: Pick<CalendarConfig, 'maxPerDay' | 'weekMaxPerDay'> | undefined, view: 'month' | 'week'): number {
+  const n = view === 'week' ? cfg?.weekMaxPerDay ?? cfg?.maxPerDay ?? 4 : cfg?.maxPerDay ?? 4
+  return n === 0 ? Infinity : Math.max(1, n)
+}

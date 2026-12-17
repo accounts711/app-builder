@@ -391,6 +391,7 @@ export interface CalSource {
   id: string
   label: string                   // this calendar's name (a nickname only the builder can set); starts as the table's own name
   allowHide?: boolean             // people may hide/show this calendar from the legend (default true; needs the block's switch on as well)
+  startHidden?: boolean           // hidden when the page opens; people show it from the legend (only where they may hide/show it)
   connectionId?: string
   tableId?: string
   viewId?: string
@@ -425,7 +426,10 @@ export interface CalendarConfig {
   showWeekends?: boolean          // default true
   legend?: boolean                // default true
   allowHide?: boolean             // people may hide/show calendars from the legend (missing = on, so older apps work as before; new calendar blocks start with it off)
-  maxPerDay?: number              // month view: entries shown before "+N more" (default 4)
+  maxPerDay?: number              // month view: entries shown before "+N more" (default 4; 0 = all)
+  weekMaxPerDay?: number          // week view: the same (missing = as month view; 0 = all)
+  weekChip?: 'compact' | 'two' | 'card'   // week view entries: one line (default), title on two lines, or a card with the details
+  weekText?: 'normal' | 'large'   // week view text size
   showTime?: boolean              // show the start time on date-time entries (default true)
   radius?: number                 // corner radius of entries
 }

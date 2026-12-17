@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { canHide, displayName, fallbackName, isStandardName, nameAfterTableChange } from '../src/calendar-core.ts'
+import { canHide, displayName, fallbackName, isStandardName, nameAfterTableChange, perDay, startsHidden } from '../src/calendar-core.ts'
 
 test('a calendar starts with a placeholder name, then takes its table\'s own name', () => {
   assert.equal(fallbackName(0), 'Calendar 1')
@@ -72,4 +72,21 @@ colourTest('an entry\'s fill uses the choice colour from NocoDB when the builder
   assert.equal(styleFor(src, { Stage: 'Painted' }, 0, 6, cols).accent, '#ffa374')
   assert.equal(styleFor(src, { Stage: 'Ready' }, 0, 6, cols).accent, '#2563eb')   // nothing for Ready: the table's palette colour
   assert.equal(styleFor(src, { Stage: 'Painted' }, 0, 6).accent, '#2563eb')        // without columns nothing changes for older callers
+})
+
+test('a calendar starts hidden only where people can show it again', () => {
+  assert.equal(startsHidden(undefined, { startHidden: true }), true)
+  assert.equal(startsHidden({}, {}), false)
+  assert.equal(startsHidden({ allowHide: false }, { startHidden: true }), false, 'the block does not let people hide/show')
+  assert.equal(startsHidden({}, { startHidden: true, allowHide: false }), false, 'this calendar is locked on')
+  assert.equal(startsHidden({ legend: false }, { startHidden: true }), false, 'no legend to switch it on from')
+})
+
+test('entries per day: month and week, 0 = all, week follows month unless set', () => {
+  assert.equal(perDay(undefined, 'month'), 4)
+  assert.equal(perDay(undefined, 'week'), 4)
+  assert.equal(perDay({ maxPerDay: 6 }, 'week'), 6)
+  assert.equal(perDay({ maxPerDay: 6, weekMaxPerDay: 0 }, 'week'), Infinity)
+  assert.equal(perDay({ maxPerDay: 0 }, 'month'), Infinity)
+  assert.equal(perDay({ maxPerDay: 3, weekMaxPerDay: 12 }, 'month'), 3)
 })

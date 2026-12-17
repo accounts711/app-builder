@@ -1,12 +1,12 @@
 import { Fragment, useCallback, useContext, useEffect, useMemo, useState } from 'react'
-import type { ContextType, CSSProperties } from 'react'
+import type { ContextType, CSSProperties, MouseEvent as ReactMouseEvent } from 'react'
 import { ActionBtn } from './Actions'
 import { getLinked, updateRecord } from './api'
 import type { LinkedData } from './api'
 import { ConnContext } from './attachments'
 import { addDays, buildEntries, CAL_PALETTE, cleanColor, dayKey, groupByDay, startOfDay, timeLabel } from './calendar'
 import type { Entry } from './calendar'
-import { canHide, displayName } from './calendar-core'
+import { canHide, displayName, perDay, startsHidden } from './calendar-core'
 import { cellText } from './data'
 import { ActionCtx, canEditBlock, EditCtx, makeEditApi, sourceAsBlock } from './editing'
 import { startLive } from './live'
@@ -68,7 +68,12 @@ export function CalendarBlock({ block, popupViews }: { block: Block; popupViews:
   const cfg = block.config.calendar
   const sources = useMemo(() => (cfg?.sources ?? []).map((s, i) => ({ ...s, label: displayName(s, i) })).filter(usable), [cfg?.sources])
   const [data, setData] = useState<Record<string, Loaded>>({})
-  const [hidden, setHidden] = useState<Set<string>>(new Set())
+  // Tables set to start hidden are off when the page opens (people switch them on from the legend). If the builder changes
+  // which ones start hidden, the calendar starts again from that.
+  const startHiddenKey = (cfg?.sources ?? []).filter((s) => startsHidden(cfg, s)).map((s) => s.id).join(',')
+  const [hidden, setHidden] = useState<Set<string>>(() => new Set(startHiddenKey ? startHiddenKey.split(',') : []))
+  const [hiddenFor, setHiddenFor] = useState(startHiddenKey)
+  if (hiddenFor !== startHiddenKey) { setHiddenFor(startHiddenKey); setHidden(new Set(startHiddenKey ? startHiddenKey.split(',') : [])) }
   const [view, setView] = useState<View>(cfg?.view ?? 'month')
   const [cursor, setCursor] = useState(() => startOfDay(new Date()))
   const [open, setOpen] = useState<Entry>()
@@ -77,7 +82,7 @@ export function CalendarBlock({ block, popupViews }: { block: Block; popupViews:
   const sec = block.config.refreshSec
   const weekStart = cfg?.weekStart ?? 1
   const weekends = cfg?.showWeekends ?? true
-  const maxPerDay = cfg?.maxPerDay ?? 4
+  const weekChip = cfg?.weekChip ?? 'compact'
   const showTime = cfg?.showTime ?? true
 
   useEffect(() => { setView(cfg?.view ?? 'month') }, [cfg?.view])
@@ -199,10 +204,29 @@ export function CalendarBlock({ block, popupViews }: { block: Block; popupViews:
 
   const chip = (e: Entry, day: Date, compact = false) => {
     const contL = +e.firstDay < +day, contR = +e.lastDay > +day
-    const detail = [...(e.src.detailFields ?? []).map((f): [string, string] => [f, cellText(e.row[f])]), ...mainOf(e)].filter(([, v]) => v).map(([f, v]) => `${f}: ${v}`)
+    const pairs = [...(e.src.detailFields ?? []).map((f): [string, string] => [f, cellText(e.row[f])]), ...mainOf(e)].filter(([, v]) => v)
+    const detail = pairs.map(([f, v]) => `${f}: ${v}`)
+    const title = [e.title, e.src.label, ...detail].join('\n')
+    const pick = (ev: ReactMouseEvent) => { ev.stopPropagation(); setOpen(e) }
+    // Week view: an entry can be a card showing its time, table and details, or its title on up to two lines.
+    const look = view === 'week' ? weekChip : 'compact'
+    if (look !== 'compact') {
+      const time = showTime && e.hasTime && !contL ? timeLabel(e) : ''
+      const meta = [contL ? '◂ continued' : time, sources.length > 1 ? e.src.label : '', contR ? 'continues ▸' : ''].filter(Boolean).join(' · ')
+      return (
+        <button key={e.key + dayKey(day)} className={'cal-chip big ' + look + (e.style.fontWeight ? ' b' : '')} style={e.style} title={title} onClick={pick}>
+          <span className="cal-t">{e.title}</span>
+          {meta && <span className="cal-meta">{meta}</span>}
+          {look === 'card' && pairs.length > 0 && (
+            <span className="cal-dets">
+              {pairs.map(([f, v], i) => <span key={`${i}:${f}`} className="cal-det"><small>{f}</small><span>{v}</span></span>)}
+            </span>
+          )}
+        </button>
+      )
+    }
     return (
-      <button key={e.key + dayKey(day)} className={'cal-chip' + (contL ? ' cl' : '') + (contR ? ' cr' : '')} style={e.style}
-        title={[e.title, e.src.label, ...detail].join('\n')} onClick={(ev) => { ev.stopPropagation(); setOpen(e) }}>
+      <button key={e.key + dayKey(day)} className={'cal-chip' + (contL ? ' cl' : '') + (contR ? ' cr' : '')} style={e.style} title={title} onClick={pick}>
         {contL && <span className="cal-arr">◂</span>}
         {showTime && !contL && e.hasTime && <span className="cal-time">{timeLabel(e)}</span>}
         <span className="cal-t">{e.title}</span>
@@ -214,10 +238,11 @@ export function CalendarBlock({ block, popupViews }: { block: Block; popupViews:
   const dayCell = (d: Date) => {
     const k = dayKey(d), list = byDay.get(k) ?? []
     const expanded = moreDay === k
+    const maxPerDay = perDay(cfg, view === 'week' ? 'week' : 'month')
     const shown = expanded ? list : list.slice(0, maxPerDay)
     const other = view === 'month' && d.getMonth() !== cursor.getMonth()
     return (
-      <div key={k} className={'cal-day' + (other ? ' other' : '') + (+d === +today ? ' today' : '') + (view === 'week' ? ' tall' : '')}>
+      <div key={k} className={'cal-day' + (other ? ' other' : '') + (+d === +today ? ' today' : '') + (view === 'week' ? ' tall' + (cfg?.weekText === 'large' ? ' large' : '') : '')}>
         <div className="cal-num">{view === 'week' ? d.toLocaleDateString(undefined, { weekday: 'short', day: 'numeric' }) : d.getDate()}</div>
         {shown.map((e) => chip(e, d))}
         {!expanded && list.length > shown.length && <button className="cal-more" onClick={() => setMoreDay(k)}>+{list.length - shown.length} more</button>}
