@@ -8,6 +8,8 @@ import { mkdtempSync, rmSync, existsSync, readdirSync, readFileSync, writeFileSy
 import { tmpdir } from 'node:os'
 import { join, dirname } from 'node:path'
 import { fileURLToPath } from 'node:url'
+import { createServer as createNetServer } from 'node:net'
+import { assertion, makeKey, registration } from './passkey-kit.mjs'
 
 const here = dirname(fileURLToPath(import.meta.url))
 const ENTRY = join(here, '..', 'index.mjs')
@@ -953,7 +955,13 @@ test('logins and apps survive a restart (secret and data are persisted)', async 
   const before = (await admin('GET', '/api/apps')).json.length
   await stopServer(); logs = ''
   await startServer()
-  const r = await admin('GET', '/api/apps') // same cookie, new process
+  // Same cookie, new process: still signed in, but the screen starts locked (a restart never quietly unlocks anything)
+  assert.equal((await admin('GET', '/api/apps')).status, 423, 'locked after a restart')
+  const ses = await admin('GET', '/api/session')
+  assert.equal(ses.json.role, 'editor'); assert.equal(ses.json.lock.locked, true); assert.equal(ses.json.lock.method, 'password')
+  assert.equal((await admin('POST', '/api/unlock', { password: ADMIN })).status, 200)
+  for (const [c, password] of [[sup, 'sue-pass'], [floor, 'flo-pass']]) assert.equal((await c('POST', '/api/unlock', { password })).status, 200)
+  const r = await admin('GET', '/api/apps')
   assert.equal(r.status, 200, 'old session still valid after restart')
   assert.equal(r.json.length, before)
 })
@@ -962,6 +970,8 @@ test('shuts down cleanly on SIGTERM', async () => {
   const code = await new Promise((resolve) => { proc.removeAllListeners('exit'); proc.on('exit', (c) => resolve(c)); proc.kill('SIGTERM') })
   assert.equal(code, 0)
   await startServer() // so the after() hook has something to stop
+  // the restart locked every screen again: unlock the shared clients the later tests use
+  for (const [c, body] of [[admin, { password: ADMIN }], [sup, { password: 'sue-pass' }], [floor, { password: 'flo-pass' }]]) assert.equal((await c('POST', '/api/unlock', body)).status, 200)
 })
 
 test('production refuses to start with no admin password', async () => {
@@ -1038,3 +1048,253 @@ test('login is throttled after repeated failures', async () => {
   assert.equal(readAudit().filter((a) => a.kind === 'login-blocked').length, 1)
 })
 
+
+// ---------------------------------------------------------------------------------------------------------------------
+// Sign-in security, end to end, on a server of its own (behind a pretend proxy, so each client can come from its own address):
+// named admin accounts, the screen lock and PIN, passkeys, the studio network, and what a restart does.
+const freePort = () => new Promise((resolve) => { const s = createNetServer(); s.listen(0, '127.0.0.1', () => { const { port } = s.address(); s.close(() => resolve(port)) }) })
+
+test('sign-in security end to end: admin accounts, lock and PIN, passkeys, studio network, restart', async () => {
+  const port = await freePort(), base = `http://127.0.0.1:${port}`, origin = base, rpId = '127.0.0.1'
+  const dir = mkdtempSync(join(tmpdir(), 'ab-sec-'))
+  let p2, out = ''
+  const start = () => new Promise((resolve, reject) => {
+    p2 = spawn(process.execPath, [ENTRY], { env: { ...process.env, PORT: String(port), DATA_DIR: dir, EDITOR_PASSWORD: ADMIN, APP_DIST: join(dir, 'nodist'), NODE_ENV: 'production', SKIP_ENV_FILE: '1', TRUST_PROXY: '1' }, stdio: ['ignore', 'pipe', 'pipe'] })
+    p2.stdout.on('data', (d) => { out += d; if (String(d).includes('App server on')) resolve() })
+    p2.stderr.on('data', (d) => { out += d })
+    p2.on('exit', (c) => reject(new Error('second server exited early: ' + c + '\n' + out)))
+  })
+  const stop = () => new Promise((r) => { if (!p2 || p2.exitCode !== null) return r(); p2.removeAllListeners('exit'); p2.on('exit', r); p2.kill('SIGTERM') })
+  // A client that keeps its cookie and comes from its own address (the proxy's X-Forwarded-For; `ip` can be changed later).
+  const at = (ip) => {
+    let cookie = ''
+    const c = async (method, path, body, headers = {}) => {
+      const r = await fetch(base + path, { method, headers: { 'content-type': 'application/json', 'x-forwarded-for': c.ip, ...(cookie ? { cookie } : {}), ...headers }, body: body === undefined ? undefined : JSON.stringify(body) })
+      const sc = r.headers.get('set-cookie'); if (sc) cookie = sc.split(';')[0]
+      const text = await r.text()
+      let json; try { json = JSON.parse(text) } catch { json = undefined }
+      return { status: r.status, json, text }
+    }
+    c.ip = ip
+    return c
+  }
+  const audit2 = () => readFileSync(join(dir, 'audit.log'), 'utf8').trim().split('\n').map((l) => JSON.parse(l))
+  try {
+    await start()
+    const OUT = '192.0.2.9', STUDIO = '203.0.113.50'
+    const shared = at('198.51.100.1')
+    assert.equal((await shared('POST', '/api/login', { password: ADMIN })).status, 200)
+
+    // ---- people: an admin account, a floor account; password and PIN rules ----
+    assert.match((await shared('POST', '/api/users', { username: 'boss', password: 'short1', role: 'admin' })).json.error, /at least 8/)
+    assert.match((await shared('POST', '/api/users', { username: 'boss', password: 'boss-pass-1', role: 'admin', pin: '9073' })).json.error, /Only floor staff have a PIN/)
+    assert.match((await shared('POST', '/api/users', { username: 'flo', password: 'flo-pass', role: 'floor', pin: '1234' })).json.error, /straight run/)
+    const made = await shared('POST', '/api/users', { username: 'boss', displayName: 'The Boss', password: 'boss-pass-1', role: 'admin' })
+    assert.equal(made.status, 200, made.text); assert.equal(made.json.user.hasPin, false); assert.equal(made.json.user.role, 'admin')
+    assert.equal((await shared('POST', '/api/users', { username: 'fran', password: 'fran-pass', role: 'floor', apps: 'all', pin: '8264' })).status, 200)
+    assert.match((await shared('PUT', '/api/users/boss', { pin: '9073' })).json.error, /Only floor staff/)
+    const list = (await shared('GET', '/api/users')).json
+    assert.ok(list.every((u) => !('hash' in u) && !('pinHash' in u) && 'hasPin' in u))
+
+    // ---- a named admin account is a full admin, under their own name ----
+    const boss = at(STUDIO)
+    const li = await boss('POST', '/api/login', { username: 'boss', password: 'boss-pass-1' })
+    assert.equal(li.status, 200); assert.deepEqual(li.json, { role: 'editor', user: 'boss' })
+    let ses = (await boss('GET', '/api/session')).json
+    assert.equal(ses.role, 'editor'); assert.equal(ses.user, 'boss'); assert.equal(ses.displayName, 'The Boss')
+    assert.deepEqual(ses.account, { kind: 'user', hasPin: false, passkeys: 0 })
+    assert.deepEqual(ses.lock, { minutes: 30, locked: false, method: 'password' }); assert.equal(ses.passkeysEnabled, true)
+    for (const path of ['/api/users', '/api/audit', '/api/connections', '/api/security', '/api/storage']) assert.equal((await boss('GET', path)).status, 200, path)
+    assert.equal((await boss('GET', '/api/me')).json.username, 'boss')
+    assert.equal((await shared('GET', '/api/me')).status, 400, 'the shared password has no account')
+    // …but cannot cut off their own account while using it
+    assert.match((await boss('PUT', '/api/users/boss', { disabled: true })).json.error, /can't disable your own account/)
+    assert.match((await boss('PUT', '/api/users/boss', { role: 'floor' })).json.error, /own account/)
+    assert.match((await boss('DELETE', '/api/users/boss')).json.error, /can't remove your own account/)
+    assert.equal((await boss('PUT', '/api/users/fran', { displayName: 'Fran' })).status, 200)
+
+    // ---- lock and unlock with the PIN ----
+    assert.equal((await boss('POST', '/api/activity')).json.lockMinutes, 30)
+    assert.equal((await boss('POST', '/api/lock')).status, 200)
+    for (const path of ['/api/apps', '/api/me', '/api/users', '/api/live?w=x|y', '/nocodb/api/v2/tables/t/records']) {
+      const r = await boss('GET', path); assert.equal(r.status, 423, path); assert.equal(r.json.locked, true)
+    }
+    assert.equal((await boss('GET', '/portal/1/page')).status, 423, 'portal pages too')
+    assert.equal((await boss('POST', '/api/activity')).status, 423, 'activity does not unlock')
+    assert.equal((await boss('GET', '/api/session')).json.lock.locked, true)
+    assert.equal((await boss('POST', '/api/unlock', { pin: '9073' })).status, 400, 'an admin has no PIN')
+    let un = await boss('POST', '/api/unlock', { password: 'wrong-one' })
+    assert.equal(un.status, 401); assert.equal(un.json.attemptsLeft, 4)
+    assert.equal((await boss('POST', '/api/unlock', { password: 'boss-pass-1' })).status, 200)
+    assert.equal((await boss('GET', '/api/apps')).status, 200)
+    // five wrong tries in a row end the session
+    await boss('POST', '/api/lock')
+    for (let i = 1; i <= 4; i++) assert.equal((await boss('POST', '/api/unlock', { password: 'nope-' + i })).json.attemptsLeft, 5 - i)
+    un = await boss('POST', '/api/unlock', { password: 'nope-5' })
+    assert.equal(un.status, 401); assert.equal(un.json.signedOut, true); assert.match(un.json.error, /Sign in again/)
+    assert.equal((await boss('GET', '/api/apps')).status, 401)
+    assert.equal((await boss('GET', '/api/session')).json.role, null)
+    // the shared password unlocks with itself only
+    await shared('POST', '/api/lock')
+    assert.equal((await shared('POST', '/api/unlock', { pin: '9073' })).status, 400)
+    assert.equal((await shared('POST', '/api/unlock', { password: 'boss-pass-1' })).status, 401)
+    assert.equal((await shared('POST', '/api/unlock', { password: ADMIN })).status, 200)
+    // a person without a PIN unlocks with their password; then they choose a PIN themselves
+    const fran = at(STUDIO)
+    assert.equal((await fran('POST', '/api/login', { username: 'fran', password: 'fran-pass' })).status, 200)
+    assert.equal((await fran('GET', '/api/session')).json.lock.minutes, 5)
+    await fran('POST', '/api/lock')
+    assert.equal((await fran('POST', '/api/unlock', { password: 'fran-pass' })).status, 200)
+    assert.equal((await fran('POST', '/api/me/pin', { currentPassword: 'wrong', pin: '2580' })).status, 400, 'not 401: that would look like a sign-out')
+    assert.equal((await fran('POST', '/api/me/pin', { currentPassword: 'fran-pass', pin: '2580' })).json.hasPin, true)
+    assert.equal((await fran('GET', '/api/session')).json.lock.method, 'pin')
+    // changing your own password keeps this device signed in (same session, so the lock state carries on)
+    const fran2 = at(STUDIO); await fran2('POST', '/api/login', { username: 'fran', password: 'fran-pass' })
+    assert.equal((await fran('POST', '/api/me/password', { currentPassword: 'fran-pass', password: 'fran-pass-2' })).status, 200)
+    assert.equal((await fran('GET', '/api/apps')).status, 200, 'this device stays signed in')
+    assert.equal((await fran2('GET', '/api/apps')).status, 401, 'the other device is signed out')
+    // signing out ends the session even for a kept copy of the cookie
+    const keep = at(STUDIO); await keep('POST', '/api/login', { password: ADMIN })
+    const copy = (await fetch(base + '/api/login', { method: 'POST', headers: { 'content-type': 'application/json', 'x-forwarded-for': STUDIO }, body: JSON.stringify({ password: ADMIN }) })).headers.get('set-cookie').split(';')[0]
+    assert.equal((await fetch(base + '/api/apps', { headers: { cookie: copy } })).status, 200)
+    await fetch(base + '/api/logout', { method: 'POST', headers: { cookie: copy } })
+    assert.equal((await fetch(base + '/api/apps', { headers: { cookie: copy } })).status, 401)
+
+    // ---- passkeys: add one, sign in with it, unlock with it; replays and copied keys are refused ----
+    assert.equal((await boss('POST', '/api/login', { username: 'boss', password: 'boss-pass-1' })).status, 200)
+    const key = makeKey(-7)
+    const noPw = await boss('POST', '/api/me/passkeys/options', {})
+    assert.equal(noPw.status, 400, 'adding a passkey needs the current password'); assert.match(noPw.json.error, /current password/)
+    assert.equal((await boss('POST', '/api/me/passkeys/options', { currentPassword: 'wrong' })).status, 400)
+    const opt = (await boss('POST', '/api/me/passkeys/options', { currentPassword: 'boss-pass-1' })).json
+    assert.equal(opt.publicKey.authenticatorSelection.userVerification, 'required')
+    assert.equal(opt.publicKey.rp.id, rpId); assert.equal(opt.publicKey.user.name, 'boss'); assert.equal(opt.publicKey.user.displayName, 'The Boss')
+    assert.deepEqual(opt.publicKey.pubKeyCredParams.map((x) => x.alg), [-7, -8, -257]); assert.equal(opt.publicKey.authenticatorSelection.residentKey, 'required')
+    const bad = await boss('POST', '/api/me/passkeys', { challengeId: opt.challengeId, name: 'Mac', credential: registration(key, { challenge: opt.publicKey.challenge, origin: 'https://evil.example', rpId }) })
+    assert.equal(bad.status, 400)
+    assert.equal((await boss('POST', '/api/me/passkeys', { challengeId: opt.challengeId, name: 'Mac', credential: registration(key, { challenge: opt.publicKey.challenge, origin, rpId }) })).status, 400, 'a challenge is used once, even by a failed try')
+    const opt2 = (await boss('POST', '/api/me/passkeys/options', { currentPassword: 'boss-pass-1' })).json
+    const added = await boss('POST', '/api/me/passkeys', { challengeId: opt2.challengeId, name: 'Mac', credential: registration(key, { challenge: opt2.publicKey.challenge, origin, rpId }) })
+    assert.equal(added.status, 200, added.text); assert.deepEqual(added.json.passkeys.map((k) => k.name), ['Mac'])
+    const credId = added.json.passkeys[0].id
+    assert.equal((await boss('PUT', `/api/me/passkeys/${credId}`, { name: 'Office Mac' })).json.passkeys[0].name, 'Office Mac')
+    const userHandle = (await boss('POST', '/api/me/passkeys/options', { currentPassword: 'boss-pass-1' })).json.publicKey.user.id
+    // sign in with it, from a fresh browser
+    const pk = at(STUDIO)
+    const lo = (await pk('POST', '/api/passkey/options')).json
+    assert.equal(lo.publicKey.rpId, rpId); assert.equal(lo.publicKey.userVerification, 'required')
+    const signed = assertion(key, { challenge: lo.publicKey.challenge, origin, rpId, count: 1, userHandle })
+    const pl = await pk('POST', '/api/passkey/login', { challengeId: lo.challengeId, credential: signed })
+    assert.equal(pl.status, 200, pl.text); assert.deepEqual(pl.json, { role: 'editor', user: 'boss' })
+    assert.equal((await pk('GET', '/api/users')).status, 200)
+    assert.equal((await at('203.0.113.61')('POST', '/api/passkey/login', { challengeId: lo.challengeId, credential: signed })).status, 401, 'a replayed answer is refused')
+    const lo2 = (await pk('POST', '/api/passkey/options')).json
+    assert.equal((await at('203.0.113.62')('POST', '/api/passkey/login', { challengeId: lo2.challengeId, credential: assertion(key, { challenge: lo2.publicKey.challenge, origin, rpId, count: 1 }) })).status, 401, 'a counter that did not go up: a copied key')
+    const lo3 = (await pk('POST', '/api/passkey/options')).json
+    assert.equal((await at('203.0.113.63')('POST', '/api/passkey/login', { challengeId: lo3.challengeId, credential: assertion(makeKey(-7), { challenge: lo3.publicKey.challenge, origin, rpId }) })).status, 401, 'an unknown passkey')
+    // unlock with it (the wrong tries above came from other addresses, so the per-address limit is not in the way)
+    await pk('POST', '/api/lock')
+    const uo = (await pk('POST', '/api/passkey/options')).json
+    assert.equal((await pk('POST', '/api/unlock', { challengeId: uo.challengeId, credential: assertion(key, { challenge: uo.publicKey.challenge, origin, rpId, count: 2 }) })).status, 200)
+    assert.equal((await pk('GET', '/api/apps')).status, 200)
+    // passkeys switched off: no options, no sign-in
+    assert.equal((await shared('PUT', '/api/security', { passkeys: false })).status, 200)
+    assert.equal((await pk('POST', '/api/passkey/options')).status, 404)
+    assert.equal((await pk('GET', '/api/session')).json.passkeysEnabled, false)
+    assert.equal((await shared('PUT', '/api/security', { passkeys: true })).status, 200)
+
+    // ---- the studio network ----
+    const sec = (await boss('GET', '/api/security', undefined, { 'x-forwarded-for': `10.6.6.6, ${STUDIO}` })).json
+    assert.equal(sec.yourAddress, STUDIO, 'the rightmost X-Forwarded-For entry (the one our proxy added)')
+    assert.equal(sec.trustProxy, true); assert.equal(sec.behindProxy, true); assert.equal(sec.onStudioNetwork, false)
+    assert.match((await boss('PUT', '/api/security', { networks: [{ label: 'Studio', address: '198.51.100.0/24' }], where: { admin: 'studio' } })).json.error, /lock you out/)
+    assert.match((await boss('PUT', '/api/security', { where: { floor: 'studio' } })).json.error, /studio network first/)
+    const saved = await boss('PUT', '/api/security', { networks: [{ label: 'Studio', address: '203.0.113.0/24' }, { label: 'Studio v6', address: '2001:db8:12::/48' }], where: { floor: 'studio' }, lockMinutes: { floor: 2 } })
+    assert.equal(saved.status, 200, saved.text); assert.equal(saved.json.where.floor, 'studio')
+    assert.equal((await boss('GET', '/api/security')).json.onStudioNetwork, true)
+    // floor staff sign in with name + PIN, on the studio network only (and only floor staff)
+    assert.equal((await at(OUT)('GET', '/api/pin-people')).status, 404, 'no names given out off the studio network')
+    assert.deepEqual((await at('203.0.113.60')('GET', '/api/pin-people')).json.map((x) => x.username), ['fran'])
+    assert.equal((await at(OUT)('GET', '/api/session')).json.pinSignIn, false)
+    assert.equal((await at('203.0.113.60')('GET', '/api/session')).json.pinSignIn, true)
+    const pinOut = await at(OUT)('POST', '/api/pin-login', { username: 'fran', pin: '2580' })
+    assert.equal(pinOut.status, 403); assert.equal(pinOut.json.code, 'network')
+    assert.equal((await at('203.0.113.61')('POST', '/api/pin-login', { username: 'fran', pin: '9999' })).status, 401)
+    assert.ok([401, 429].includes((await at('203.0.113.61')('POST', '/api/pin-login', { username: 'boss', pin: '2580' })).status), 'not for admins (429 once boss has had too many wrong tries above)')
+    const pinIn = at('203.0.113.62')
+    const pinOk = await pinIn('POST', '/api/pin-login', { username: 'fran', pin: '2580' })
+    assert.equal(pinOk.status, 200, pinOk.text); assert.deepEqual(pinOk.json, { role: 'floor', user: 'fran' })
+    assert.equal((await pinIn('GET', '/api/apps')).status, 200)
+    // 10 wrong PINs in a row stop PIN sign-in for that person (spread over addresses to get past the per-address limits)
+    assert.equal((await shared('POST', '/api/users', { username: 'pip', password: 'pip-pass', role: 'floor', pin: '4826' })).status, 200)
+    for (let i = 0; i < 10; i++) assert.equal((await at(`203.0.113.${100 + i}`)('POST', '/api/pin-login', { username: 'pip', pin: '1357' })).status, i < 10 ? 401 : 0)
+    const pinLock = await at('203.0.113.120')('POST', '/api/pin-login', { username: 'pip', pin: '4826' })
+    assert.equal(pinLock.status, 403, 'even the right PIN, once locked'); assert.equal(pinLock.json.code, 'pin-locked')
+    assert.equal((await shared('GET', '/api/users')).json.find((u) => u.username === 'pip').pinLocked, true)
+    assert.equal((await at('203.0.113.121')('POST', '/api/login', { username: 'pip', password: 'pip-pass' })).status, 200, 'the password still works')
+    assert.equal((await at('203.0.113.122')('POST', '/api/pin-login', { username: 'pip', pin: '4826' })).status, 200, 'and starts PIN sign-in again')
+    assert.match((await shared('PUT', '/api/users/pip', { disabled: 'true' })).json.error, /true or false/)
+    // floor staff: only from the studio network (IPv4 or IPv6), however the visitor dresses up the header
+    const outside = await at(OUT)('POST', '/api/login', { username: 'fran', password: 'fran-pass-2' })
+    assert.equal(outside.status, 403); assert.equal(outside.json.code, 'network')
+    assert.equal((await at('203.0.113.77')('POST', '/api/login', { username: 'fran', password: 'fran-pass-2' })).status, 200)
+    assert.equal((await at('2001:db8:12:5::9')('POST', '/api/login', { username: 'fran', password: 'fran-pass-2' })).status, 200)
+    assert.equal((await at(`203.0.113.77, ${OUT}`)('POST', '/api/login', { username: 'fran', password: 'fran-pass-2' })).status, 403, 'a forged leftmost entry does not help')
+    // leaving the studio cuts an open session off on its next request
+    const roam = at('203.0.113.78')
+    assert.equal((await roam('POST', '/api/login', { username: 'fran', password: 'fran-pass-2' })).status, 200)
+    roam.ip = OUT
+    const cut = await roam('GET', '/api/apps'); assert.equal(cut.status, 403); assert.equal(cut.json.code, 'network')
+    assert.equal((await roam('GET', '/api/session')).json.blocked, 'network')
+    assert.equal((await roam('POST', '/api/unlock', { pin: '2580' })).status, 403, 'not even unlocking')
+    roam.ip = '203.0.113.78'
+    assert.equal((await roam('GET', '/api/apps')).status, 200, 'back in the studio, back to work')
+    // the person's own exception
+    assert.equal((await shared('PUT', '/api/users/fran', { anywhere: true })).status, 200)
+    roam.ip = OUT; assert.equal((await roam('GET', '/api/apps')).status, 200)
+    // admins kept to the studio too: the shared admin password still gets in from anywhere (the way back in)
+    assert.equal((await shared('PUT', '/api/security', { where: { admin: 'studio' } })).status, 200)
+    assert.equal((await at(OUT)('POST', '/api/login', { username: 'boss', password: 'boss-pass-1' })).status, 403)
+    assert.equal((await at(OUT)('POST', '/api/login', { password: ADMIN })).status, 200)
+    assert.equal((await shared('PUT', '/api/security', { where: { admin: 'anywhere' } })).status, 200)
+
+    // a signed-out cookie someone kept a copy of
+    const gone = at(STUDIO); assert.equal((await gone('POST', '/api/login', { username: 'boss', password: 'boss-pass-1' })).status, 200)
+    const goneCookie = (await fetch(base + '/api/login', { method: 'POST', headers: { 'content-type': 'application/json', 'x-forwarded-for': STUDIO }, body: JSON.stringify({ username: 'boss', password: 'boss-pass-1' }) })).headers.get('set-cookie').split(';')[0]
+    await fetch(base + '/api/logout', { method: 'POST', headers: { cookie: goneCookie, 'x-forwarded-for': STUDIO } })
+
+    // ---- a restart: everyone is still signed in, but every screen starts locked ----
+    await stop(); await start()
+    assert.equal((await fetch(base + '/api/apps', { headers: { cookie: goneCookie, 'x-forwarded-for': STUDIO } })).status, 401, 'a signed-out cookie stays signed out after a restart')
+    assert.equal((await boss('GET', '/api/apps')).status, 423)
+    assert.equal((await boss('GET', '/api/session')).json.lock.locked, true)
+    assert.equal((await boss('POST', '/api/unlock', { password: 'boss-pass-1' })).status, 200)
+    assert.equal((await boss('GET', '/api/apps')).status, 200)
+    assert.deepEqual((await boss('GET', '/api/security')).json.settings.where, { admin: 'anywhere', supervisor: 'anywhere', floor: 'studio' }, 'settings kept')
+
+    // ---- the activity log tells the story, with no PINs or passwords in it ----
+    const log = audit2()
+    const has = (f, what) => assert.ok(log.some(f), what)
+    has((e) => e.kind === 'login' && e.who === 'boss' && e.role === 'editor' && e.method === 'password', 'admin account sign-in')
+    has((e) => e.kind === 'login' && e.who === 'boss' && e.method === 'passkey', 'passkey sign-in')
+    has((e) => e.kind === 'login-failed' && e.method === 'passkey', 'refused passkey')
+    has((e) => e.kind === 'login-blocked' && e.who === 'fran' && e.reason === 'not on the studio network' && e.ip === OUT, 'network refusal')
+    has((e) => e.kind === 'unlock' && e.who === 'boss' && e.method === 'password', 'unlock')
+    has((e) => e.kind === 'unlock' && e.method === 'passkey', 'unlock with a passkey')
+    has((e) => e.kind === 'unlock-failed' && e.who === 'boss', 'wrong PIN')
+    has((e) => e.kind === 'unlock-ended' && e.who === 'boss', 'too many wrong PINs')
+    has((e) => e.kind === 'passkey' && e.action === 'added' && e.detail?.name === 'Mac', 'passkey added')
+    has((e) => e.kind === 'pin' && e.who === 'fran', 'own PIN set')
+    has((e) => e.kind === 'security' && e.who === 'boss' && e.detail?.networksAdded?.includes('Studio (203.0.113.0/24)') && e.detail?.where?.floor === 'anywhere → studio', 'security change')
+    has((e) => e.kind === 'user' && e.action === 'add person' && e.target === 'fran' && e.detail?.pinSet === true, 'person added with a PIN')
+    has((e) => e.kind === 'user' && e.who === 'boss' && e.target === 'fran', 'changes made by a named admin carry their name')
+    const raw = readFileSync(join(dir, 'audit.log'), 'utf8')
+    for (const secret of ['9073', '8264', '2580', 'boss-pass-1', 'fran-pass', ADMIN]) assert.ok(!raw.includes(secret), 'log must not contain ' + secret)
+    // the people file keeps hashes only
+    const people = readFileSync(join(dir, 'users.json'), 'utf8')
+    for (const secret of ['"9073"', '"2580"', 'boss-pass-1']) assert.ok(!people.includes(secret), 'users.json must not contain ' + secret)
+  } finally {
+    await stop()
+    rmSync(dir, { recursive: true, force: true })
+  }
+})

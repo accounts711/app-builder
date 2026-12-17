@@ -1,0 +1,231 @@
+import { useCallback, useEffect, useRef, useState } from 'react'
+import type { KeyboardEvent as ReactKeyboardEvent, ReactNode } from 'react'
+import { createPortal } from 'react-dom'
+import { lockNow, logout, passkeyCount, passkeyOptions, reportActivity, unlock } from './api'
+import type { Session, UnlockBody } from './api'
+import { setLivePaused } from './live'
+import { activityEvery, initialOf, keypadAdd, lockLabel } from './people-core'
+import { getPasskey, passkeyErrorText, passkeysSupported } from './webauthn'
+import './css/security.css'
+
+// Only real use counts (not the mouse drifting over the screen, nor the page scrolling itself when new data arrives), and only
+// these tell the server the screen is in use: live updates and data requests never do, so a wall screen showing a board still locks.
+const EVENTS = ['pointerdown', 'keydown', 'touchstart', 'wheel'] as const
+/** The last use in ANY tab of this browser (they share one sign-in, so one tab in use keeps the others from locking it). */
+const LAST_USE_KEY = 'app-builder-last-use'
+const sharedLastUse = () => { try { return Number(localStorage.getItem(LAST_USE_KEY)) || 0 } catch { return 0 } }
+const shareLastUse = (t: number) => { try { localStorage.setItem(LAST_USE_KEY, String(t)) } catch { /* storage blocked: this tab alone */ } }
+
+/** Locks the screen now (the "Lock screen" item in the account menu). */
+export const lockScreen = () => window.dispatchEvent(new Event('app-lock-now'))
+
+/**
+ * Locks the app after a while without use, and whenever the server says it is locked (a 423 from any request, or a session that
+ * was already locked when the page opened, e.g. after the server restarted). The lock screen covers everything; the app stays
+ * mounted underneath (so nothing half-typed is lost) but is hidden and can't be reached with the keyboard or a screen reader.
+ */
+export function LockGuard({ session, onSignedOut, children }: { session: Session; onSignedOut: () => void; children: ReactNode }) {
+  const [locked, setLocked] = useState(!!session.lock?.locked)
+  const [why, setWhy] = useState<'idle' | 'other'>('other')
+  const [shown, setShown] = useState(!session.lock?.locked) // the app has been on screen at least once (else wait for the unlock to load it)
+  const [minutes, setMinutes] = useState(session.lock?.minutes ?? 0)
+  const lastUse = useRef(Date.now())
+  const lastSent = useRef(0) // the first use after the page opens is reported at once
+
+  useEffect(() => { setMinutes(session.lock?.minutes ?? 0) }, [session.lock?.minutes])
+
+  const wasFocused = useRef<HTMLElement | null>(null) // put the cursor back where it was after unlocking
+  const isLocked = useRef(locked)
+  isLocked.current = locked
+  const lock = useCallback((reason: 'idle' | 'other', tellServer: boolean) => {
+    if (isLocked.current) return
+    isLocked.current = true
+    if (tellServer) lockNow().catch(() => { /* the server locks it by itself anyway */ })
+    wasFocused.current = document.activeElement instanceof HTMLElement ? document.activeElement : null
+    setWhy(reason); setLocked(true)
+  }, [])
+
+  // Watch for use while unlocked: tell the server now and then (also when this role never locks, so a new lock time set in
+  // Settings reaches open screens), and lock when nothing has happened in any tab for the whole time.
+  useEffect(() => {
+    if (locked) return
+    lastUse.current = Date.now()
+    const every = minutes > 0 ? activityEvery(minutes) : 60000
+    let sending = false, later: ReturnType<typeof setTimeout> | undefined, shared = 0
+    const send = () => {
+      if (sending) return
+      sending = true; lastSent.current = Date.now()
+      reportActivity().then((r) => { if (typeof r.lockMinutes === 'number') setMinutes(r.lockMinutes) }).catch(() => { /* a 423 shows the lock screen by itself */ }).finally(() => { sending = false })
+    }
+    const used = () => {
+      const now = Date.now()
+      lastUse.current = now
+      if (now - shared > 1000) { shared = now; shareLastUse(now) }
+      const wait = every - (now - lastSent.current)
+      if (wait <= 0) send()
+      else if (!later) later = setTimeout(() => { later = undefined; send() }, wait) // the last use is reported too, not just the first
+    }
+    const check = () => {
+      if (minutes <= 0) return
+      if (Date.now() - Math.max(lastUse.current, sharedLastUse()) >= minutes * 60000) lock('idle', true)
+    }
+    for (const e of EVENTS) window.addEventListener(e, used, { capture: true, passive: true })
+    const timer = setInterval(check, 5000)
+    const vis = () => { if (!document.hidden) check() } // back to a tab that sat for an hour
+    document.addEventListener('visibilitychange', vis)
+    return () => {
+      for (const e of EVENTS) window.removeEventListener(e, used, { capture: true } as EventListenerOptions)
+      clearInterval(timer); clearTimeout(later); document.removeEventListener('visibilitychange', vis)
+    }
+  }, [locked, minutes, lock])
+
+  // The server said "locked" (any request), or someone pressed "Lock screen".
+  useEffect(() => {
+    const fromServer = () => lock('other', false)
+    const now = () => lock('other', true)
+    window.addEventListener('app-locked', fromServer)
+    window.addEventListener('app-lock-now', now)
+    return () => { window.removeEventListener('app-locked', fromServer); window.removeEventListener('app-lock-now', now) }
+  }, [lock])
+
+  // While locked: no live updates, and the app underneath is hidden from eyes, keyboards and screen readers.
+  useEffect(() => {
+    if (!locked) return
+    setLivePaused(true)
+    const root = document.getElementById('root')
+    root?.setAttribute('inert', ''); root?.setAttribute('aria-hidden', 'true'); root?.classList.add('lk-hidden')
+    const title = document.title
+    document.title = 'Locked'
+    // also when this goes away while locked (signed out from the lock screen): the next person gets live updates again
+    return () => { root?.removeAttribute('inert'); root?.removeAttribute('aria-hidden'); root?.classList.remove('lk-hidden'); document.title = title; setLivePaused(false) }
+  }, [locked])
+
+  const unlocked = () => {
+    lastUse.current = lastSent.current = Date.now()
+    shareLastUse(lastUse.current)
+    setLocked(false); setShown(true)
+    setLivePaused(false)                              // reconnects and reads everything again
+    window.dispatchEvent(new Event('app-wake'))
+    const f = wasFocused.current
+    wasFocused.current = null
+    if (f) setTimeout(() => { if (f.isConnected) f.focus() }, 0) // after #root is usable again
+  }
+
+  return (
+    <>
+      {shown && children}
+      {locked && <LockScreen session={session} why={why} minutes={minutes} onUnlocked={unlocked} onSignedOut={onSignedOut} />}
+    </>
+  )
+}
+
+/** The lock screen itself, drawn outside #root so it stays usable while the app is made inert. */
+function LockScreen({ session, why, minutes, onUnlocked, onSignedOut }: { session: Session; why: 'idle' | 'other'; minutes: number; onUnlocked: () => void; onSignedOut: () => void }) {
+  const [host] = useState(() => { const d = document.createElement('div'); d.className = 'lk-host'; return d })
+  const person = session.account?.kind === 'user'
+  const hasPin = person && session.lock?.method === 'pin'
+  const [mode, setMode] = useState<'pin' | 'password'>(hasPin ? 'pin' : 'password')
+  const [pin, setPin] = useState('')
+  const [pw, setPw] = useState('')
+  const [err, setErr] = useState('')
+  const [left, setLeft] = useState<number>()
+  const [busy, setBusy] = useState(false)
+  const [shake, setShake] = useState(0)
+  const [ended, setEnded] = useState('')
+  const box = useRef<HTMLDivElement>(null)
+  const pwBox = useRef<HTMLInputElement>(null)
+  const name = session.displayName || session.user || (session.role === 'viewer' ? 'Viewer' : 'Admin')
+  const shared = session.role === 'viewer' ? 'the viewer password' : 'the admin password'
+  const canPasskey = person && passkeyCount(session) > 0 && session.passkeysEnabled !== false && passkeysSupported()
+
+  useEffect(() => {
+    document.body.appendChild(host)
+    // Keys typed here must not reach shortcuts of the hidden app underneath.
+    const stop = (e: Event) => e.stopPropagation()
+    host.addEventListener('keydown', stop); host.addEventListener('keyup', stop)
+    return () => { host.removeEventListener('keydown', stop); host.removeEventListener('keyup', stop); host.remove() }
+  }, [host])
+  useEffect(() => { (mode === 'password' ? pwBox.current : box.current)?.focus() }, [mode])
+
+  const tryUnlock = async (body: UnlockBody) => {
+    setBusy(true); setErr('')
+    const r = await unlock(body).catch((e) => ({ ok: false as const, error: (e as Error).message || 'Cannot reach the app server.' }))
+    setBusy(false)
+    if (r.ok) { onUnlocked(); return }
+    setPin(''); setPw('')
+    if ('signedOut' in r && r.signedOut) { setEnded(r.error); return }
+    setErr(r.error); setLeft('attemptsLeft' in r ? r.attemptsLeft : undefined); setShake((n) => n + 1)
+  }
+  const submitPin = () => { if (pin.length >= 4 && !busy) void tryUnlock({ pin }) }
+  const withPasskey = async () => {
+    setErr('')
+    try {
+      const o = await passkeyOptions()
+      const credential = await getPasskey(o.publicKey)
+      await tryUnlock({ challengeId: o.challengeId, credential })
+    } catch (e) { const t = passkeyErrorText(e); if (t) setErr(t) }
+  }
+  const signOut = () => { logout().catch(() => {}).finally(onSignedOut) }
+
+  // Typing on a real keyboard works too: numbers, Backspace, Enter.
+  const keys = (e: ReactKeyboardEvent) => {
+    if (mode !== 'pin' || busy || e.target instanceof HTMLInputElement) return
+    if (/^\d$/.test(e.key)) { e.preventDefault(); setPin((p) => keypadAdd(p, e.key)); setErr('') }
+    else if (e.key === 'Backspace') { e.preventDefault(); setPin((p) => p.slice(0, -1)) }
+    // Enter submits, also when a keypad key has the focus (else the browser would "click" that digit again)
+    else if (e.key === 'Enter' && !(e.target instanceof HTMLButtonElement && !e.target.classList.contains('lk-key'))) { e.preventDefault(); submitPin() }
+    else if (e.key === 'Escape') { e.preventDefault(); setPin('') }
+  }
+
+  const tries = left !== undefined && left > 0 ? ` ${left} ${left === 1 ? 'try' : 'tries'} left before you are signed out.` : ''
+  const screen = (
+    <div className="lk-screen" role="dialog" aria-modal="true" aria-labelledby="lk-title" aria-describedby="lk-sub">
+      <div className="lk-card" ref={box} tabIndex={-1} onKeyDown={keys}>
+        <div className="lk-avatar" aria-hidden="true">{initialOf(name)}</div>
+        <h1 id="lk-title" className="lk-name">{name}</h1>
+        {ended ? (
+          <>
+            <p id="lk-sub" className="lk-sub" role="alert">{ended}</p>
+            <button type="button" className="primary lk-wide" onClick={onSignedOut} autoFocus>Sign in again</button>
+          </>
+        ) : (
+          <>
+            <p id="lk-sub" className="lk-sub">
+              {why === 'idle' && minutes > 0 ? `Locked after ${lockLabel(minutes)} without use. ` : 'Screen locked. '}
+              {mode === 'pin' ? 'Enter your PIN to carry on.' : person ? 'Enter your password to carry on.' : `Enter ${shared} to carry on.`}
+            </p>
+            {mode === 'pin' ? (
+              <>
+                <div key={shake} className={'lk-dots' + (shake ? ' shake' : '')} role="status" aria-live="polite" aria-label={pin.length ? `${pin.length} number${pin.length === 1 ? '' : 's'} entered` : 'No numbers entered'}>
+                  {Array.from({ length: Math.max(4, pin.length) }, (_, i) => <span key={i} className={i < pin.length ? 'on' : ''} />)}
+                </div>
+                <div className="lk-pad" role="group" aria-label="PIN keypad">
+                  {['1', '2', '3', '4', '5', '6', '7', '8', '9'].map((d) => (
+                    <button key={d} type="button" className="lk-key" disabled={busy} onClick={() => { setPin((p) => keypadAdd(p, d)); setErr('') }}>{d}</button>
+                  ))}
+                  <button type="button" className="lk-key lk-fn" disabled={busy || !pin} onClick={() => setPin((p) => p.slice(0, -1))} aria-label="Delete the last number">⌫</button>
+                  <button type="button" className="lk-key" disabled={busy} onClick={() => { setPin((p) => keypadAdd(p, '0')); setErr('') }}>0</button>
+                  <button type="button" className="lk-key lk-go" disabled={busy || pin.length < 4} onClick={submitPin} aria-label="Unlock">{busy ? '…' : '✓'}</button>
+                </div>
+              </>
+            ) : (
+              <form className="lk-pwform" onSubmit={(e) => { e.preventDefault(); if (pw && !busy) void tryUnlock({ password: pw }) }}>
+                <label className="sr-only" htmlFor="lk-pw">{person ? 'Your password' : shared}</label>
+                <input id="lk-pw" key={shake} ref={pwBox} className={shake ? 'shake' : ''} type="password" value={pw} onChange={(e) => { setPw(e.target.value); setErr('') }}
+                  placeholder={person ? 'Your password' : shared.replace('the a', 'A').replace('the v', 'V')} autoComplete="current-password" />
+                <button className="primary lk-wide" disabled={busy || !pw}>{busy ? 'Checking…' : 'Unlock'}</button>
+              </form>
+            )}
+            <div className="lk-msg" role="alert">{err && <>{err}{tries}</>}</div>
+            <div className="lk-links">
+              {canPasskey && <button type="button" className="lk-link" onClick={withPasskey} disabled={busy}>Use a passkey</button>}
+              {hasPin && <button type="button" className="lk-link" onClick={() => { setMode(mode === 'pin' ? 'password' : 'pin'); setErr(''); setPin(''); setPw('') }}>{mode === 'pin' ? 'Use password instead' : 'Use PIN instead'}</button>}
+              <button type="button" className="lk-link" onClick={signOut}>Not you? Sign out</button>
+            </div>
+          </>
+        )}
+      </div>
+    </div>
+  )
+  return createPortal(screen, host)
+}

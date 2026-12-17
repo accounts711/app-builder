@@ -1,7 +1,7 @@
 // The "who" picker: whole roles plus named people. One control for every place an audience is chosen
 // (a page, an app, who may edit, who may add records, who may press a button). The list it edits is described in access-core.ts.
 import { useEffect, useState } from 'react'
-import { listUsers, ROLE_LABELS } from './api'
+import { listUsers, PERSON_ROLE_LABELS } from './api'
 import type { UserInfo } from './api'
 import { DEMO } from './demo'
 import { peopleIn, personEntry, ROLE_CHOICES, rolesIn, withPerson, withRole } from './access-core'
@@ -58,7 +58,7 @@ export function WhoPicker({ value, onChange }: { value: Who[]; onChange: (v: Who
             {shown.map((u) => (
               <label key={u.username} className="check">
                 <input type="checkbox" checked={named.includes(u.username)} onChange={(e) => onChange(withPerson(value, u.username, e.target.checked))} />
-                {u.username}<small className="mute"> {ROLE_LABELS[u.role]}{u.disabled ? ' · disabled' : ''}</small>
+                {u.username}<small className="mute"> {PERSON_ROLE_LABELS[u.role]}{u.disabled ? ' · disabled' : ''}</small>
               </label>
             ))}
             {shown.length === 0 && <small className="hint">No one by that name.</small>}

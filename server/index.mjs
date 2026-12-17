@@ -1,7 +1,7 @@
 // App server: serves the React app, keeps NocoDB / n8n secrets server-side, stores app layouts, and does login.
 // Zero dependencies. Needs Node 20.12+.
 import { createServer } from 'node:http'
-import { createHmac, randomBytes, timingSafeEqual } from 'node:crypto'
+import { createHash, createHmac, randomBytes, timingSafeEqual } from 'node:crypto'
 import { appendFileSync, copyFileSync, createReadStream, existsSync, mkdirSync, readdirSync, readFileSync, renameSync, statSync, unlinkSync, writeFileSync, accessSync, constants } from 'node:fs'
 import { gzipSync } from 'node:zlib'
 import { extname, join, normalize, resolve, dirname } from 'node:path'
@@ -14,6 +14,9 @@ import { belongsTo, findRelatedItem, linkPath, namesOnly, relatedTables } from '
 import * as pgdb from './pgdb.mjs'
 import { callAllowed, identityHeaders, injectShim, messagePage, normPath, portalCsp, scanHtml } from './portal.mjs'
 import { createUsers } from './users.mjs'
+import { createSecurity } from './security.mjs'
+import { createSessions } from './sessions.mjs'
+import { createChallenges, originOf, verifyAssertion, verifyRegistration } from './webauthn.mjs'
 import { appOpens, forget, listAllows, pageAllows, scrubFor, tidyAccess } from './access.mjs'
 import { createAudit, KIND_GROUPS, toCsv } from './audit.mjs'
 import { dayTargets, fits, moneyFields, nocoCopies, nocoDays, readConnect, readCopies, readDays, readKeep, readSetup, safeZone } from './duplicate.mjs'
@@ -57,6 +60,22 @@ const log = (level, msg, extra = {}) => console[level === 'error' ? 'error' : 'l
 const store = createStore({ dataDir: DATA_DIR, keyMaterial: env.SETTINGS_KEY || env.SESSION_SECRET || '', env })
 // People (supervisors, floor staff) with usernames and passwords set by an admin in Settings.
 const users = createUsers({ dataDir: DATA_DIR })
+// Sign-in security (Settings > Security): the studio network, who may sign in from where, when screens lock, passkeys on/off.
+const security = createSecurity({ dataDir: DATA_DIR })
+// Which signed-in screens are in use and which are locked (memory only; after a restart every screen starts locked).
+const ENDED_FILE = join(DATA_DIR, 'ended-sessions.json')
+const sessions = createSessions({
+  maxAgeMs: SESSION_DAYS * 86400000,
+  ended: (() => { try { return JSON.parse(readFileSync(ENDED_FILE, 'utf8')) } catch { return [] } })(),
+  // signed out (or too many wrong tries): remembered on disk, so a kept copy of that cookie stays dead after a restart
+  onEnded: (list) => {
+    try { mkdirSync(DATA_DIR, { recursive: true }); const tmp = ENDED_FILE + '.tmp'; writeFileSync(tmp, JSON.stringify(list), { mode: 0o600 }); renameSync(tmp, ENDED_FILE) }
+    catch (e) { log('error', 'could not save signed-out sessions', { error: e.message }) }
+  },
+})
+// Passkey challenges: random, single use, 5 minutes.
+const challenges = createChallenges()
+setInterval(() => { sessions.sweep(); challenges.sweep() }, 10 * 60000).unref()
 /** No login at all: only when no passwords are set and nobody has been added. Fine on your own machine. */
 const isOpen = () => !EDITOR_PASSWORD && !VIEWER_PASSWORD && users.count() === 0
 
@@ -76,9 +95,16 @@ const same = (a, b) => {
 }
 const sign = (v) => createHmac('sha256', SECRET).update(v).digest('base64url')
 
+/** A signed session cookie. Each sign-in gets its own random sid, which the lock registry (sessions.mjs) knows it by. */
 function makeSession(id) {
-  const body = Buffer.from(JSON.stringify({ ...id, exp: Date.now() + SESSION_DAYS * 86400000 })).toString('base64url')
+  const body = Buffer.from(JSON.stringify({ ...id, sid: id.sid ?? randomBytes(16).toString('base64url'), exp: Date.now() + SESSION_DAYS * 86400000 })).toString('base64url')
   return `${body}.${sign(body)}`
+}
+/** A fresh sign-in: a new sid, counted as "in use" from now, and the cookie that carries it. */
+function startSession(req, id) {
+  const sid = randomBytes(16).toString('base64url')
+  sessions.touch(sid)
+  return cookieHeader(req, makeSession({ ...id, sid }), SESSION_DAYS * 86400)
 }
 function cookies(req) {
   const out = {}
@@ -89,11 +115,16 @@ function cookies(req) {
   return out
 }
 /**
- * Who is making this request: { role, user? } or null.
- * role: 'editor' (admin, shared password) | 'viewer' (older shared password) | 'supervisor' | 'floor' (user accounts).
+ * Who is making this request, or null.
+ *   { role: 'editor', kind: 'shared', sid }                 the shared admin password
+ *   { role: 'viewer', kind: 'viewer', sid }                 the older shared viewing password
+ *   { role: 'editor', kind: 'user', account: u, sid }       a named admin account: everything the shared admin password does
+ *   { role: 'supervisor'|'floor', kind: 'user', user: u, account: u, sid }
+ * `who.user` means "a person whose apps and tables are limited" everywhere below, so admin accounts deliberately have none.
+ * `who.account` is the person, whatever their role. Open mode (no passwords at all) is { role: 'editor', kind: 'open' }.
  */
 function identity(req) {
-  if (isOpen()) return { role: 'editor' }
+  if (isOpen()) return { role: 'editor', kind: 'open' }
   const c = cookies(req).session
   if (!c) return null
   const [body, mac] = c.split('.')
@@ -101,12 +132,33 @@ function identity(req) {
   let d
   try { d = JSON.parse(Buffer.from(body, 'base64url').toString('utf8')) } catch { return null }
   if (!d.exp || d.exp < Date.now()) return null
-  if (d.k === 'editor' || d.k === 'viewer') return { role: d.k }
+  const sid = typeof d.sid === 'string' && d.sid ? d.sid : createHash('sha256').update(body).digest('base64url') // cookies from before sids
+  if (d.k === 'editor') return { role: 'editor', kind: 'shared', sid }
+  if (d.k === 'viewer') return { role: 'viewer', kind: 'viewer', sid }
   if (d.k === 'user') {
     const u = users.get(d.u)
     if (!u || u.disabled || u.pv !== d.pv) return null // removed, disabled, or password changed: signed out
-    return { role: u.role, user: u }
+    if (u.role === 'admin') return { role: 'editor', kind: 'user', account: u, sid }
+    return { role: u.role, kind: 'user', user: u, account: u, sid }
   }
+  return null
+}
+
+// ---------- studio network and screen lock ----------
+/** Which row of Settings > Security applies: admins (named or shared password) 'admin', the viewing password 'floor'. */
+const policyRole = (who) => (who.account ? who.account.role : who.role === 'viewer' ? 'floor' : 'admin')
+const lockMinutesOf = (who) => (who.kind === 'open' ? 0 : security.get().lockMinutes[policyRole(who)] ?? 0)
+/** May this person use the app from this address? The shared admin password always may (the way back in). */
+const allowedHere = (who, ip) => who.kind === 'open' || security.allowedFrom({ policyRole: policyRole(who), account: who.account, shared: who.kind === 'shared' }, ip)
+/** 'ok' | 'locked' | 'ended' for this screen. Looking does not count as using it (only sign-in, unlock and /api/activity do). */
+const lockState = (who) => (who.kind === 'open' ? 'ok' : sessions.state(who.sid, lockMinutesOf(who)))
+const NETWORK_ERROR = { error: 'This account can only be used on the studio network.', code: 'network' }
+/** The checks every signed-in request goes through, in order: the studio network, then the lock. null when all is well. */
+function gate(req, who, { lockedOk = false } = {}) {
+  if (!allowedHere(who, clientIp(req))) return { status: 403, body: NETWORK_ERROR }
+  const st = lockState(who)
+  if (st === 'ended') return { status: 401, body: { error: 'Sign in required' }, clear: true }
+  if (st === 'locked' && !lockedOk) return { status: 423, body: { error: 'Locked', locked: true } }
   return null
 }
 const roleOf = (req) => identity(req)?.role ?? null
@@ -128,6 +180,8 @@ async function readJson(req) {
   const b = await readBody(req)
   try { return b.length ? JSON.parse(b.toString('utf8')) : {} } catch { throw Object.assign(new Error('Invalid JSON'), { status: 400 }) }
 }
+/** A JSON body that must be an object ({} for anything else, so `null` or a list can never crash a route). */
+const readObj = async (req) => { const b = await readJson(req); return b && typeof b === 'object' && !Array.isArray(b) ? b : {} }
 
 // Browsers cannot send cross-site JSON without a preflight, but check Origin as well for state-changing calls.
 const hostOf = (req) => (TRUST_PROXY && req.headers['x-forwarded-host']) || req.headers.host
@@ -136,22 +190,79 @@ function sameOrigin(req) {
   if (!o) return true
   try { return new URL(o).host === String(hostOf(req)).split(',')[0].trim() } catch { return false }
 }
+/**
+ * The visitor's address. Behind our own proxy (TRUST_PROXY) it is the RIGHTMOST X-Forwarded-For entry: the one the proxy added.
+ * Entries to the left of it came from the visitor and can say anything.
+ */
 function clientIp(req) {
-  if (TRUST_PROXY) { const f = String(req.headers['x-forwarded-for'] || '').split(',')[0].trim(); if (f) return f }
+  if (TRUST_PROXY) { const f = String(req.headers['x-forwarded-for'] || '').split(',').map((x) => x.trim()).filter(Boolean).pop(); if (f) return f.replace(/^::ffff:/, '') }
   return (req.socket.remoteAddress || '?').replace(/^::ffff:/, '') // an IPv4 address that arrives in IPv6 clothes
 }
 
 // login throttle: 10 tries / 5 min / IP
 const tries = new Map()
-function throttled(ip) {
+function throttled(ip, max = 10) {
   const now = Date.now()
   const rec = (tries.get(ip) || []).filter((t) => now - t < 300000)
   if (rec.length) tries.set(ip, rec); else tries.delete(ip)
-  return rec.length >= 10
+  return rec.length >= max
 }
 const blockedNoted = new Map()
 const failed = (key) => { const a = tries.get(key) || []; a.push(Date.now()); tries.set(key, a) }
 setInterval(() => { const now = Date.now(); for (const [k, v] of tries) if (!v.some((t) => now - t < 300000)) tries.delete(k); for (const [k, t] of blockedNoted) if (now - t > 60000) blockedNoted.delete(k) }, 60000).unref()
+/** The 429 for too many wrong tries, noted in the log once a minute per address so an attack cannot flood it. */
+function tooMany(ip, res) {
+  if (!(blockedNoted.get(ip) > Date.now() - 60000)) { blockedNoted.set(ip, Date.now()); audit({ kind: 'login-blocked', ip, reason: 'too many wrong passwords' }) }
+  return json(res, 429, { error: 'Too many attempts. Try again in a few minutes.' })
+}
+/** A simple "at most `max` in `windowMs`" counter per key (asking for passkey challenges needs no password, so it gets its own). */
+const passkeyAsks = new Map()
+function rateOk(map, key, max, windowMs) {
+  const now = Date.now(), rec = (map.get(key) || []).filter((t) => now - t < windowMs)
+  if (rec.length >= max) { map.set(key, rec); return false }
+  rec.push(now); map.set(key, rec)
+  return true
+}
+setInterval(() => { const now = Date.now(); for (const [k, v] of passkeyAsks) if (!v.some((t) => now - t < 300000)) passkeyAsks.delete(k) }, 60000).unref()
+
+/** Where passkeys are made and used: our origin as the browser sees it, and the host name ("relying party id"). */
+const rpOf = (req) => originOf({ proto: TRUST_PROXY && req.headers['x-forwarded-proto'] ? req.headers['x-forwarded-proto'] : env.SECURE_COOKIES === '1' ? 'https' : 'http', host: hostOf(req) })
+
+/**
+ * The end of every sign-in (password or passkey): the studio network rule, the activity log, and a new session.
+ * `account` is the person (absent for the shared passwords).
+ */
+function signIn(req, res, { sess, role, account, ip, method }) {
+  const who = account ? { role, kind: 'user', account } : { role, kind: role === 'editor' ? 'shared' : 'viewer' }
+  const name = whoName(who)
+  if (!allowedHere(who, ip)) {
+    audit({ kind: 'login-blocked', who: name, role, ip, method, reason: 'not on the studio network' })
+    return json(res, 403, NETWORK_ERROR)
+  }
+  if (account) { users.touchLogin(account.username, ip); tries.delete('u:' + account.username); tries.delete('pinu:' + account.username) } // signed in: earlier wrong tries are forgiven
+  audit({ kind: 'login', who: name, role, ip, method })
+  return json(res, 200, { role, user: account?.username }, { 'set-cookie': startSession(req, sess) })
+}
+
+/** Name-and-PIN sign-in (floor staff) only works from an address on the studio network, once one is set. */
+const pinSignInHere = (ip) => security.get().networks.length > 0 && security.onStudioNetwork(ip)
+
+/** GET /api/session: who is signed in here, whether the screen is locked, and how to unlock it. */
+function sessionInfo(who, ip) {
+  const db = store.resolve('database')
+  const base = { open: isOpen(), configured: { nocodb: !!db, baseId: !!db?.baseId, n8n: !!store.resolve('n8n') }, passkeysEnabled: security.get().passkeys, pinSignIn: pinSignInHere(ip) }
+  const none = { role: null, account: { kind: 'none', hasPin: false, passkeys: 0 }, lock: { minutes: 0, locked: false, method: 'password' } }
+  if (!who) return { ...none, ...base }
+  if (!allowedHere(who, ip)) return { ...none, ...base, blocked: 'network' }
+  const st = lockState(who)
+  if (st === 'ended') return { ...none, ...base }
+  const a = who.account
+  return {
+    role: who.role, user: a?.username, displayName: a?.displayName || undefined, ...base,
+    account: a ? { kind: 'user', hasPin: !!a.pinHash, passkeys: (a.passkeys ?? []).length } : { kind: who.kind === 'open' ? 'none' : 'shared', hasPin: false, passkeys: 0 },
+    lock: { minutes: lockMinutesOf(who), locked: st === 'locked', method: a?.pinHash && a.role === 'floor' ? 'pin' : 'password' }, // PINs are floor staff's only
+  }
+}
 
 // ---------- NocoDB ----------
 const fail = (status, message) => Object.assign(new Error(message), { status })
@@ -537,16 +648,25 @@ async function openLive(req, res, who, url) {
   const send = (event, data) => { try { res.write(`event: ${event}\ndata: ${JSON.stringify(data)}\n\n`) } catch { /* the screen has gone */ } }
   const stops = subs.map(({ k, conn, table }) => live.subscribe(conn.id, table, () => send('change', { k })))
   send('hello', { watching: subs.length, rates: Object.fromEntries(subs.map((x) => [x.k, pollSecondsOf(x.conn)])) })
-  const beat = setInterval(() => { try { res.write(': ping\n\n') } catch { /* gone */ } }, 20000)
-  req.on('close', () => {
+  let closed = false
+  const finish = () => {
+    if (closed) return
+    closed = true
     clearInterval(beat); stops.forEach((f) => f()); liveOpen.delete(res)
     const n = (liveStreams.get(ip) ?? 1) - 1
     if (n > 0) liveStreams.set(ip, n); else liveStreams.delete(ip)
-  })
+  }
+  // Each heartbeat looks again: a screen that has locked, been signed out or left the studio network stops getting news.
+  const beat = setInterval(() => {
+    const now = identity(req)
+    if (!now || gate(req, now)) { finish(); try { res.end() } catch { /* gone */ } return }
+    try { res.write(': ping\n\n') } catch { /* gone */ }
+  }, 20000)
+  req.on('close', finish)
 }
 
 /** Who to name in the log: the person's username, or "admin" for the shared admin password. */
-const whoName = (who) => who?.user?.username ?? (who?.role === 'editor' ? 'admin' : who?.role ?? 'unknown')
+const whoName = (who) => (who?.account ?? who?.user)?.username ?? (who?.role === 'editor' ? 'admin' : who?.role ?? 'unknown')
 
 /**
  * What may be edited through a block, and by whom. A grid / kanban / gallery block has one table and its own rules. A record
@@ -1255,7 +1375,7 @@ async function forward(res, target, init) {
 // ---------- portal pages (your own HTML in a sandbox; calls to n8n go through here) ----------
 const PORTAL_TIMEOUT_MS = Number(env.PORTAL_TIMEOUT_MS || 115000)  // workflows can be slow (reports): a little under the request timeout
 const PORTAL_MAX_BODY = Number(env.PORTAL_MAX_MB || 25) * 1024 * 1024
-const who_ = (who) => (who.user?.username ?? (who.role === 'editor' ? 'admin' : who.role))
+const who_ = (who) => ((who.account ?? who.user)?.username ?? (who.role === 'editor' ? 'admin' : who.role))
 
 /** The layout this person may see for an app: admins get any app (or its draft), everyone else only published apps they have. */
 async function portalLayout(who, appId, draft) {
@@ -1301,6 +1421,10 @@ async function servePortal(req, res, { draft, appId, rest }) {
   }
   const who = identity(req)
   if (!who) return note(401, 'Sign in required', 'Sign in to the app, then open this page again.')
+  const g = gate(req, who)
+  if (g?.status === 403) return note(403, 'Studio network only', g.body.error)
+  if (g?.status === 401) return note(401, 'Sign in required', 'Sign in to the app, then open this page again.')
+  if (g) return note(423, 'Locked', 'Unlock the app, then open this page again.')
   const layout = await portalLayout(who, appId, draft)
   if (!layout) return note(404, 'Not found', 'That app is not available to you.')
   const sub = rest.match(/^(?:.*\/)?webhook(?:-test)?\/(.+)$/)
@@ -1382,6 +1506,155 @@ function serveStatic(req, res, pathname) {
   createReadStream(file).pipe(res)
 }
 
+// ---------- unlocking, and people's own account ----------
+const MAX_UNLOCK_TRIES = 5
+/** Does this passkey answer belong to this person, and is it good? Returns the new counter, or undefined. */
+function ownPasskey(req, account, challengeId, credential) {
+  const ch = challenges.take(challengeId, 'login') // used up whatever happens next
+  const k = (account.passkeys ?? []).find((x) => x.id === credential?.id)
+  if (!ch || !k || (credential.userHandle && credential.userHandle !== account.webauthnId)) return undefined
+  try {
+    const n = verifyAssertion(credential, { challenge: ch.challenge, ...rpOf(req), publicKey: k.publicKey, alg: k.alg, signCount: k.signCount })
+    users.touchPasskey(account.username, k.id, n)
+    return n
+  } catch { return undefined }
+}
+
+/**
+ * POST /api/unlock { pin } | { password } | { challengeId, credential }. The shared admin password unlocks with itself; a person
+ * with their PIN, their password or one of their own passkeys. Five wrong tries in a row end the session (sign in again).
+ */
+async function unlock(req, res, who) {
+  if (who.kind === 'open') return json(res, 200, { ok: true })
+  // The limit here is this screen's own 5 tries (then it is signed out). The address and account limits are not checked: on
+  // the studio's shared address one person's typos, or a stranger guessing the password elsewhere, must not stop an unlock.
+  const ip = clientIp(req), a = who.account, ukey = a ? 'u:' + a.username : undefined
+  const b = await readObj(req)
+  let method, ok = false
+  if (b.challengeId !== undefined || b.credential !== undefined) {
+    method = 'passkey'
+    if (!a) return json(res, 400, { error: 'Unlock with the admin password.' })
+    if (!security.get().passkeys) return json(res, 400, { error: 'Passkeys are switched off. Use your PIN or password.' })
+    ok = ownPasskey(req, a, b.challengeId, b.credential) !== undefined
+  } else if (b.pin !== undefined) {
+    method = 'pin'
+    if (!a?.pinHash || a.role !== 'floor') return json(res, 400, { error: 'There is no PIN for this account. Use the password.' })
+    ok = users.verifyPin(a.username, String(b.pin))
+  } else if (b.password !== undefined) {
+    method = 'password'
+    const pw = String(b.password)
+    ok = a ? !!users.verify(a.username, pw) : who.kind === 'shared' ? !!EDITOR_PASSWORD && same(pw, EDITOR_PASSWORD) : !!VIEWER_PASSWORD && same(pw, VIEWER_PASSWORD)
+  } else return json(res, 400, { error: 'Enter your PIN or password.' })
+
+  const name = whoName(who)
+  if (ok) {
+    sessions.unlock(who.sid)
+    audit({ kind: 'unlock', who: name, role: who.role, ip, method })
+    return json(res, 200, { ok: true })
+  }
+  if (ukey) failed(ukey) // still slows password guessing for that account
+  const n = sessions.fail(who.sid)
+  if (n >= MAX_UNLOCK_TRIES) {
+    sessions.end(who.sid)
+    audit({ kind: 'unlock-ended', who: name, role: who.role, ip, method, reason: `${n} wrong tries` })
+    return json(res, 401, { error: 'Too many wrong tries. Sign in again.', signedOut: true }, { 'set-cookie': cookieHeader(req, '', 0) })
+  }
+  audit({ kind: 'unlock-failed', who: name, role: who.role, ip, method })
+  const error = { pin: 'That PIN is not right.', password: 'That password is not right.', passkey: 'That passkey was not accepted.' }[method]
+  return json(res, 401, { error, attemptsLeft: MAX_UNLOCK_TRIES - n })
+}
+
+const NO_ACCOUNT = "The shared admin password has no account of its own. Add yourself under People as an Admin to use a PIN and passkeys."
+/** /api/me...: a person's own name, PIN, password and passkeys. */
+async function myAccount(req, res, who, p) {
+  const a = who.account
+  if (!a) return json(res, 400, { error: NO_ACCOUNT })
+  const me = a.username, role = who.role, ip = clientIp(req), ukey = 'u:' + me
+  const m = req.method
+  const passkeysOff = () => json(res, 404, { error: 'Passkeys are switched off. An admin can switch them on in Settings > Security.' })
+  /** Runs a change that needs the current password, counting a wrong one as a wrong try (like signing in). */
+  const withPassword = (fn) => {
+    if (throttled(ip) || throttled(ukey)) return { blocked: true }
+    try { return { out: fn() } } catch (e) { if (e.wrongPassword) { failed(ip); failed(ukey) } throw e }
+  }
+
+  if (p === '/api/me' && m === 'GET') return json(res, 200, users.pub(a))
+  if (p === '/api/me' && m === 'PUT') {
+    const b = await readObj(req)
+    const out = users.setDisplayName(me, b.displayName)
+    audit({ kind: 'user', action: 'change own name', who: me, role, target: me, detail: { displayName: out.displayName } })
+    return json(res, 200, out)
+  }
+  if (p === '/api/me/pin' && m === 'POST') {
+    const b = await readObj(req)
+    const r = withPassword(() => users.setOwnPin(me, b.currentPassword, b.pin))
+    if (r.blocked) return tooMany(ip, res)
+    audit({ kind: 'pin', action: a.pinHash ? 'changed own PIN' : 'set own PIN', who: me, role, target: me })
+    return json(res, 200, r.out)
+  }
+  if (p === '/api/me/password' && m === 'POST') {
+    const b = await readObj(req)
+    const r = withPassword(() => users.setOwnPassword(me, b.currentPassword, b.password))
+    if (r.blocked) return tooMany(ip, res)
+    audit({ kind: 'user', action: 'change own password', who: me, role, target: me, detail: { passwordChanged: true } })
+    // Every other device is signed out (the password version changed); this one gets a fresh cookie with the same sid.
+    return json(res, 200, { ok: true }, { 'set-cookie': cookieHeader(req, makeSession({ k: 'user', u: me, pv: r.out, sid: who.sid }), SESSION_DAYS * 86400) })
+  }
+  if (p === '/api/me/passkeys/options' && m === 'POST') {
+    if (!security.get().passkeys) return passkeysOff()
+    if (!rateOk(passkeyAsks, ip, 30, 300000)) return json(res, 429, { error: 'Too many passkey requests. Try again in a few minutes.' })
+    // A passkey is a lasting way in (from anywhere): someone at an unlocked screen must not add their own without the password.
+    const b = await readObj(req)
+    const r = withPassword(() => { if (!users.verify(me, b.currentPassword)) throw Object.assign(new Error('Your current password is not right.'), { status: 400, wrongPassword: true }) })
+    if (r.blocked) return tooMany(ip, res)
+    const userId = users.webauthnIdFor(me)
+    const { challengeId, challenge } = challenges.issue({ purpose: 'register', username: me })
+    return json(res, 200, { challengeId, publicKey: {
+      challenge, rp: { id: rpOf(req).rpId, name: 'App Builder' }, user: { id: userId, name: me, displayName: a.displayName || me },
+      pubKeyCredParams: [-7, -8, -257].map((alg) => ({ type: 'public-key', alg })),
+      authenticatorSelection: { residentKey: 'required', userVerification: 'required' },
+      excludeCredentials: (a.passkeys ?? []).map((k) => ({ type: 'public-key', id: k.id })),
+      timeout: 60000, attestation: 'none',
+    } })
+  }
+  if (p === '/api/me/passkeys' && m === 'POST') {
+    if (!security.get().passkeys) return passkeysOff()
+    const b = await readObj(req)
+    const ch = challenges.take(b.challengeId, 'register')
+    if (!ch || ch.username !== me) return json(res, 400, { error: 'That took too long. Try adding the passkey again.' })
+    const v = verifyRegistration(b.credential, { challenge: ch.challenge, ...rpOf(req), requireUV: true })
+    const out = users.addPasskey(me, { ...v, name: b.name, transports: b.credential?.transports })
+    audit({ kind: 'passkey', action: 'added', who: me, role, target: me, detail: { name: out.passkeys.find((k) => k.id === v.id)?.name } })
+    return json(res, 200, out)
+  }
+  const pk = p.match(/^\/api\/me\/passkeys\/([^/]+)$/)
+  if (pk && m === 'PUT') return json(res, 200, users.renamePasskey(me, decodeURIComponent(pk[1]), (await readObj(req)).name))
+  if (pk && m === 'DELETE') {
+    const name = users.removePasskey(me, decodeURIComponent(pk[1]))
+    audit({ kind: 'passkey', action: 'removed', who: me, role, target: me, detail: { name } })
+    return json(res, 200, users.pub(users.get(me)))
+  }
+  return json(res, 404, { error: 'Not found' })
+}
+
+/** What a Settings > Security save changed, for the activity log. */
+function securityChanges(before, after) {
+  const out = {}
+  const show = (n) => (n.label ? `${n.label} (${n.address})` : n.address)
+  const key = (n) => `${n.label}|${n.address}`
+  const was = new Set(before.networks.map(key)), now = new Set(after.networks.map(key))
+  const added = after.networks.filter((n) => !was.has(key(n))).map(show), removed = before.networks.filter((n) => !now.has(key(n))).map(show)
+  if (added.length) out.networksAdded = added
+  if (removed.length) out.networksRemoved = removed
+  for (const part of ['where', 'lockMinutes']) {
+    const diff = {}
+    for (const r of Object.keys(after[part])) if (before[part][r] !== after[part][r]) diff[r] = `${before[part][r]} → ${after[part][r]}`
+    if (Object.keys(diff).length) out[part] = diff
+  }
+  if (before.passkeys !== after.passkeys) out.passkeys = after.passkeys
+  return out
+}
+
 // ---------- routes ----------
 // Pictures may come from anywhere over https (logos, picture elements); fonts from Google Fonts (app themes); everything else only from here.
 const CSP = "default-src 'self'; img-src 'self' data: blob: https:; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; script-src 'self'; connect-src 'self'; font-src 'self' data: https://fonts.gstatic.com; frame-ancestors 'none'; base-uri 'self'; form-action 'self'"
@@ -1406,24 +1679,17 @@ const server = createServer(async (req, res) => {
       catch { return json(res, 503, { ok: false, error: 'Data folder is not writable' }) }
     }
 
-    if (p === '/api/session' && req.method === 'GET') {
-      const db = store.resolve('database')
-      const who = identity(req)
-      return json(res, 200, { role: who?.role ?? null, user: who?.user?.username, open: isOpen(), configured: { nocodb: !!db, baseId: !!db?.baseId, n8n: !!store.resolve('n8n') } })
-    }
+    if (p === '/api/session' && req.method === 'GET') return json(res, 200, sessionInfo(identity(req), clientIp(req)))
     if (p === '/api/login' && req.method === 'POST') {
       if (!sameOrigin(req)) return json(res, 403, { error: 'Bad origin' })
       const ip = clientIp(req)
-      const { username = '', password = '' } = await readJson(req)
+      const { username = '', password = '' } = await readObj(req)
       const ukey = 'u:' + String(username).trim().toLowerCase() // also limit per account, so spreading guesses over many IPs doesn't help
-      if (throttled(ip) || (String(username).trim() && throttled(ukey))) {
-        if (!(blockedNoted.get(ip) > Date.now() - 60000)) { blockedNoted.set(ip, Date.now()); audit({ kind: 'login-blocked', ip, reason: 'too many wrong passwords' }) } // once a minute, so an attack cannot flood the log
-        return json(res, 429, { error: 'Too many attempts. Try again in a few minutes.' })
-      }
-      let sess, role, name
+      if (throttled(ip) || (String(username).trim() && throttled(ukey))) return tooMany(ip, res)
+      let sess, role, name, account
       if (String(username).trim()) {
         const u = users.verify(username, password)
-        if (u) { sess = { k: 'user', u: u.username, pv: u.pv }; role = u.role; name = u.username; users.touchLogin(u.username) }
+        if (u) { sess = { k: 'user', u: u.username, pv: u.pv }; role = u.role === 'admin' ? 'editor' : u.role; name = u.username; account = u }
       } else {
         role = EDITOR_PASSWORD && same(password, EDITOR_PASSWORD) ? 'editor' : VIEWER_PASSWORD && same(password, VIEWER_PASSWORD) ? 'viewer' : undefined
         if (role) sess = { k: role }
@@ -1435,13 +1701,83 @@ const server = createServer(async (req, res) => {
         audit({ kind: 'login-failed', who: account?.username, ip, reason: account ? (account.disabled ? 'account is disabled' : 'wrong password') : String(username).trim() ? 'no such account' : 'wrong admin password' })
         log('warn', 'login failed', { ip, user: account?.username })
         return json(res, 401, { error: String(username).trim() ? 'Wrong username or password' : 'Wrong password' }) }
-      audit({ kind: 'login', who: name ?? (role === 'editor' ? 'admin' : role), role, ip })
-      return json(res, 200, { role, user: name }, { 'set-cookie': cookieHeader(req, makeSession(sess), SESSION_DAYS * 86400) })
+      return signIn(req, res, { sess, role, account, ip, method: 'password' })
     }
     if (p === '/api/logout' && req.method === 'POST') {
       const was = identity(req)
-      if (was && !isOpen()) audit({ kind: 'logout', who: whoName(was), role: was.role })
+      if (was && !isOpen()) { audit({ kind: 'logout', who: whoName(was), role: was.role }); sessions.end(was.sid) } // a kept copy of the cookie is no good now
       return json(res, 200, { ok: true }, { 'set-cookie': cookieHeader(req, '', 0) })
+    }
+
+    // ---- passkeys: sign in without a password (the browser and the phone or laptop do the work) ----
+    if (p === '/api/passkey/options' && req.method === 'POST') {
+      if (!sameOrigin(req)) return json(res, 403, { error: 'Bad origin' })
+      if (!security.get().passkeys) return json(res, 404, { error: 'Passkeys are switched off.' })
+      if (!rateOk(passkeyAsks, clientIp(req), 30, 300000)) return json(res, 429, { error: 'Too many passkey requests. Try again in a few minutes.' })
+      const { challengeId, challenge } = challenges.issue({ purpose: 'login' })
+      return json(res, 200, { challengeId, publicKey: { challenge, rpId: rpOf(req).rpId, timeout: 60000, userVerification: 'required' } })
+    }
+    if (p === '/api/passkey/login' && req.method === 'POST') {
+      if (!sameOrigin(req)) return json(res, 403, { error: 'Bad origin' })
+      if (!security.get().passkeys) return json(res, 404, { error: 'Passkeys are switched off.' })
+      const ip = clientIp(req)
+      if (throttled(ip)) return tooMany(ip, res)
+      const { challengeId, credential } = await readObj(req)
+      const ch = challenges.take(challengeId, 'login') // used up whatever happens next
+      const u = users.findByCredential(credential?.id)
+      const ukey = u ? 'u:' + u.username : undefined
+      if (ukey && throttled(ukey)) return tooMany(ip, res)
+      const k = u?.passkeys?.find((x) => x.id === credential.id)
+      let reason, signCount
+      if (!ch) reason = 'passkey request ran out of time or was already used'
+      else if (!u || !k) reason = 'unknown passkey'
+      else if (credential.userHandle && credential.userHandle !== u.webauthnId) reason = 'passkey does not belong to that account'
+      else {
+        try { signCount = verifyAssertion(credential, { challenge: ch.challenge, ...rpOf(req), publicKey: k.publicKey, alg: k.alg, signCount: k.signCount, requireUV: true }) } catch (e) { reason = e.message }
+        if (!reason && u.disabled) reason = 'account is disabled'
+      }
+      if (reason) {
+        failed(ip); if (ukey) failed(ukey)
+        audit({ kind: 'login-failed', who: u?.username, ip, method: 'passkey', reason })
+        log('warn', 'passkey login failed', { ip, user: u?.username })
+        return json(res, 401, { error: ch ? 'That passkey was not accepted.' : 'That took too long. Try again.' })
+      }
+      users.touchPasskey(u.username, k.id, signCount)
+      return signIn(req, res, { sess: { k: 'user', u: u.username, pv: u.pv }, role: u.role === 'admin' ? 'editor' : u.role, account: u, ip, method: 'passkey' })
+    }
+
+    // ---- floor staff sign in with their name and PIN, but only on the studio network (a shared tablet at the studio) ----
+    // The names are only given out there too. Anywhere else, and before any studio network is set, this does not exist.
+    if (p === '/api/pin-people' && req.method === 'GET') {
+      if (!pinSignInHere(clientIp(req))) return json(res, 404, { error: 'Not here' })
+      return json(res, 200, users.pinPeople())
+    }
+    if (p === '/api/pin-login' && req.method === 'POST') {
+      if (!sameOrigin(req)) return json(res, 403, { error: 'Bad origin' })
+      const ip = clientIp(req)
+      if (!pinSignInHere(ip)) { audit({ kind: 'login-blocked', ip, method: 'pin', reason: 'PIN sign-in off the studio network' }); return json(res, 403, { error: 'PIN sign-in only works on the studio network.', code: 'network' }) }
+      const { username = '', pin = '' } = await readObj(req)
+      // wrong PINs count apart from wrong passwords, so a PIN lockout still leaves the password working
+      const uname = String(username).trim().toLowerCase(), ukey = 'pinu:' + uname
+      // Limits: per person (10 wrong in 5 minutes), per address and person, and a looser one for the whole address (the studio's
+      // tablets all share one address, so one person's typos must not stop everyone). After 10 wrong PINs in a row, PIN sign-in
+      // stops for that person until they sign in with their password or an admin gives them a new PIN.
+      if (users.pinLocked(uname)) {
+        audit({ kind: 'login-failed', who: uname, ip, method: 'pin', reason: 'PIN sign-in is locked after too many wrong PINs' })
+        return json(res, 403, { error: 'Too many wrong PINs. Sign in with your password this time, or ask an admin for a new PIN.', code: 'pin-locked' })
+      }
+      if (throttled(ukey) || throttled(`pin:${ip}|${uname}`) || throttled('pin:' + ip, 40)) return tooMany(ip, res)
+      const ok = users.verifyPin(uname, String(pin)) // floor staff, enabled, with this PIN
+      const u = ok ? users.get(uname) : undefined
+      if (!u) {
+        failed(ukey); failed(`pin:${ip}|${uname}`); failed('pin:' + ip)
+        const account = users.get(uname)
+        const n = account?.role === 'floor' && account.pinHash ? users.pinFailed(uname) : 0
+        audit({ kind: 'login-failed', who: account?.username, ip, method: 'pin', reason: !account ? 'no such account' : account.disabled ? 'account is disabled' : account.role !== 'floor' ? 'PIN sign-in is for floor staff only' : !account.pinHash ? 'no PIN set' : `wrong PIN (${n} in a row)` })
+        log('warn', 'pin login failed', { ip, user: account?.username })
+        return json(res, 401, { error: 'Wrong PIN' })
+      }
+      return signIn(req, res, { sess: { k: 'user', u: u.username, pv: u.pv }, role: u.role, account: u, ip, method: 'pin' })
     }
 
     // ---- portal pages: your own HTML, shown in a sandbox (they check the sign-in themselves) ----
@@ -1453,7 +1789,36 @@ const server = createServer(async (req, res) => {
       const who = identity(req)
       const role = who?.role
       if (!role) return json(res, 401, { error: 'Sign in required' })
+      // On EVERY request: the studio network (so leaving it cuts an open screen off), then the lock. Unlocking and locking
+      // are the only things a locked screen may do.
+      const g = gate(req, who, { lockedOk: p === '/api/unlock' || p === '/api/lock' })
+      if (g) return json(res, g.status, g.body, g.clear ? { 'set-cookie': cookieHeader(req, '', 0) } : {})
       if (req.method !== 'GET' && req.method !== 'HEAD' && !sameOrigin(req)) return json(res, 403, { error: 'Bad origin' })
+
+      // ---- the screen lock ----
+      if (p === '/api/activity' && req.method === 'POST') { sessions.touch(who.sid); return json(res, 200, { ok: true, lockMinutes: lockMinutesOf(who) }) }
+      if (p === '/api/lock' && req.method === 'POST') { if (who.kind !== 'open') sessions.lock(who.sid); return json(res, 200, { ok: true }) }
+      if (p === '/api/unlock' && req.method === 'POST') return await unlock(req, res, who)
+
+      // ---- my account: name, PIN, password, passkeys (people with an account of their own) ----
+      if (p === '/api/me' || p.startsWith('/api/me/')) return await myAccount(req, res, who, p)
+
+      // ---- sign-in security (Settings > Security): editors only ----
+      if (p === '/api/security') {
+        if (role !== 'editor') return json(res, 403, { error: 'Editors only' })
+        const ip = clientIp(req)
+        if (req.method === 'GET') return json(res, 200, { settings: security.get(), yourAddress: ip, onStudioNetwork: security.onStudioNetwork(ip), trustProxy: TRUST_PROXY, behindProxy: !!req.headers['x-forwarded-for'] })
+        if (req.method === 'PUT') {
+          const b = await readObj(req)
+          const next = security.preview(b)
+          // A named admin must not save themself out (the shared admin password always gets in, so it needs no check).
+          if (who.account && !security.allowedWith(next, { policyRole: policyRole(who), account: who.account, shared: false }, ip)) return json(res, 400, { error: 'This would lock you out: add the address you are on now first.' })
+          const before = security.get(), saved = security.save(b)
+          audit({ kind: 'security', action: 'change security settings', who: whoName(who), role, detail: securityChanges(before, saved) })
+          return json(res, 200, saved)
+        }
+        return json(res, 404, { error: 'Not found' })
+      }
 
       // Names and base IDs of the connections (no addresses or secrets), for the builder's pickers.
       if (p === '/api/config') {
@@ -1466,25 +1831,46 @@ const server = createServer(async (req, res) => {
         if (p === '/api/users' && req.method === 'GET') return json(res, 200, users.list())
         if (p === '/api/users' && req.method === 'POST') {
           if (!EDITOR_PASSWORD) return json(res, 400, { error: 'Set EDITOR_PASSWORD on the server before adding users, otherwise you would be locked out.' })
-          const b = await readJson(req)
-          users.create(b)
-          audit({ kind: 'user', action: 'add person', who: whoName(who), role, target: String(b.username ?? '').trim().toLowerCase(), detail: { role: b.role ?? 'floor', apps: b.apps ?? [] } })
-          return json(res, 200, { ok: true })
+          const b = await readObj(req)
+          const user = users.create(b)
+          const detail = { role: user.role, apps: user.apps }
+          if (user.displayName) detail.displayName = user.displayName
+          if (user.anywhere) detail.anywhere = true
+          if (user.hasPin) detail.pinSet = true // never the PIN itself
+          audit({ kind: 'user', action: 'add person', who: whoName(who), role, target: user.username, detail })
+          return json(res, 200, { ok: true, user })
         }
         const m = p.match(/^\/api\/users\/([^/]+)$/)
+        const self = m && who.account && decodeURIComponent(m[1]).trim().toLowerCase() === who.account.username
+        const selfNo = (what) => json(res, 400, { error: `You can't ${what} your own account while you are signed in with it.` })
         if (m && req.method === 'PUT') {
-          const b = await readJson(req), target = decodeURIComponent(m[1])
-          users.update(target, b)
+          const b = await readObj(req), target = decodeURIComponent(m[1])
+          if (self && b.disabled === true) return selfNo('disable')
+          // taking away your own "anywhere" exception while you are outside the studio would cut you off at once
+          if (self && b.anywhere === false && !security.allowedFrom({ policyRole: 'admin', account: { ...who.account, anywhere: false }, shared: false }, clientIp(req))) return json(res, 400, { error: 'This would lock you out: you are not on the studio network now.' })
+          if (self && b.role !== undefined && b.role !== 'admin') return selfNo('take Admin away from')
+          const was = users.get(target)
+          const user = users.update(target, b)
           const changed = {}
           if (b.role !== undefined) changed.role = b.role
           if (b.apps !== undefined) changed.apps = b.apps
           if (b.disabled !== undefined) changed.disabled = !!b.disabled
+          if (b.anywhere !== undefined) changed.anywhere = !!b.anywhere
+          if (b.displayName !== undefined) changed.displayName = user.displayName
           if (b.password) changed.passwordChanged = true // never the password itself
-          audit({ kind: 'user', action: 'change person', who: whoName(who), role, target: target.toLowerCase(), detail: changed })
-          return json(res, 200, { ok: true })
+          if (typeof b.pin === 'string' && b.pin) changed.pinChanged = true // nor the PIN
+          if (b.pin === null) changed.pinCleared = true
+          if (b.signOutEverywhere === true) changed.signedOutEverywhere = true
+          if (Object.keys(changed).length) audit({ kind: 'user', action: 'change person', who: whoName(who), role, target: user.username, detail: changed })
+          // ("name", not "passkey": the log hides values under keys that look like passwords)
+          if (b.removePasskey !== undefined) audit({ kind: 'passkey', action: 'removed', who: whoName(who), role, target: user.username, detail: { name: was?.passkeys?.find((k) => k.id === b.removePasskey)?.name } })
+          // An admin who resets their own password here stays signed in on this device (everywhere else is signed out).
+          const keep = self && b.password && !b.signOutEverywhere ? { 'set-cookie': cookieHeader(req, makeSession({ k: 'user', u: user.username, pv: users.get(user.username).pv, sid: who.sid }), SESSION_DAYS * 86400) } : {}
+          return json(res, 200, { ok: true, user }, keep)
         }
         if (m && req.method === 'DELETE') {
           const target = decodeURIComponent(m[1])
+          if (self) return selfNo('remove')
           users.remove(target)
           const cleaned = await forgetPerson(target)   // their name comes off every list, so a new person with the same username inherits nothing
           audit({ kind: 'user', action: 'remove person', who: whoName(who), role, target: target.toLowerCase(), ...(cleaned ? { detail: { removedFromApps: cleaned } } : {}) })

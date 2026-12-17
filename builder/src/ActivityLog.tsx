@@ -31,7 +31,7 @@ export function ActivityLog() {
   return (
     <section className="setsec">
       <h2>Activity log</h2>
-      <p className="hint">A record of who signed in, what was changed or added, admin changes (people, connections, apps) and anything that was refused. Passwords and tokens are never written to it. It is kept on the server in <code>audit.log</code>; the oldest entries are dropped once the files reach their size limit, so download it if you need to keep a copy.</p>
+      <p className="hint">A record of who signed in or unlocked a screen, what was changed or added, admin changes (people, security, connections, apps) and anything that was refused. Passwords, PINs and tokens are never written to it. It is kept on the server in <code>audit.log</code>; the oldest entries are dropped once the files reach their size limit, so download it if you need to keep a copy.</p>
       <form className="al-filters" onSubmit={(e) => { e.preventDefault(); apply() }}>
         <select aria-label="What to show" value={group} onChange={(e) => { setGroup(e.target.value); setApplied({ group: e.target.value, who, q }) }}>
           {GROUPS.map((g) => <option key={g.id} value={g.id}>{g.label}</option>)}

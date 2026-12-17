@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react'
-import { deleteApp, loadApps, ROLE_LABELS, saveApp } from './api'
+import { deleteApp, loadApps, saveApp } from './api'
+import { AccountMenu } from './Account'
 import { Popover } from './chrome'
 import { askConfirm } from './dialogs'
 import { exportApps, ImportDialog } from './PortableDialogs'
@@ -62,8 +63,7 @@ export function Home({ role, session, onSignOut }: { role: Role; session: Sessio
         )}
         {role === 'editor' && <Link to="/settings" className="btn">⚙ Settings</Link>}
         {role === 'editor' && <Link to="/edit/new" className="btn primary">+ New app</Link>}
-        {!session.open && <span className="who">{session.user ? `${session.user} · ${ROLE_LABELS[role]}` : ROLE_LABELS[role]}</span>}
-        {!session.open && <button onClick={onSignOut}>Sign out</button>}
+        {!session.open && <AccountMenu session={session} onSignOut={onSignOut} />}
       </header>
       {missing && (
         <div className="banner">

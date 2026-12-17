@@ -16,7 +16,7 @@ export const GROUPS = [
   { id: 'problems', label: 'Problems and refusals' },
 ] as const
 
-const ROLE_WORDS: Record<string, string> = { editor: 'Admin', supervisor: 'Supervisor', floor: 'Floor staff', viewer: 'Viewer' }
+const ROLE_WORDS: Record<string, string> = { editor: 'Admin', admin: 'Admin', supervisor: 'Supervisor', floor: 'Floor staff', viewer: 'Viewer' }
 export const roleWord = (r?: string) => (r ? ROLE_WORDS[r] ?? r : '')
 
 /** A value as short text: empty becomes "(empty)", long text is cut. */
@@ -43,10 +43,26 @@ export function describe(e: AuditEntry): { what: string; detail: string; tone: '
       const rec = e.key !== undefined && e.key !== null ? ` (${fmtValue(e.key, 30)})` : ''
       return { what: `Changed a record${rec}${e.via === 'button' && e.button ? ` with the “${String(e.button)}” button` : ''}`, detail: [list(e.changes, (k, v) => `${k}: ${fmtValue((v as { from?: unknown }).from)} → ${fmtValue((v as { to?: unknown }).to)}`), where].filter(Boolean).join('  ·  '), tone: 'normal' }
     }
-    case 'login': return { what: 'Signed in', detail: [roleWord(e.role), e.ip && `from ${e.ip}`].filter(Boolean).join(' · '), tone: 'normal' }
+    case 'login': return { what: e.method === 'passkey' ? 'Signed in with a passkey' : 'Signed in', detail: [roleWord(e.role), e.ip && `from ${e.ip}`].filter(Boolean).join(' · '), tone: 'normal' }
     case 'logout': return { what: 'Signed out', detail: roleWord(e.role), tone: 'normal' }
     case 'login-failed': return { what: `Failed sign-in${e.who ? ` as ${e.who}` : ''}`, detail: [e.reason, e.ip && `from ${e.ip}`].filter(Boolean).join(' · '), tone: 'warn' }
-    case 'login-blocked': return { what: 'Sign-ins paused', detail: [e.reason, e.ip && `from ${e.ip}`].filter(Boolean).join(' · '), tone: 'warn' }
+    case 'login-blocked': return /network/i.test(`${e.reason ?? ''} ${e.action ?? ''} ${e.detail?.reason ?? ''}`)
+      ? { what: `Refused${e.who ? ` ${e.who}` : ''}: not on the studio network`, detail: [roleWord(e.role), e.ip && `from ${e.ip}`].filter(Boolean).join(' · '), tone: 'warn' }
+      : { what: 'Sign-ins paused', detail: [e.reason, e.ip && `from ${e.ip}`].filter(Boolean).join(' · '), tone: 'warn' }
+    case 'unlock': return { what: `Unlocked the screen${unlockHow(e)}`, detail: [e.ip && `from ${e.ip}`].filter(Boolean).join(' · '), tone: 'normal' }
+    case 'unlock-failed': return { what: `Wrong ${e.method === 'pin' || e.detail?.method === 'pin' ? 'PIN' : e.method === 'passkey' || e.detail?.method === 'passkey' ? 'passkey' : 'PIN or password'} on the lock screen`, detail: [attemptsLeft(e), e.ip && `from ${e.ip}`].filter(Boolean).join(' · '), tone: 'warn' }
+    case 'unlock-ended': return { what: 'Signed out after too many wrong tries on the lock screen', detail: [e.ip && `from ${e.ip}`].filter(Boolean).join(' · '), tone: 'warn' }
+    case 'lock': return { what: 'Locked the screen', detail: '', tone: 'normal' }
+    case 'passkey': {
+      const name = e.detail?.name ? ` “${String(e.detail.name)}”` : ''
+      const verb = /remov|delet/i.test(e.action ?? '') ? 'Removed' : /renam/i.test(e.action ?? '') ? 'Renamed' : 'Added'
+      return { what: `${verb} a passkey${name}${e.target && e.target !== e.who ? ` for ${e.target}` : ''}`, detail: detailText({ ...e.detail, name: undefined }), tone: 'normal' }
+    }
+    case 'pin': {
+      const verb = /clear|remov/i.test(e.action ?? '') ? 'Removed' : /chang|reset/i.test(e.action ?? '') ? 'Changed' : 'Set'
+      return { what: `${verb} ${e.target && e.target !== e.who ? `the PIN for ${e.target}` : 'their PIN'}`, detail: '', tone: 'normal' }
+    }
+    case 'security': return { what: 'Changed the security settings', detail: detailText(e.detail), tone: 'normal' }
     case 'denied': return { what: `Refused: tried to ${e.action === 'create' ? 'add' : e.action === 'button' ? 'press a button on' : 'change'} a record`, detail: [e.error, where].filter(Boolean).join('  ·  '), tone: 'warn' }
     case 'user': return { what: `${cap(e.action ?? 'Changed a person')}${e.target ? `: ${e.target}` : ''}`, detail: detailText(e.detail), tone: 'normal' }
     case 'connection': return { what: `${cap(e.action ?? 'Changed a connection')}${e.detail?.name ? `: ${String(e.detail.name)}` : ''}`, detail: detailText({ ...e.detail, name: undefined }), tone: 'normal' }
@@ -59,6 +75,12 @@ export function describe(e: AuditEntry): { what: string; detail: string; tone: '
   }
 }
 function cap(s: string) { return s.charAt(0).toUpperCase() + s.slice(1) }
+const HOW: Record<string, string> = { pin: ' with their PIN', password: ' with their password', passkey: ' with a passkey' }
+const unlockHow = (e: AuditEntry) => HOW[String(e.method ?? e.detail?.method ?? '')] ?? ''
+function attemptsLeft(e: AuditEntry) {
+  const n = Number(e.detail?.attemptsLeft ?? (e as { attemptsLeft?: unknown }).attemptsLeft)
+  return Number.isFinite(n) && (e.detail?.attemptsLeft !== undefined || (e as { attemptsLeft?: unknown }).attemptsLeft !== undefined) ? `${n} ${n === 1 ? 'try' : 'tries'} left` : ''
+}
 
 /** The query string for the activity log endpoint. */
 export function auditQuery(f: { group?: string; who?: string; q?: string; before?: string; limit?: number; format?: 'csv' }): string {

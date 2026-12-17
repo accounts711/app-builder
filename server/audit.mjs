@@ -4,7 +4,7 @@
 import { appendFileSync, closeSync, existsSync, mkdirSync, openSync, readFileSync, readSync, renameSync, statSync, unlinkSync } from 'node:fs'
 import { join } from 'node:path'
 
-const SECRETISH = /pass(word)?|secret|token|cookie|authorization|api[-_]?key|credential|^pv$|^hash$|^salt$/i
+const SECRETISH = /pass(word)?|secret|token|cookie|authorization|api[-_]?key|credential|^pv$|^hash$|^salt$|^pin$|^pin(hash|salt)$/i
 // What people typed into records is the point of the log, so those keys are kept (but long values are cut short).
 const DATA_KEYS = new Set(['changes', 'created'])
 const MAX_TEXT = 500
@@ -31,10 +31,10 @@ export const normalise = (e) => (e.kind ? e : { ...e, kind: 'record', action: e.
 
 export const KIND_GROUPS = {
   records: ['record'],
-  signins: ['login', 'logout'],
-  admin: ['user', 'connection', 'app', 'storage', 'audit-export'],
+  signins: ['login', 'logout', 'unlock'],
+  admin: ['user', 'connection', 'app', 'storage', 'audit-export', 'passkey', 'pin', 'security'],
   automation: ['n8n', 'portal'],
-  problems: ['login-failed', 'login-blocked', 'denied'],
+  problems: ['login-failed', 'login-blocked', 'denied', 'unlock-failed', 'unlock-ended'],
 }
 
 export function createAudit({ dir, maxBytes = 10 * 1024 * 1024, keep = 4 }) {

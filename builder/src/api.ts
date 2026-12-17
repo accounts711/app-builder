@@ -6,11 +6,31 @@ import type { ActionButton, AppRow, Block, LinkedRecord, NcRecord, SaveMode } fr
 import { copyRow, dayRow, dayTargets, moneyFields, sourcesFor } from './duplicate-core'
 import type { Copy } from './duplicate-core'
 import { getColumns, getRecords } from './nocodb'
+import type { PersonRole } from './people-core'
+import type { CreateOptionsJSON, GetOptionsJSON, NewPasskeyJSON, PasskeyAssertionJSON } from './webauthn'
 
-/** editor = admin (builds apps); viewer = older shared viewer password; supervisor / floor = people added in Settings. */
+/**
+ * editor = admin (builds apps): the shared admin password, or a person added as an Admin; viewer = older shared viewer password;
+ * supervisor / floor = people added in Settings.
+ */
 export type Role = 'editor' | 'viewer' | 'supervisor' | 'floor'
 export const ROLE_LABELS: Record<Role, string> = { editor: 'Admin', viewer: 'Viewer', supervisor: 'Supervisor', floor: 'Floor staff' }
-export interface Session { role: Role | null; user?: string; open: boolean; configured: { nocodb: boolean; baseId: boolean; n8n: boolean } }
+export type { PersonRole } from './people-core'
+export { PERSON_ROLE_LABELS } from './people-core'
+/** Who is signed in on this browser: `kind` user = a named person, shared = the shared admin (or viewer) password. */
+export interface SessionAccount { kind: 'user' | 'shared' | 'none'; hasPin: boolean; passkeys: number | unknown[] }
+/** When the screen locks after no use (`minutes` 0 = never), whether it is locked now, and what unlocks it. */
+export interface SessionLock { minutes: number; locked: boolean; method: 'pin' | 'password' }
+export interface Session {
+  role: Role | null; user?: string; displayName?: string; open: boolean; configured: { nocodb: boolean; baseId: boolean; n8n: boolean }
+  account?: SessionAccount; lock?: SessionLock; passkeysEnabled?: boolean
+  /** This browser is on the studio network: floor staff may sign in with their name and PIN here. */
+  pinSignIn?: boolean
+  /** Set when this account may only be used on the studio network and this browser is somewhere else. */
+  blocked?: 'network'
+}
+/** How many passkeys the signed-in person has (the server may send a count or a list). */
+export const passkeyCount = (s?: Session) => { const p = s?.account?.passkeys; return Array.isArray(p) ? p.length : Number(p) || 0 }
 
 export async function errorText(r: Response, who: string): Promise<string> {
   const t = (await r.text()).slice(0, 300)
@@ -18,19 +38,108 @@ export async function errorText(r: Response, who: string): Promise<string> {
   return `${who} ${r.status}${t ? ': ' + t : ''}`
 }
 
+// Requests whose 401 means "that password / PIN was wrong", not "you have been signed out".
+const CHECKS_A_SECRET = new Set(['/api/login', '/api/pin-login', '/api/passkey/login', '/api/unlock', '/api/me/pin', '/api/me/password'])
+
 async function call<T>(path: string, init?: RequestInit): Promise<T> {
   const r = await fetch(path, { ...init, headers: { 'content-type': 'application/json', ...(init?.headers ?? {}) } })
-  if (r.status === 401 && path !== '/api/login') { window.dispatchEvent(new Event('app-signed-out')); throw new Error('Signed out') }
-  if (!r.ok) throw new Error(await errorText(r, 'Server'))
+  if (r.status === 401 && !CHECKS_A_SECRET.has(path)) { window.dispatchEvent(new Event('app-signed-out')); throw new Error('Signed out') }
+  if (r.status === 423) {
+    // only the app server's own "locked" answer (a database or n8n behind the proxies may send 423 for its own reasons)
+    const j = await r.clone().json().catch(() => ({})) as { locked?: boolean; error?: string }
+    if (j.locked) { window.dispatchEvent(new Event('app-locked')); throw new Error('The screen is locked.') }
+    throw new Error(j.error || 'Server 423')
+  }
+  if (!r.ok) {
+    const t = (await r.text()).slice(0, 300)
+    let j: { error?: string; code?: string } = {}
+    try { j = JSON.parse(t) } catch { /* not json */ }
+    if (r.status === 403 && j.code === 'network') window.dispatchEvent(new Event('app-blocked'))
+    throw Object.assign(new Error(j.error || `Server ${r.status}${t ? ': ' + t : ''}`), { status: r.status, code: j.code })
+  }
   return r.json() as Promise<T>
 }
 
+/**
+ * Wraps the browser's fetch once (from main.tsx), so a locked screen (423) or leaving the studio network (403 'network') is
+ * noticed whichever part of the app asked: data, live updates, uploads. Only this app's own addresses are looked at.
+ */
+export function watchFetch() {
+  if (DEMO || typeof window === 'undefined' || (window.fetch as { watched?: boolean }).watched) return
+  const plain = window.fetch.bind(window)
+  const watched = async (input: RequestInfo | URL, init?: RequestInit) => {
+    const r = await plain(input, init)
+    if (r.status !== 423 && r.status !== 403) return r
+    let url: URL
+    try { url = new URL(typeof input === 'string' ? input : input instanceof URL ? input.href : input.url, location.href) } catch { return r }
+    if (url.origin !== location.origin) return r
+    if (r.status === 423) r.clone().json().then((j: { locked?: boolean }) => { if (j?.locked) window.dispatchEvent(new Event('app-locked')) }).catch(() => {})
+    else r.clone().json().then((j: { code?: string }) => { if (j?.code === 'network') window.dispatchEvent(new Event('app-blocked')) }).catch(() => {})
+    return r
+  }
+  window.fetch = Object.assign(watched, { watched: true })
+}
+
+const DEMO_SESSION: Session = {
+  role: 'editor', open: true, configured: { nocodb: true, baseId: true, n8n: true },
+  account: { kind: 'none', hasPin: false, passkeys: 0 }, lock: { minutes: 0, locked: false, method: 'password' }, passkeysEnabled: false,
+}
 export async function getSession(): Promise<Session> {
-  if (DEMO) return { role: 'editor', open: true, configured: { nocodb: true, baseId: true, n8n: true } }
+  if (DEMO) return DEMO_SESSION
   return call<Session>('/api/session')
 }
 export const login = (username: string, password: string) => call<{ role: Role; user?: string }>('/api/login', { method: 'POST', body: JSON.stringify({ username, password }) })
 export const logout = () => call('/api/logout', { method: 'POST' })
+
+// ---- passkeys, the lock screen and "My account" ----
+/** Starts a passkey sign-in (or unlock). 404 when an admin has turned passkeys off. */
+export const passkeyOptions = () => call<{ challengeId: string; publicKey: GetOptionsJSON }>('/api/passkey/options', { method: 'POST', body: '{}' })
+export const passkeyLogin = (challengeId: string, credential: PasskeyAssertionJSON) =>
+  call<{ role: Role; user?: string }>('/api/passkey/login', { method: 'POST', body: JSON.stringify({ challengeId, credential }) })
+/** Tells the server this screen is in use (keeps it from locking). */
+export const reportActivity = () => call<{ ok: boolean; lockMinutes?: number }>('/api/activity', { method: 'POST', body: '{}' })
+/** Locks this browser's session now. */
+export const lockNow = () => call<{ ok: boolean }>('/api/lock', { method: 'POST', body: '{}' })
+export type UnlockBody = { pin: string } | { password: string } | { challengeId: string; credential: PasskeyAssertionJSON }
+export type UnlockResult = { ok: true } | { ok: false; error: string; attemptsLeft?: number; signedOut?: boolean }
+/** Unlocks the screen. A wrong PIN is an answer, not an error: it says how many tries are left, or that the session has ended. */
+export async function unlock(body: UnlockBody): Promise<UnlockResult> {
+  const r = await fetch('/api/unlock', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) })
+  if (r.ok) return { ok: true }
+  let j: { error?: string; attemptsLeft?: number; signedOut?: boolean; code?: string } = {}
+  try { j = await r.json() } catch { /* not json */ }
+  if (r.status === 403 && j.code === 'network') window.dispatchEvent(new Event('app-blocked'))
+  return { ok: false, error: j.error || `Could not unlock (${r.status}).`, attemptsLeft: j.attemptsLeft, signedOut: j.signedOut || (r.status === 401 && j.attemptsLeft === undefined) }
+}
+
+export interface PasskeyInfo { id: string; name: string; createdAt?: string; lastUsedAt?: string }
+/** A named person, as Settings → People and "My account" see them. Passwords, PINs and keys never leave the server. */
+export interface UserInfo {
+  username: string; displayName?: string; role: PersonRole; apps: 'all' | number[]; disabled: boolean; anywhere?: boolean
+  hasPin?: boolean; pinSetAt?: string; pinLocked?: boolean; passkeys?: PasskeyInfo[]; createdAt?: string; lastLogin?: string; lastLoginIp?: string
+}
+export const getMe = () => call<UserInfo>('/api/me')
+export const updateMe = (body: { displayName: string }) => call<UserInfo>('/api/me', { method: 'PUT', body: JSON.stringify(body) })
+/** Floor staff who can sign in with their PIN on this (studio) network: names only. */
+export const pinPeople = () => call<{ username: string; displayName?: string }[]>('/api/pin-people')
+export const pinLogin = (username: string, pin: string) => call<{ role: Role; user?: string }>('/api/pin-login', { method: 'POST', body: JSON.stringify({ username, pin }) })
+export const setMyPin = (currentPassword: string, pin: string) => call<unknown>('/api/me/pin', { method: 'POST', body: JSON.stringify({ currentPassword, pin }) })
+export const setMyPassword = (currentPassword: string, password: string) => call<unknown>('/api/me/password', { method: 'POST', body: JSON.stringify({ currentPassword, password }) })
+/** Adding a passkey needs the current password (a passkey is a lasting way in, so someone at an unlocked screen can't add one). */
+export const myPasskeyOptions = (currentPassword: string) => call<{ challengeId: string; publicKey: CreateOptionsJSON }>('/api/me/passkeys/options', { method: 'POST', body: JSON.stringify({ currentPassword }) })
+export const addMyPasskey = (challengeId: string, name: string, credential: NewPasskeyJSON) =>
+  call<UserInfo>('/api/me/passkeys', { method: 'POST', body: JSON.stringify({ challengeId, name, credential }) })
+export const renameMyPasskey = (id: string, name: string) => call<unknown>(`/api/me/passkeys/${encodeURIComponent(id)}`, { method: 'PUT', body: JSON.stringify({ name }) })
+export const removeMyPasskey = (id: string) => call<unknown>(`/api/me/passkeys/${encodeURIComponent(id)}`, { method: 'DELETE' })
+
+// ---- security (Settings → Security): admins only ----
+export type Where = 'anywhere' | 'studio'
+export interface StudioNetwork { id: string; label: string; address: string }
+export interface SecuritySettings { networks: StudioNetwork[]; where: Record<PersonRole, Where>; lockMinutes: Record<PersonRole, number>; passkeys: boolean }
+export interface SecurityInfo { settings: SecuritySettings; yourAddress: string; onStudioNetwork: boolean; trustProxy: boolean; behindProxy: boolean }
+export const DEFAULT_SECURITY: SecuritySettings = { networks: [], where: { admin: 'anywhere', supervisor: 'anywhere', floor: 'anywhere' }, lockMinutes: { admin: 30, supervisor: 15, floor: 5 }, passkeys: true }
+export const getSecurity = () => call<SecurityInfo>('/api/security')
+export const saveSecurity = (settings: SecuritySettings) => call<SecuritySettings>('/api/security', { method: 'PUT', body: JSON.stringify(settings) })
 
 export type ConnType = 'nocodb' | 'postgres' | 'n8n'
 /** NocoDB and Postgres are "databases": one is the default and blocks can pick any of them. */
@@ -136,9 +245,12 @@ export async function deleteApp(rowId: number): Promise<void> {
   await call(`/api/apps/${rowId}`, { method: 'DELETE' })
 }
 
-// ---- people (Settings → Users) ----
-export interface UserInfo { username: string; role: 'supervisor' | 'floor'; apps: 'all' | number[]; disabled: boolean; createdAt?: string; lastLogin?: string }
-export interface UserBody { username?: string; password?: string; role?: 'supervisor' | 'floor'; apps?: 'all' | number[]; disabled?: boolean }
+// ---- people (Settings → People) ----
+/** What Settings sends when adding or changing a person. `pin` null removes their PIN; `removePasskey` takes one passkey away. */
+export interface UserBody {
+  username?: string; displayName?: string; password?: string; pin?: string | null; role?: PersonRole; apps?: 'all' | number[]
+  disabled?: boolean; anywhere?: boolean; signOutEverywhere?: boolean; removePasskey?: string
+}
 export const listUsers = () => call<UserInfo[]>('/api/users')
 export const createUser = (body: UserBody) => call('/api/users', { method: 'POST', body: JSON.stringify(body) })
 export const updateUser = (username: string, body: UserBody) => call(`/api/users/${encodeURIComponent(username)}`, { method: 'PUT', body: JSON.stringify(body) })

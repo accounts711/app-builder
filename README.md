@@ -54,11 +54,45 @@ On the home screen, **⚙ Settings** (editors only) manages connections:
   volume). The encryption key comes from `SETTINGS_KEY` or `SESSION_SECRET`, else a random `data/.key` file. If you
   change that secret, re-enter your tokens.
 
-## People: supervisors and floor staff
+## People: admins, supervisors and floor staff
 
-In **⚙ Settings → People** (admins only) add each person with a username, a password you type, a **role** (Supervisor or
-Floor staff) and the **apps** they can open (all apps, or a chosen list). You manage passwords; people can't change them.
-You can disable or remove someone at any time, and changing a password signs them out everywhere straight away.
+In **⚙ Settings → People** (admins only) add each person with a name, a username, a password (type one or press
+**Generate**), a **role** and the **apps** they can open. Search the list or filter it by role; click a person to change
+them in the side panel. You can disable or remove someone at any time, **Sign out everywhere** (e.g. after a tablet goes
+missing), and setting a new password signs them out everywhere straight away.
+
+- **Roles:** **Admin** (builds apps and changes settings, like the shared admin password but under their own name, so the
+  activity log shows who did what), **Supervisor** and **Floor staff**. An admin can't disable, remove or demote their own
+  account while signed in with it. The shared admin password (`EDITOR_PASSWORD`) keeps working from anywhere as a way back in.
+- **Passwords:** at least 8 characters for admins and 6 for everyone else. People can change their own in **My account**.
+- **PINs are for floor staff only.** Give one when adding them, or they choose their own after signing in (4 to 8 numbers,
+  not 1111 or 1234). At the studio, floor staff sign in by **tapping their name and typing their PIN** (see the studio
+  network below); the same PIN unlocks their screen. Supervisors and admins have no PIN: they use their password or a passkey.
+  After **10 wrong PINs in a row**, PIN sign-in stops for that person (People shows "PIN locked") until they sign in once
+  with their password or an admin sets a new PIN.
+- **Passkeys:** each person can add passkeys in **My account** (the person menu at the top right; it asks for their
+  password first). Then they sign in and
+  unlock with their face, fingerprint or device screen lock instead of a password. Admins can remove someone's passkeys
+  in People (a lost phone), but only the person can add one, on their own device. Passkeys need the app on https (or
+  localhost) and can be switched off in Security.
+
+## Sign-in security (Settings → Security)
+
+- **Studio network:** list the studio's internet address (or a range, e.g. `203.0.113.0/24`; IPv6 ranges work too). The
+  page shows the address you are on now with a button to add it. The studio needs a **fixed** address from its internet
+  provider, or floor staff are locked out when it changes.
+- **Where people can sign in:** per role, **Anywhere** or **Only in the studio**. Someone kept to the studio can't sign
+  in elsewhere and is stopped on their next click if they leave the studio network. A person can be given an
+  **anywhere** exception in People. You can't save a setting that would lock out the admin account you are using.
+- **Name + PIN sign-in** for floor staff appears on the sign-in page **only on the studio network** (and only once one is
+  listed). The list of names is only given out there too.
+- **Lock after no use:** per role (Never, or 1 minute up to 4 hours). The screen locks; floor staff type their PIN,
+  supervisors and admins their password or a passkey, and carry on where they were. The lock is kept on the server, so
+  reloading the page or opening a new tab doesn't get round it. Five wrong tries sign that screen out. After the server
+  restarts (an update), screens ask for the PIN or password again.
+- Behind Caddy or another proxy, set `TRUST_PROXY=1` (the HTTPS setup does) so the app sees each visitor's real address;
+  it uses the address the proxy adds, which a visitor can't fake. Don't expose the app's own port directly when
+  `TRUST_PROXY=1` is set.
 
 - **Only some people (not just a role):** wherever you choose who is allowed, you can tick a whole role (**All supervisors**,
   **All floor staff**), named **people**, or both. A named person gets in whatever their role, so you can give one floor
@@ -231,7 +265,9 @@ start without `EDITOR_PASSWORD` unless you set `ALLOW_OPEN=1`.
 - The browser never sees the NocoDB token, Postgres password or n8n header.
 - `/nocodb/*` is **read-only** (GET). Layout writes go through `/api/apps`, which only admins may call; data edits only through `/api/records`, which re-checks connection, block, role and field on every change.
 - `/n8n/*` only forwards webhook calls, not the rest of your n8n.
-- Supervisors and floor staff can only read tables used by pages they can see, and only published apps. A calendar's *Details from a main record* hands out only the ticked fields of the main table, through the server.
+- Supervisors and floor staff can only read tables used by pages they can see, and only published apps.
+- Passwords and PINs are stored only as salted scrypt hashes; passkeys only as public keys. None of them reach the browser
+  or the activity log. The studio-network rule and the screen lock are checked by the server on every request. A calendar's *Details from a main record* hands out only the ticked fields of the main table, through the server.
 
 ## Editing records
 
