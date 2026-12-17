@@ -78,3 +78,35 @@ button.rec-side-empty.add:hover { border-color: var(--accent); color: var(--acce
 .side-opts select { width: 100%; min-width: 0; }
 /* "Whole" keeps the entire picture when the photo sits above the fields too (no 220px cap, which would cut it off). */
 @container (max-width: 420px) { .rec-side.fit-contain .rec-side-main { max-height: none; } }
+
+/* A wide popup (record layout "Popup width: Wide"), for related records tables */
+.modal:has(> .rec-wide), .modal:has(> .rec-body.side.rec-wide) { width: min(760px, 94vw); }
+/* A popup opened on top of another one (a related record or a linked record's chip) */
+.modal-bg.stacked { z-index: 11; background: rgba(0, 0, 0, .25); }
+
+/* Related records: a small table of the rows of another table that belong to this record */
+.rec-item.rel { min-width: 0; overflow: hidden; display: flex; flex-direction: column; }
+.rel-list { display: flex; flex-direction: column; gap: 4px; min-height: 0; height: 100%; }
+.rel-title { font-weight: 600; font-size: 13px; }
+.rel-title small { color: var(--mute); font-weight: 400; }
+.rel-scroll { overflow: auto; min-height: 0; flex: 1; border: 1px solid var(--line); border-radius: 8px; }
+.rel-table { width: 100%; border-collapse: collapse; font-size: 13px; }
+.rel-table th { position: sticky; top: 0; background: color-mix(in srgb, var(--ink) 4%, var(--panel)); text-align: left; font-weight: 600; font-size: 12px; color: var(--mute); padding: 5px 8px; border-bottom: 1px solid var(--line); white-space: nowrap; }
+.rel-table td { padding: 5px 8px; border-bottom: 1px solid color-mix(in srgb, var(--line) 60%, transparent); vertical-align: top; overflow-wrap: anywhere; }
+.rel-table tbody tr { cursor: pointer; }
+.rel-table tbody tr:hover td { background: color-mix(in srgb, var(--accent) 6%, transparent); }
+.rel-table td.ed-cell { cursor: text; }
+.rel-table td.rel-check { width: 1%; text-align: center; cursor: default; }
+.rel-table td.editing { padding: 2px; }
+.rel-list .hint { margin: 6px 8px; }
+.rel-list .hint.warn { color: #b45309; }
+/* Link fields: their records as chips */
+.link-chips { display: inline-flex; flex-wrap: wrap; gap: 4px; align-items: center; }
+.link-chip { display: inline-block; padding: 1px 8px; border-radius: 999px; font-size: 12.5px; line-height: 1.6; background: color-mix(in srgb, var(--accent) 10%, var(--panel)); color: inherit; border: 1px solid color-mix(in srgb, var(--accent) 25%, transparent); max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+button.link-chip { cursor: pointer; font: inherit; font-size: 12.5px; }
+button.link-chip:hover { background: color-mix(in srgb, var(--accent) 18%, var(--panel)); }
+/* the designer's settings for a related list */
+.rel-path { display: flex; flex-wrap: wrap; gap: 4px; align-items: center; margin: 4px 0; }
+.rel-path select { min-width: 0; flex: 1 1 120px; }
+.rel-arrow { color: var(--mute); }
+.rel-path .x { padding: 0 6px; }

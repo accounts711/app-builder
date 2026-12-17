@@ -2,7 +2,7 @@ import { useState } from 'react'
 import { ActionBtn } from './Actions'
 import { firstImage } from './attachments'
 import { BulkBar, BulkHead, CardTick, useSelection } from './BulkBar'
-import { cellText, groupRows } from './data'
+import { cellText, groupRows, showText } from './data'
 import type { EditApi } from './editing'
 import { EMPTY_LANE, laneOrder, laneValue } from './kanban-core'
 import { notify } from './n8n'
@@ -32,8 +32,9 @@ export function CardLines({ fields, row, columns }: { fields: string[]; row: NcR
     <>
       {fields.map((f) => {
         const text = cellText(row[f])
-        const color = columns.find((x) => x.title === f)?.colors?.[text]
-        return <small key={f}>{text && color ? <Chip color={color}>{text}</Chip> : text}</small>
+        const col = columns.find((x) => x.title === f)
+        const color = col?.colors?.[text]
+        return <small key={f}>{text && color ? <Chip color={color}>{text}</Chip> : showText(row[f], col)}</small>
       })}
     </>
   )

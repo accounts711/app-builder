@@ -8,12 +8,13 @@ import { notify } from './n8n'
 import { RecordHistory } from './RecordHistory'
 import type { HistoryCtx } from './RecordHistory'
 import { AttachmentView, ConnContext, Lightbox, attachments, isAttachmentValue } from './attachments'
-import { cellText, fillTemplate } from './data'
+import { cellText, fillTemplate, showText } from './data'
 import { GAP, LayoutEditor, ROW_H, defaultItems } from './LayoutEditor'
 import { boxLook, groupEdges, hasTitleRow } from './layout-core'
 import './css/layout.css'
 import { uid } from './data'
 import { SIDE_SIZE, photoFields, setSidePhoto, sidePhotoOf } from './record-core'
+import { LinkChips, RelatedList } from './RelatedRecords'
 import { isLinkType } from './types'
 import type { ActionButton, Block, BlockConfig, ColumnMeta, NcRecord, PopupView, RecordField, RecordItem, RecordLayout, SidePhoto } from './types'
 import './css/record.css'
@@ -45,7 +46,7 @@ export function linkText(v: unknown): string {
 }
 
 /** A field's value as text: linked records by name, everything else as the grid shows it. */
-export const valueText = (v: unknown, col?: ColumnMeta) => ((col && isLinkType(col.uidt)) || (typeof v === 'object' && v !== null && !isAttachmentValue(v)) ? linkText(v) : cellText(v))
+export const valueText = (v: unknown, col?: ColumnMeta) => ((col && isLinkType(col.uidt)) || (typeof v === 'object' && v !== null && !isAttachmentValue(v)) ? linkText(v) : showText(v, col))
 
 /** Text, divider and picture elements: same rendering in the editor, the preview and the live popup. */
 export function PlainItem({ it, row }: { it: RecordItem; row: NcRecord }) {
@@ -69,7 +70,8 @@ export function FieldValue({ v, col, mode }: { v: unknown; col?: ColumnMeta; mod
 function PopupValue({ row, field, col, mode, editing, block, sourceId }: { row: NcRecord; field: string; col?: ColumnMeta; mode?: RecordItem['imageMode']; editing?: EditApi; block?: Block; sourceId?: string }) {
   const [ed, setEd] = useState(false)
   const [flash, setFlash] = useState(false)
-  const view = <FieldValue v={row[field]} col={col} mode={mode} />
+  // a link field shows its records' names as chips (a click opens one on top), not NocoDB's count
+  const view = col && isLinkType(col.uidt) ? <LinkChips row={row} col={col} block={block} /> : <FieldValue v={row[field]} col={col} mode={mode} />
   if (!editing?.can(field) || !col) return view
   if (ed) {
     // block and sourceId let the editor offer pickers for link and picture fields (optional props of CellEditor)
@@ -181,8 +183,10 @@ function RecordViewInner({ row, cols, layout, block, preview, editing, history, 
   // A new record starts the side photo afresh: an open picture editor or viewer never carries over to the next record.
   const pkField = cols.find((c) => c.pk)?.title
   const recKey = pkField ? String(row[pkField] ?? '') : undefined
+  // a wide popup (for related records tables): the modal grows when its body carries rec-wide (see record.css)
+  const wide = layout?.width === 'wide' ? ' rec-wide' : ''
   const withSide = (main: ReactNode) => !side ? main : (
-    <div className={`rec-body side side-${side.photo.side}`}>
+    <div className={`rec-body side side-${side.photo.side}${wide}`}>
       <div className="rec-body-in">
         <SidePhotoBox key={recKey} photo={side.photo} missing={side.missing} row={row} col={cols.find((c) => c.title === side.photo.field)} editing={editing} block={block} sourceId={sourceId} preview={preview} />
         <div className="rec-main">{main}</div>
@@ -194,7 +198,7 @@ function RecordViewInner({ row, cols, layout, block, preview, editing, history, 
     return (
       <>
         {header}
-        {withSide(<div className="rec-canvas" style={{ gridAutoRows: ROW_H, gap: GAP }}>
+        {withSide(<div className={'rec-canvas' + (side ? '' : wide)} style={{ gridAutoRows: ROW_H, gap: GAP }}>
           {[...items.filter((i) => i.kind === 'group'), ...items.filter((i) => i.kind !== 'group')].map((it) => {
             // (group boxes first, so the elements in them are drawn on top)
             // the element's look (colours, box, text style) and, inside a group box, a little room from the box's edges
@@ -212,6 +216,7 @@ function RecordViewInner({ row, cols, layout, block, preview, editing, history, 
               // Real history where the app knows which record this is; example messages in previews and in places that cannot load it.
               return <div key={it.id} style={pos} className={'rec-item hist ' + cls}>{history && !preview ? <RecordHistory ctx={{ ...history, from: 'layout' }} inline /> : block ? <RecordHistory ctx={{ appId: null, block, recordKey: undefined, version: '' }} inline sample /> : null}</div>
             }
+            if (it.kind === 'related') return <div key={it.id} style={pos} className={'rec-item rel ' + cls}><RelatedList it={it} row={row} cols={cols} block={block} preview={preview} /></div>
             if (it.kind === 'text' || it.kind === 'divider' || it.kind === 'image') {
               return <div key={it.id} style={pos} className={'rec-item plain ' + cls}><PlainItem it={it} row={row} /></div>
             }
@@ -243,7 +248,7 @@ function RecordViewInner({ row, cols, layout, block, preview, editing, history, 
     <>
       {header}
       {withSide(<>
-      <dl className="rec-grid" style={{ gridTemplateColumns: `repeat(${n}, 1fr)` }}>
+      <dl className={'rec-grid' + (side ? '' : wide)} style={{ gridTemplateColumns: `repeat(${n}, 1fr)` }}>
         {fields.map((f) => {
           if (missing(f.field)) return preview ? <div key={f.field}><dt className="rec-missing">{f.label || f.field} (not in table yet)</dt></div> : null
           return (
@@ -376,6 +381,12 @@ export function RecordInspector({ block, columns, sample, popupViews, onViewsCha
           </div>
         )}
         {layout.sidePhoto && <small>The first picture is the thumbnail; click it to see it full size. “Crop” fills a square, “Whole” shows the entire picture. On a phone it sits above the fields.</small>}
+        <label>Popup width
+          <select value={layout.width ?? 'normal'} onChange={(e) => setL({ width: e.target.value === 'wide' ? 'wide' : undefined })}>
+            <option value="normal">Normal</option>
+            <option value="wide">Wide (room for a related records table)</option>
+          </select>
+        </label>
         <label className="check"><input type="checkbox" checked={layout.headerButtons !== false} onChange={(e) => setL({ headerButtons: e.target.checked ? undefined : false })} />Header: title and buttons at the top (sticky)</label>
         <small>Like Airtable: the heading stays in view while scrolling, with this record’s buttons beside it. Buttons you place on the layout itself stay where you put them.</small>
         <button className="primary" onClick={() => setEditing(true)}>
@@ -398,7 +409,7 @@ export function RecordInspector({ block, columns, sample, popupViews, onViewsCha
       </div>
       {editing && (
         <LayoutEditor
-          block={effBlock} columns={columns} sample={sample} ownButtons={(c.actions ?? []).map((a) => a.id)}
+          block={effBlock} columns={columns} sample={sample} ownButtons={(c.actions ?? []).map((a) => a.id)} popupViews={popupViews}
           initial={layout.items?.length ? layout.items : defaultItems(layout, columns, effBlock)}
           onCancel={() => setEditing(false)}
           onSave={(items, buttons) => {

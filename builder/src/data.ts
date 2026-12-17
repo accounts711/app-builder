@@ -1,5 +1,6 @@
 import { filterMatches } from './filter-core'
-import type { Agg, CondRule, GridColumn, NcRecord } from './types'
+import { displayDateTime } from './format-core'
+import type { Agg, ColumnMeta, CondRule, GridColumn, NcRecord } from './types'
 
 /** Effective ordered, visible columns for a grid (falls back to legacy `fields`, then all non-pk columns). */
 export function resolveColumns(c: { columns?: GridColumn[]; fields?: string[] }, all: { title: string; pk?: boolean }[]): GridColumn[] {
@@ -18,9 +19,14 @@ export function cellText(v: unknown): string {
   return String(v)
 }
 
-/** Replaces {Field name} in a text element with the record's value. */
+/** A value as text for showing it: like cellText, but dates with times read "Sat 19 Dec 2026, 12:00" in the app's time zone. */
+export function showText(v: unknown, col?: Pick<ColumnMeta, 'uidt'>): string {
+  return displayDateTime(v, col) ?? cellText(v)
+}
+
+/** Replaces {Field name} in a text element with the record's value (dates with times written out for people). */
 export function fillTemplate(text: string, row: NcRecord): string {
-  return text.replace(/\{([^{}]+)\}/g, (_, k: string) => cellText(row[k.trim()]))
+  return text.replace(/\{([^{}]+)\}/g, (_, k: string) => showText(row[k.trim()]))
 }
 
 export function aggregate(rows: NcRecord[], agg: Agg, field?: string): number {
@@ -45,7 +51,7 @@ export function groupRows(rows: NcRecord[], field: string): Map<string, NcRecord
   return m
 }
 
-export function formatCell(v: unknown, c: GridColumn): string {
+export function formatCell(v: unknown, c: GridColumn, col?: Pick<ColumnMeta, 'uidt'>): string {
   if (v == null || v === '') return ''
   let s: string
   switch (c.format) {
@@ -58,7 +64,7 @@ export function formatCell(v: unknown, c: GridColumn): string {
     }
     case 'date': { const d = new Date(String(v)); s = Number.isNaN(+d) ? cellText(v) : d.toLocaleDateString(); break }
     case 'checkbox': s = v === true || v === 1 || v === 'true' ? '✓' : ''; break
-    default: s = cellText(v)
+    default: s = showText(v, col)
   }
   return (c.prefix ?? '') + s + (c.suffix ?? '')
 }

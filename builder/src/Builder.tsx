@@ -1,3 +1,4 @@
+import { PopupViewsCtx } from './RelatedRecords'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { Toasts } from './Actions'
 import { loadApps, saveApp } from './api'
@@ -195,7 +196,7 @@ export function Builder({ appId }: { appId: number | 'new' }) {
   const themed = useAppTheme(app.layout)   // the Edit canvas follows the app's theme too, so colours and fonts are seen while designing
 
   return (
-    <div className="designer-wrap">
+    <PopupViewsCtx.Provider value={app.layout.popupViews ?? []}><div className="designer-wrap">
       <header className="designbar">
         <Link to="/" className="backlink" onNavigate={leave}>← Apps</Link>
         <strong className="dname">{app.layout.name}</strong>
@@ -236,7 +237,7 @@ export function Builder({ appId }: { appId: number | 'new' }) {
         <div className="designer">
           <nav className={'appnav editing ' + themed.className} style={{ ['--iface' as string]: color, ...themed.style }}>
             <div className="nav-head">
-              <IdentityPicker color={color} icon={app.layout.icon || DEFAULT_ICON} idleMinutes={app.layout.idleMinutes} theme={app.layout.theme} onTheme={(theme) => editLayout({ theme })} onChange={(p) => { const { idleMinutes, ...rest } = p; editLayout('idleMinutes' in p ? { ...rest, idleMinutes } : rest) }} />
+              <IdentityPicker color={color} icon={app.layout.icon || DEFAULT_ICON} idleMinutes={app.layout.idleMinutes} theme={app.layout.theme} onTheme={(theme) => editLayout({ theme })} onChange={(p) => editLayout(p)} />
               <input className="nameinput" value={app.layout.name} onChange={(e) => editLayout({ name: e.target.value })} aria-label="Interface name" />
             </div>
             <div className="nav-pages">
@@ -350,7 +351,7 @@ export function Builder({ appId }: { appId: number | 'new' }) {
         </div>
       )}
       <Toasts />
-    </div>
+    </div></PopupViewsCtx.Provider>
   )
 }
 

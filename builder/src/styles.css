@@ -803,6 +803,9 @@ em.rv-hto { font-weight: 400; color: var(--mute); background: transparent; }
 .rv-hist.inline { height: 100%; min-height: 0; border: 1px solid var(--line); border-radius: 8px; overflow: hidden; }
 .ed-hist { display: flex; flex-direction: column; gap: 4px; padding: 8px 10px; height: 100%; box-sizing: border-box; border: 1px dashed var(--line); border-radius: 8px; background: color-mix(in srgb, var(--ink) 2%, var(--panel)); overflow: hidden; }
 .ed-hist small { color: var(--mute); }
+.ed-rel-cols { display: flex; gap: 0; border: 1px solid var(--line); border-radius: 6px; overflow: hidden; font-size: 12px; }
+.ed-rel-cols span { flex: 1; min-width: 0; padding: 4px 6px; background: color-mix(in srgb, var(--ink) 4%, var(--panel)); color: var(--mute); font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; border-right: 1px solid var(--line); }
+.ed-rel-cols span:last-child { border-right: 0; }
 .rv-hvia { font-size: 10px; padding: 0 6px; border-radius: 999px; border: 1px solid var(--line); color: var(--mute); }
 .rv-hwarn { color: #b45309; }
 @media (prefers-color-scheme: dark) { .rv-hwarn { color: #fbbf24; } }

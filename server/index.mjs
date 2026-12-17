@@ -10,6 +10,7 @@ import { Readable } from 'node:stream'
 import { createStore, pollSecondsOf } from './connections.mjs'
 import { createLive, createNocoSignature } from './live.mjs'
 import { remember } from './memo.mjs'
+import { belongsTo, findRelatedItem, linkPath, namesOnly, relatedTables } from './related.mjs'
 import * as pgdb from './pgdb.mjs'
 import { callAllowed, identityHeaders, injectShim, messagePage, normPath, portalCsp, scanHtml } from './portal.mjs'
 import { createUsers } from './users.mjs'
@@ -347,6 +348,7 @@ function tablesOf(apps) {
     for (const f of b.config?.supersum?.figures ?? []) if (f?.tableId) set.add(`${f.connectionId || def}|${f.tableId}`) // super sum blocks read several tables
     for (const s of b.config?.review?.sources ?? []) if (s?.tableId) set.add(`${s.connectionId || def}|${s.tableId}`) // record review blocks read several tables
   }
+  for (const a of apps) for (const k of relatedTables(a.layout, def)) set.add(k) // tables a popup's "Related records" list reads
   return set
 }
 
@@ -418,6 +420,10 @@ const EDITABLE_UIDT = new Set([...TEXTY, ...NUMERIC, 'Checkbox', 'Date', 'DateTi
 const isLink = (col) => col.uidt === 'LinkToAnotherRecord' || col.uidt === 'Links'
 /** Fields a person may change through a block, a popup, a form or a button: ordinary values, pictures / files, and links. */
 const changeable = (col) => EDITABLE_UIDT.has(col.uidt) || col.uidt === 'Attachment' || isLink(col)
+
+/** A table's columns, remembered for a minute (the proxy looks them up for link fields). */
+const columnMemo = new Map()
+const columnsFor = (conn, table) => remember(columnMemo, `${conn.id}|${table}`, 60000, () => tableColumns(conn, table))
 
 async function tableColumns(conn, table) {
   if (conn.type === 'postgres') return pgdb.columns(conn, table)
@@ -559,6 +565,41 @@ function editRuleFor(block, body, where) {
   return { editable: !!cfg.editable, roles: cfg.editRoles ?? [], chosen, legacyLocked: new Set((cfg.columns ?? []).filter((c) => c.readOnly).map((c) => c.field)), tableId: block.tableId, connectionId: block.connectionId, label: block.title, where }
 }
 
+/**
+ * An edit made in a popup's "Related records" list (e.g. ticking Checked In on an attendee). The people who may edit the popup
+ * may change the fields the list allows, on records the list really shows: the server follows the list's link fields from the
+ * open record and checks the record is among them.
+ */
+async function relatedRule(found, body, rule, conn, key) {
+  const { block, layout } = found
+  if (conn.type === 'postgres') throw fail(400, 'Related records lists need a NocoDB connection.')
+  const r = body.related
+  if (!r || typeof r !== 'object' || r.parentKey === undefined || r.parentKey === null || r.parentKey === '' || typeof r.tableId !== 'string' || !r.tableId) throw fail(400, 'Missing record.')
+  const cfg = block.config ?? {}
+  const holder = body.sourceId !== undefined && body.sourceId !== null
+    ? ((block.type === 'review' ? cfg.review?.sources : block.type === 'calendar' ? cfg.calendar?.sources : undefined) ?? []).find((s) => s && s.id === String(body.sourceId))
+    : cfg
+  const item = findRelatedItem(layout, holder, r.itemId)
+  if (!item) throw fail(404, 'That list was not found in this popup (it may have been changed or removed).')
+  const chosen = Array.isArray(item.related.editFields) ? item.related.editFields.filter((f) => typeof f === 'string') : []
+  if (!chosen.length) throw fail(403, 'Nothing can be changed in that list.')
+  const deps = {
+    columns: (t) => columnsFor(conn, t),
+    linkedKeys: async (t, colId, k, pk) => {
+      const out = []
+      for (let offset = 0; out.length < 1000; offset += 100) {
+        const res = await nc(conn, `/api/v2/tables/${encodeURIComponent(t)}/links/${encodeURIComponent(colId)}/records/${encodeURIComponent(String(k))}?limit=100&offset=${offset}&fields=${encodeURIComponent(pk)}`)
+        const list = Array.isArray(res?.list) ? res.list : res && typeof res === 'object' && res[pk] !== undefined ? [res] : []
+        out.push(...list.map((x) => x?.[pk]))
+        if (!Array.isArray(res?.list) || res.pageInfo?.isLastPage || list.length < 100) break
+      }
+      return out
+    },
+  }
+  if (!(await belongsTo(deps, rule.tableId, r.parentKey, item.related.paths, r.tableId, key))) throw fail(403, 'That record is not in this list.')
+  return { ...rule, chosen, legacyLocked: new Set(), tableId: r.tableId, label: `${rule.label} · ${item.related.title || 'related records'}`, where: 'related' }
+}
+
 /** Values as the activity log keeps them: pictures and linked records by name, not as whole objects. */
 const brief = (v) => (Array.isArray(v) ? v.map(brief) : v && typeof v === 'object' ? (v.title ?? v.Title ?? v.name ?? v.Id ?? JSON.stringify(v).slice(0, 80)) : v ?? null)
 
@@ -571,12 +612,13 @@ async function editRecord(who, body) {
   const found = await findBlock(who, Number(appId), String(blockId))
   if (!found) throw fail(404, 'That block was not found (it may have been changed or removed).')
   const { block } = found
-  const rule = editRuleFor(block, body, where)
+  let rule = editRuleFor(block, body, where)
   if (!rule.editable) throw fail(403, 'Editing is not turned on for this block.')
   if (who.role !== 'editor' && !listAllows(rule.roles, who)) throw fail(403, 'You are not allowed to edit here.')
   const conn = store.resolve('database', rule.connectionId)
   if (!conn) throw fail(503, 'That database connection no longer exists.')
   if (!conn.writable) throw fail(403, 'Editing is switched off for this database connection. An admin can allow it in Settings.')
+  if (body.related) rule = await relatedRule(found, body, rule, conn, key)
 
   const table = rule.tableId
   const cols = await tableColumns(conn, table)
@@ -592,6 +634,7 @@ async function editRecord(who, body) {
     const col = cols.find((c) => c.name === field)
     if (!col) throw fail(400, `Unknown field “${field}”.`)
     if (col.pk || !changeable(col) || !allowedField(field)) throw fail(403, `“${field}” cannot be edited${rule.where === 'popup' ? ' in the popup' : rule.where === 'record' ? ' in the record panel' : ' here'}.`)
+    if (rule.where === 'related' && (isLink(col) || col.uidt === 'Attachment')) throw fail(403, `“${field}” cannot be changed in a related records list.`)
     if (isLink(col)) { if (conn.type === 'postgres') throw fail(400, 'Link fields can only be set on NocoDB connections.'); links[field] = coerce(col, value) }
     else if (col.uidt === 'Attachment') { if (conn.type === 'postgres') throw fail(400, 'Pictures and files can only be added on NocoDB connections.'); pictures[field] = readAttachmentChange(value) }
     else clean[field] = coerce(col, value)
@@ -1607,7 +1650,22 @@ const server = createServer(async (req, res) => {
           // Supervisors and floor staff may only read the tables used on pages they can see (plus picture downloads).
           const mt = m[2].match(/^api\/v2\/(?:meta\/)?tables\/([^/?]+)/)
           if (mt) {
-            if (!tablesOf(visibleTo(who.user, publishedOnly(await allApps()))).has(`${conn.id}|${decodeURIComponent(mt[1])}`)) return json(res, 403, { error: 'You do not have access to that data.' })
+            const readable = tablesOf(visibleTo(who.user, publishedOnly(await allApps())))
+            if (!readable.has(`${conn.id}|${decodeURIComponent(mt[1])}`)) return json(res, 403, { error: 'You do not have access to that data.' })
+            // a link field's records (popup chips, related lists): only their names when the table it leads to is not readable here.
+            // Judged as NocoDB reads the path (decoded, any case); any other path with a "links" part is refused.
+            const lp = linkPath(m[2])
+            if (lp.bad || (lp.mentionsLinks && !lp.links)) return json(res, 403, { error: 'Not allowed.' })
+            if (lp.links && conn.type !== 'postgres') {
+              if (!readable.has(`${conn.id}|${lp.links.table}`)) return json(res, 403, { error: 'You do not have access to that data.' })
+              const col = (await columnsFor(conn, lp.links.table)).find((c) => c.id === lp.links.col)
+              if (!col?.linkTo) return json(res, 403, { error: 'Not a link field.' })
+              if (!readable.has(`${conn.id}|${col.linkTo}`)) {
+                const q = namesOnly(url.search, await columnsFor(conn, col.linkTo))
+                const qs = q.toString()
+                return forward(res, conn.url + '/' + m[2] + (qs ? '?' + qs : ''), { method: req.method, headers: { 'xc-token': conn.secret } })
+              }
+            }
           } else if (!/^(download|dltemp)\//.test(m[2])) return json(res, 403, { error: 'Not allowed.' })
         }
         if (conn.type === 'postgres') return json(res, 200, await pgdb.handleApi(conn, m[2], url.searchParams))

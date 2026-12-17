@@ -190,6 +190,21 @@ export async function updateRecord(appId: number, block: Block, key: unknown, ch
 }
 
 /**
+ * Changes a record in a popup's "Related records" list (e.g. ticks Checked In on an attendee). The server checks that the person
+ * may edit in this popup, that the field is one the list allows, and that the record really belongs to the open one (`parentKey`)
+ * through the list's links.
+ */
+export async function updateRelatedRecord(appId: number, at: { blockId: string; sourceId?: string }, related: { itemId: string; parentKey: unknown; tableId: string }, key: unknown, changes: Record<string, unknown>): Promise<{ row: NcRecord }> {
+  if (DEMO) {
+    const r = (demoRows[related.tableId] ?? []).find((x) => x.Id === key)
+    if (!r) throw new Error('That record no longer exists.')
+    for (const [f, v] of Object.entries(changes)) r[f] = typeof r[f] === 'number' && v !== null && v !== '' ? Number(v) : v
+    return { row: { ...r } }
+  }
+  return call<{ row: NcRecord }>('/api/records', { method: 'PATCH', body: JSON.stringify({ appId, blockId: at.blockId, key, changes, where: 'popup', ...(at.sourceId ? { sourceId: at.sourceId } : {}), related }) })
+}
+
+/**
  * Presses an "update" button: the server applies the button's own saved changes to the record (the page only names button and
  * record). `input` is the value the person typed when the button asks for one (written to the button's `prompt.field`).
  */

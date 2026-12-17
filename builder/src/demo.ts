@@ -30,12 +30,15 @@ export const demoColumns: Record<string, ColumnMeta[]> = {
     { title: 'Colour', uidt: 'SingleLineText' },
     { title: 'Border colour', uidt: 'SingleLineText' },
     { title: 'Room', uidt: 'SingleLineText' },
+    { title: 'Attendees', uidt: 'Links', id: 'demo_cls_att', linkTo: 'members', linkType: 'mm' },
   ],
   members: [
     { title: 'Id', uidt: 'ID', pk: true },
     { title: 'Name', uidt: 'SingleLineText' },
     { title: 'Plan', uidt: 'SingleSelect', options: ['Monthly', 'Annual'] },
     { title: 'Photo', uidt: 'Attachment' },
+    { title: 'Classes', uidt: 'Links', id: 'demo_mem_cls', linkTo: 'classes', linkType: 'mm' },
+    { title: 'Orders', uidt: 'Links', id: 'demo_mem_ord', linkTo: 'orders', linkType: 'hm' },
   ],
 }
 
@@ -109,3 +112,21 @@ export const demoRows: Record<string, NcRecord[]> = {
     Id: i + 1, Name: n, Plan: i % 2 ? 'Monthly' : 'Annual', Photo: photos(i + 2, n),
   })),
 }
+
+/**
+ * Demo links (NocoDB shows a "many" link field as a count; the records come from its links API): each class has two or three
+ * members attending, each member the orders with their name as customer.
+ */
+const attendeesOf = (classId: number) => [1, 2, 3, 4, 5].filter((m) => (classId + m) % 5 < (classId % 2 ? 3 : 2))
+const DEMO_LINK_TARGETS: Record<string, (key: unknown) => NcRecord[]> = {
+  demo_cls_att: (k) => attendeesOf(Number(k)).map((m) => demoRows.members[m - 1]),
+  demo_mem_cls: (k) => demoRows.classes.filter((c) => attendeesOf(Number(c.Id)).includes(Number(k))),
+  demo_mem_ord: (k) => demoRows.orders.filter((o) => o.Customer === demoRows.members[Number(k) - 1]?.Name),
+}
+/** The records a demo record is linked to, with only the fields asked for (all of them when none are named). */
+export function demoLinked(colId: string, key: unknown, fields?: string[]): NcRecord[] {
+  const rows = DEMO_LINK_TARGETS[colId]?.(key) ?? []
+  return rows.map((r) => (fields?.length ? Object.fromEntries(fields.filter((f) => f in r).map((f) => [f, r[f]])) : { ...r }))
+}
+for (const c of demoRows.classes) c.Attendees = attendeesOf(Number(c.Id)).length
+for (const m of demoRows.members) { m.Classes = demoLinked('demo_mem_cls', m.Id).length; m.Orders = demoLinked('demo_mem_ord', m.Id).length }

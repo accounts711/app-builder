@@ -82,7 +82,7 @@ export interface ActionButton {
 /** One element placed on the record popup's 12-column grid (Airtable-style). */
 export interface RecordItem {
   id: string
-  kind: 'field' | 'button' | 'text' | 'divider' | 'image' | 'history' | 'group' | 'spacer' // history = edit history like a chat; group = a box (with a title) other elements sit in; spacer = empty room
+  kind: 'field' | 'button' | 'text' | 'divider' | 'image' | 'history' | 'group' | 'spacer' | 'related' // history = edit history like a chat; group = a box (with a title) other elements sit in; spacer = empty room; related = a small table of records from another table that belong to this one
   field?: string
   buttonId?: string
   label?: string
@@ -103,9 +103,28 @@ export interface RecordItem {
   group?: string                               // id of the group box this element sits in (moves with it)
   url?: string                                 // image element: picture address
   nocodb?: boolean                             // history element: also show changes made in NocoDB itself (shows NocoDB users' emails)
+  related?: RelatedSetup                       // related element: which records, which columns
   x: number; y: number; w: number; h: number   // grid cells: x 0..11, w 1..12, rows of fixed height
 }
 
+/** One step along a link: the link field (in the table reached so far) and the table it leads to (so the server lets people read it). */
+export interface RelatedHop { linkField: string; tableId?: string }
+/**
+ * A "Related records" element: the rows of another table that belong to this record, reached by following link fields. Each path
+ * is a list of steps (1 step: Attendees; 2 steps: a session's listings, then each listing's Attendees). Several paths are merged,
+ * so a record linked to several tables can list them all; fields that a table does not have are left empty.
+ */
+export interface RelatedSetup {
+  paths: RelatedHop[][]
+  fields: string[]           // columns shown, in order
+  sort?: Sort[]              // first wins, then the next
+  filters?: Filter[]         // only rows that match all of them (e.g. Ticket Status is not Cancelled)
+  recordViewId?: string      // saved popup layout opened (on top) when a row is clicked; missing = all of its fields
+  showCount?: boolean        // "(12)" after the element's name
+  limit?: number             // most rows shown (default 200)
+  editFields?: string[]      // fields people may change right in the list (needs editing on in this popup, for the same people)
+  title?: string             // the element's name above the list (missing = no name row)
+}
 export interface RecordField { field: string; label?: string; span?: 1 | 2; hidden?: boolean }
 /** A picture field shown as a thumbnail beside the record's fields (stacks above them when the space is narrow). */
 export interface SidePhoto {
@@ -118,6 +137,7 @@ export interface RecordLayout {
   titleField?: string        // big heading of the popup
   sidePhoto?: SidePhoto      // a picture field as a thumbnail on the side of the fields
   headerButtons?: boolean    // the popup's buttons sit beside the heading in a sticky header (default on, like Airtable); off = where the layout places them
+  width?: 'normal' | 'wide'  // how wide the popup opens (wide ≈ 760px, for related records tables)
   columns?: 1 | 2            // field grid columns
   showEmpty?: boolean        // show fields with no value (default true)
   fields?: RecordField[]     // legacy simple list; ignored when `items` is set

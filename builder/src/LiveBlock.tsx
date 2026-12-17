@@ -13,6 +13,7 @@ import { applyBar, emptyBar, FilterBar } from './FilterBar'
 import type { BarState } from './FilterBar'
 import type { HistoryCtx } from './RecordHistory'
 import { RecordView, resolveRecord } from './RecordView'
+import { RelatedEditCtx } from './RelatedRecords'
 import { startLive } from './live'
 import { filterMatches } from './filter-core'
 import { NavCtx } from './navctx'
@@ -56,7 +57,8 @@ function RecordModal({ row, cols, block, views, onClose, editing, history, at, c
             {ownClose && <button type="button" onClick={onClose} aria-label="Close">✕</button>}
           </header>
         ) : null}
-        <RecordView row={row} cols={cols} layout={r.layout} block={r.block} editing={editing} history={history} onClose={ownClose ? undefined : onClose} />
+        {/* keyed by the record: stepping to the next one starts its lists, chips and popups on top afresh */}
+        <RecordView key={String(row[cols.find((c) => c.pk)?.title ?? ''] ?? '')} row={row} cols={cols} layout={r.layout} block={r.block} editing={editing} history={history} onClose={ownClose ? undefined : onClose} />
       </div>
     </div>
   )
@@ -234,9 +236,13 @@ function KnownLiveBlock({ block, pageName, popupViews, edit, onRows, getRows }: 
       onDragLeave={edit ? () => setOver(false) : undefined}
       onDrop={edit ? (e) => { e.preventDefault(); setOver(false); edit.onDropOn() } : undefined}>
       <BlockCss block={block} />
-      {open && <RecordModal row={open} cols={cols} block={block} views={popupViews} onClose={() => setOpen(undefined)} editing={popupEditing}
-        at={openAt} count={shown.length} onStep={step}
-        history={{ appId: ctx.appId ?? null, block, recordKey: keyField ? open[keyField] : undefined, version: JSON.stringify(open) }} />}
+      {open && (
+        <RelatedEditCtx.Provider value={{ blockId: block.id, allowed }}>
+          <RecordModal row={open} cols={cols} block={block} views={popupViews} onClose={() => setOpen(undefined)} editing={popupEditing}
+            at={openAt} count={shown.length} onStep={step}
+            history={{ appId: ctx.appId ?? null, block, recordKey: keyField ? open[keyField] : undefined, version: JSON.stringify(open) }} />
+        </RelatedEditCtx.Provider>
+      )}
       {(edit || (!bare && block.title)) && (
         <header draggable={!!edit} onDragStart={edit?.onDragStart} onDragEnd={edit?.onDragEnd} title={edit ? 'Drag to move this element' : undefined}>
           <span>{edit ? '⋮⋮' : ''}{!bare && <> {block.title}</>}</span>

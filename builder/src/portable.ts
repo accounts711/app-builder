@@ -142,10 +142,37 @@ export function rewriteRefs(layout: AppLayout, rw: Rewriter): AppLayout {
   const each = (list: unknown, fn: (o: Obj) => void) => { if (Array.isArray(list)) list.forEach((x) => isObj(x) && fn(x)) }
   // a record button may name an n8n connection, or (adding extra days) a database table
   const button = (a: Obj) => { n8n(a); if (isObj(a.copy)) db(a.copy.days) }
+  // a "Related records" list in a record layout names the table each step leads to, on the connection of the table the popup
+  // shows (`conn`: its id before this rewrite). Saved popup layouts take the connection of the first element that uses them.
+  const viewConn = new Map<string, string | undefined>()
+  const related = (rec: unknown, conn: string | undefined) => {
+    if (!isObj(rec) || !rw.table) return
+    each(rec.items, (it) => {
+      if (it.kind !== 'related' || !isObj(it.related) || !Array.isArray(it.related.paths)) return
+      for (const path of it.related.paths) if (Array.isArray(path)) for (const hop of path) {
+        if (!isObj(hop) || typeof hop.tableId !== 'string') continue
+        const n = rw.table!(conn, hop.tableId); if (n === undefined) delete hop.tableId; else hop.tableId = n
+      }
+      // the saved layout its rows open on top shows the same tables' records: it takes this connection
+      const rv = it.related.recordViewId
+      if (typeof rv === 'string' && viewIds.has(rv) && !viewConn.has(rv)) viewConn.set(rv, conn)
+    })
+  }
+  const viewIds = new Set((Array.isArray(L.popupViews) ? L.popupViews : []).filter(isObj).map((v) => v.id))
+  // a saved layout that no longer exists: the holder's own layout is the one its popup shows
+  const holder = (h: Obj, conn: string | undefined) => {
+    if (typeof h.recordViewId === 'string' && viewIds.has(h.recordViewId)) { if (!viewConn.has(h.recordViewId)) viewConn.set(h.recordViewId, conn) }
+    else related(h.record, conn)
+  }
   for (const p of Array.isArray(L.pages) ? L.pages : []) {
     if (isObj(p?.portal)) n8n(p.portal)
     for (const b of Array.isArray(p?.blocks) ? p.blocks : []) {
       if (!isObj(b)) continue
+      const bc: Obj = isObj(b.config) ? b.config : {}
+      holder(bc, typeof b.connectionId === 'string' ? b.connectionId : undefined)
+      for (const s of [...(Array.isArray(bc.calendar?.sources) ? bc.calendar.sources : []), ...(Array.isArray(bc.review?.sources) ? bc.review.sources : [])]) {
+        if (isObj(s)) holder(s, typeof s.connectionId === 'string' ? s.connectionId : undefined)
+      }
       db(b)
       const c: Obj = isObj(b.config) ? b.config : {}
       each(c.actions, button)
@@ -157,7 +184,14 @@ export function rewriteRefs(layout: AppLayout, rw: Rewriter): AppLayout {
       each(c.review?.sources, (s) => each(s.actions, button))
     }
   }
-  each(L.popupViews, (v) => each(v.actions, button))
+  // saved layouts, each once: first those reached (directly or from another one's rows, in any order), then the rest
+  const done = new Set<unknown>()
+  const views: Obj[] = (Array.isArray(L.popupViews) ? L.popupViews : []).filter(isObj)
+  for (let more = true; more;) {
+    more = false
+    for (const v of views) if (!done.has(v) && viewConn.has(v.id)) { done.add(v); more = true; related(v.layout, viewConn.get(v.id)) }
+  }
+  for (const v of views) { if (!done.has(v)) related(v.layout, undefined); each(v.actions, button) }
   return L as AppLayout
 }
 

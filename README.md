@@ -715,6 +715,31 @@ to take it out; removing a box keeps what was in it. On the right, every field, 
 (outline, card with shadow, colour bar left or on top, pill) and where it sits in a tall cell. **Undo / Redo** (⌘Z / ⌘⇧Z),
 Delete removes, arrow keys move, ⌘D duplicates design elements. Layouts made before keep looking the same.
 
+**Related records** (in **＋ Design elements**) puts a small table of another table's records in the popup, such as an event's
+attendees. On the right, choose **Which records** by following link fields from this record. One step reaches records linked to
+this one (a listing's *Attendees*). Two steps reach records linked to those (a session's *Listings*, then their *Attendees*).
+**+ Another path** lists several tables together; a session linked to nine listing tables can list the attendees of all of
+them, and a field shows wherever a table has it. Then tick the **Columns** (in the order you want them), and optionally:
+- a **Name above the list** and **Show how many** ("Attendees (12)");
+- **Sort by** and **Only rows where** (e.g. Ticket Status is not Cancelled);
+- **Most rows shown** (200 unless you change it);
+- what **Clicking a row opens**: a saved popup layout, or all of that record's fields, on top of this popup;
+- **People can change right in the list**: plain fields, such as a *Checked In* tick box that changes with one click. Only
+  people who may edit in this popup (its Editing section) can, and only on the records in the list. The server follows the
+  links again to check that each change is on one of them.
+
+People who can open the popup can read the tables its steps lead to. Related lists need a NocoDB connection. Each step
+follows at most 200 linked records. Set **Popup width: Wide** in the record popup layout section to give the table room
+(about 760px instead of 480px).
+
+**Link fields in popups** show the linked records' names as chips instead of NocoDB's count. Clicking a chip opens that record
+on top of the popup. Someone who may not read the table a link leads to sees the names only, and cannot open those records.
+
+**Dates with times** read like "Sat 19 Dec 2026, 12:00" in grids, popups, kanban and gallery cards, calendar details and
+`{Field}` text, never the raw "2026-12-19 12:00:00+00:00". They are shown in each screen's own time zone, the same one the
+calendar and the editors use, so in Ireland that is Europe/Dublin with summer time. A value saved without a zone shows the
+clock time it says. Values are only shown this way, never saved like it, and a grid's search box finds either form.
+
 
 **n8n buttons:** paste a webhook URL, name the button, done. Buttons can be a column in a grid (first or last), live in
 record popups, or on **Kanban / Gallery cards**, or be a **Button block** you drag anywhere on the page. A page button can send the rows currently shown

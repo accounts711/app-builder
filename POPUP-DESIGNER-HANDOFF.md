@@ -25,6 +25,8 @@ Goal: make a record popup look clean and grouped, using the app builder's own de
    field outside the box to take it out.
 4. **Highlight a few values:** a number or total → *Big number* (it grows to 2 rows); a status → *Pill*; a key date → *Soft blue*;
    a warning or instruction → `＋ Design elements` → *Note*.
+   A list of another table's records (attendees of an event) → `＋ Design elements` → *Related records*, then on the right
+   pick the link field(s) to follow and tick the columns; set the section's *Popup width* to *Wide* for room.
 5. Labels: in `＋ Colours and styling`, **AA** makes small-caps labels (looks tidy in cards). Keep colours to 1–2 accents.
 6. Leave out system fields and empty/rarely-used fields; put long text fields full width (12) and 2–3 rows tall.
 7. **Save layout**, then the top bar **Preview** → click a record to check the real popup (scroll it). Then **Publish**.

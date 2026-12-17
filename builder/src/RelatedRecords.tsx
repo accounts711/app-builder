@@ -1,0 +1,359 @@
+// "Related records" in a popup (a small table of the rows of another table that belong to this record), the records of a link
+// field as clickable chips, and the popup that opens on top when one of them is clicked.
+import { createContext, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import type { SyntheticEvent } from 'react'
+import { createPortal } from 'react-dom'
+import { updateRelatedRecord } from './api'
+import { ConnContext } from './attachments'
+import { showText } from './data'
+import { CellEditor, EditCtx, isEditableType } from './editing'
+import { FiltersEditor } from './FilterEditor'
+import { notify } from './n8n'
+import { getColumns, getLinked, getRecord } from './nocodb'
+import { RecordView, linkText } from './RecordView'
+import { RELATED_LIMIT, cleanPaths, isLinkCol, loadRelated, pathTables } from './related-core'
+import type { RelatedRow } from './related-core'
+import type { Block, ColumnMeta, NcRecord, PopupView, RecordItem, RecordLayout, RelatedHop, RelatedSetup } from './types'
+
+/** The app's saved popup layouts, for rows and chips that open a record on top. */
+export const PopupViewsCtx = createContext<PopupView[]>([])
+/**
+ * Where a popup's edits go and whether this person may edit in it. A "Related records" list lets people change the fields it
+ * allows (e.g. Checked In) only where they may edit the popup it is in; the server checks it all again.
+ */
+export const RelatedEditCtx = createContext<{ blockId?: string; sourceId?: string; allowed?: boolean }>({})
+
+const columnsOf = (conn?: string) => (t: string) => getColumns(t, conn)
+
+/** Text for a value in the list: linked records by name, dates with times written out, ticks as ✓. */
+function cellOf(v: unknown, col?: ColumnMeta): string {
+  if (col?.uidt === 'Checkbox') return v === true || v === 1 || v === 'true' ? '✓' : ''
+  if (Array.isArray(v) || (v && typeof v === 'object')) return linkText(v)
+  return showText(v, col)
+}
+
+/** The popups open on top, newest last: only the top one answers the keyboard. */
+const layers: object[] = []
+
+/**
+ * A record of another table in a popup on top of this one: its saved popup layout if one is chosen, else all its fields. The
+ * record is read fresh (rows in a list carry only the fields shown). Read only: buttons and editing stay in that table's own
+ * pages, and lists inside it cannot be changed. It is drawn at the end of the page (a portal), and clicks and keys in it never
+ * reach the popup underneath (which would otherwise start editing a value, or step to the next record).
+ */
+export function StackedRecord({ tableId, recordKey, viewId, onClose }: { tableId: string; recordKey: unknown; viewId?: string; onClose: () => void }) {
+  const conn = useContext(ConnContext)
+  const views = useContext(PopupViewsCtx)
+  const [state, setState] = useState<{ row?: NcRecord; cols?: ColumnMeta[]; err?: string }>({})
+  useEffect(() => {
+    let on = true
+    setState({})
+    Promise.all([getColumns(tableId, conn), getRecord(tableId, recordKey, conn)])
+      .then(([cols, row]) => on && setState({ cols, row }))
+      .catch((e: Error) => on && setState({ err: /403|access/i.test(e.message) ? 'You cannot open these records here.' : e.message }))
+    return () => { on = false }
+  }, [tableId, recordKey, conn])
+  const close = useRef(onClose)
+  close.current = onClose
+  useEffect(() => {
+    const me = {}
+    layers.push(me)
+    const k = (e: KeyboardEvent) => {
+      if (layers[layers.length - 1] !== me || document.querySelector('.lightbox')) return // a picture viewer or a higher popup answers first
+      if (e.key === 'Escape') { e.stopImmediatePropagation(); e.preventDefault(); close.current() }
+      else if (e.key === 'ArrowLeft' || e.key === 'ArrowRight') e.stopImmediatePropagation() // not "next record" in the popup underneath
+    }
+    window.addEventListener('keydown', k, true)
+    return () => { window.removeEventListener('keydown', k, true); layers.splice(layers.indexOf(me), 1) }
+  }, [])
+  const view = viewId ? views.find((v) => v.id === viewId) : undefined
+  const layout: RecordLayout | undefined = view?.layout
+  const block: Block = { id: `rel-${tableId}`, type: 'grid', title: '', span: 12, tableId, connectionId: conn, config: { actions: [] } }
+  const stop = (e: SyntheticEvent) => e.stopPropagation()
+  // drawn inside the app's themed frame (its colours, fonts and dark mode), at its end
+  const anchor = useRef<HTMLSpanElement>(null)
+  const [host, setHost] = useState<Element>()
+  useLayoutEffect(() => setHost(anchor.current?.closest('.themed') ?? document.body), [])
+  if (!host) return <span ref={anchor} hidden />
+  return createPortal(
+    <div className="modal-bg stacked" onClick={(e) => { e.stopPropagation(); onClose() }} onDoubleClick={stop} onKeyDown={stop} onPointerDown={stop}>
+      <div className="modal" onClick={stop}>
+        <RelatedEditCtx.Provider value={{}}>
+          {state.err ? (
+            <><header><b>Record</b><button type="button" onClick={onClose} aria-label="Close">✕</button></header><p className="err">{state.err}</p></>
+          ) : !state.row || !state.cols ? (
+            <><header><b>Loading…</b><button type="button" onClick={onClose} aria-label="Close">✕</button></header></>
+          ) : (
+            <RecordView row={state.row} cols={state.cols} layout={layout ?? { titleField: state.cols.find((c) => !c.pk)?.title }} block={block} onClose={onClose} />
+          )}
+        </RelatedEditCtx.Provider>
+      </div>
+    </div>,
+    host,
+  )
+}
+
+/**
+ * A link field's records as chips (NocoDB gives a "many" link as a count): their names, read when the popup opens. A click opens
+ * the record on top. A link to one record shows its name straight away.
+ */
+export function LinkChips({ row, col, block }: { row: NcRecord; col: ColumnMeta; block?: Block }) {
+  const conn = useContext(ConnContext)
+  const v = row[col.title]
+  const tableId = block?.tableId
+  const [cols, setCols] = useState<ColumnMeta[]>()
+  const pkField = cols?.find((c) => c.pk)?.title
+  useEffect(() => { if (tableId) getColumns(tableId, conn).then(setCols, () => setCols([])) }, [tableId, conn])
+  const parentKey = pkField ? row[pkField] : undefined
+  const given = Array.isArray(v) ? (v as unknown[]) : v && typeof v === 'object' ? [v] : undefined
+  const count = typeof v === 'number' ? v : typeof v === 'string' && /^\d+$/.test(v) ? Number(v) : undefined
+  const [list, setList] = useState<NcRecord[]>()
+  const [err, setErr] = useState('')
+  const [open, setOpen] = useState<unknown>()
+  // the linked table's key field (when this person may read that table; else NocoDB's usual Id / id)
+  const [targetPk, setTargetPk] = useState<string>()
+  useEffect(() => { setTargetPk(undefined); if (col.linkTo) getColumns(col.linkTo, conn).then((c) => setTargetPk(c.find((x) => x.pk)?.title), () => {}) }, [col.linkTo, conn])
+  useEffect(() => {
+    setList(undefined); setErr('')
+    if (given || !count || !tableId || !col.id || parentKey == null) return
+    let on = true
+    getLinked(tableId, col.id, parentKey, { limit: 50, conn }).then((l) => on && setList(l), (e: Error) => on && setErr(e.message))
+    return () => { on = false }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [tableId, col.id, String(parentKey), count, conn])
+  const records = (given as NcRecord[] | undefined) ?? list
+  if (!records) return <>{err ? <span className="hint" title={err}>{count} linked</span> : count ? <span className="hint">{count} linked…</span> : '—'}</>
+  if (!records.length) return <>—</>
+  const keyOf = (r: NcRecord) => (targetPk && r[targetPk] != null ? r[targetPk] : r.Id ?? r.id)
+  return (
+    <span className="link-chips">
+      {records.map((r, i) => {
+        const k = r && typeof r === 'object' ? keyOf(r) : undefined
+        const name = linkText(r) || `Record ${i + 1}`
+        return col.linkTo && k != null
+          ? <button key={i} type="button" className="link-chip" onClick={(e) => { e.stopPropagation(); setOpen(k) }} onDoubleClick={(e) => e.stopPropagation()} onKeyDown={(e) => e.stopPropagation()} title="Open this record">{name}</button>
+          : <span key={i} className="link-chip">{name}</span>
+      })}
+      {count && count > records.length ? <small className="hint">+{count - records.length} more</small> : null}
+      {open !== undefined && col.linkTo && <StackedRecord tableId={col.linkTo} recordKey={open} onClose={() => setOpen(undefined)} />}
+    </span>
+  )
+}
+
+/** The fields of a related list's tables that people may change right in it: plain values only (not links, pictures or keys). */
+export const relatedEditable = (c?: ColumnMeta) => !!c && isEditableType(c) && !isLinkCol(c) && c.uidt !== 'Attachment'
+
+/** The list itself, in the popup (and the editor's preview, which shows it read only). */
+export function RelatedList({ it, row, cols, block, preview }: { it: RecordItem; row: NcRecord; cols: ColumnMeta[]; block?: Block; preview?: boolean }) {
+  const r = it.related
+  const conn = useContext(ConnContext)
+  const edit = useContext(RelatedEditCtx)
+  const app = useContext(EditCtx)
+  const tableId = block?.tableId
+  const pk = cols.find((c) => c.pk)?.title
+  const parentKey = pk ? row[pk] : undefined
+  const [state, setState] = useState<{ rows: RelatedRow[]; total: number; problems: string[]; truncated: boolean; err?: string; loading: boolean }>({ rows: [], total: 0, problems: [], truncated: false, loading: true })
+  const [open, setOpen] = useState<RelatedRow>()
+  const [ed, setEd] = useState<{ key: string; field: string }>()
+  const setup = JSON.stringify(r ?? {})
+  const which = `${tableId}|${String(parentKey)}|${setup}`
+  const shownFor = useRef(which)
+  useEffect(() => {
+    if (!r || !tableId || parentKey == null || !cleanPaths(r).length) { setState({ rows: [], total: 0, problems: [], truncated: false, loading: false }); return }
+    let on = true
+    const fresh = shownFor.current !== which
+    shownFor.current = which
+    setState((s) => (fresh ? { rows: [], total: 0, problems: [], truncated: false, loading: true } : { ...s, loading: true }))
+    setEd(undefined)
+    loadRelated(tableId, parentKey, r, { columns: columnsOf(conn), linked: (t, c, k, fields) => getLinked(t, c, k, { fields, conn, limit: 1000 }) })
+      .then((res) => on && setState({ ...res, loading: false }), (e: Error) => on && setState({ rows: [], total: 0, problems: [], truncated: false, err: e.message, loading: false }))
+    return () => { on = false }
+    // `row` itself: a live update of the record reads the list again
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [setup, tableId, String(parentKey), conn, row])
+  if (!r) return null
+  const fields = r.fields ?? []
+  const paths = cleanPaths(r)
+  const canEdit = !preview && !!edit.allowed && app.appId != null && !!edit.blockId && (r.editFields?.length ?? 0) > 0
+  const save = async (x: RelatedRow, field: string, value: unknown) => {
+    setEd(undefined)
+    try {
+      const res = await updateRelatedRecord(app.appId!, { blockId: edit.blockId!, sourceId: edit.sourceId }, { itemId: it.id, parentKey, tableId: x.tableId }, x.key, { [field]: value })
+      setState((s) => ({ ...s, rows: s.rows.map((y) => (y === x ? { ...y, row: { ...y.row, ...res.row } } : y)) }))
+    } catch (e) { notify((e as Error).message, 'error') }
+  }
+  const title = r.title ?? ''
+  return (
+    <div className="rel-list">
+      {(title || r.showCount) && <div className="rel-title">{title}{r.showCount && !state.loading && <small> ({state.total})</small>}</div>}
+      {!paths.length ? <p className="hint">Choose which link fields to follow (in the designer).</p>
+        : !fields.length ? <p className="hint">Choose the columns to show (in the designer).</p>
+        : state.err ? <p className="err">{state.err}</p>
+        : (
+          <div className="rel-scroll">
+            <table className="rel-table">
+              <thead><tr>{fields.map((f) => <th key={f}>{f}</th>)}</tr></thead>
+              <tbody>
+                {state.rows.map((x) => (
+                  <tr key={`${x.tableId}|${String(x.key)}`} onClick={() => !ed && setOpen(x)} title="Open this record">
+                    {fields.map((f) => {
+                      const col = x.cols.find((c) => c.title === f)
+                      const can = canEdit && !!r.editFields?.includes(f) && relatedEditable(col)
+                      const v = x.row[f]
+                      if (can && col!.uidt === 'Checkbox') {
+                        const on = v === true || v === 1 || v === 'true'
+                        return <td key={f} className="rel-check" onClick={(e) => e.stopPropagation()}><input type="checkbox" checked={on} aria-label={f} onChange={() => save(x, f, !on)} /></td>
+                      }
+                      const me = ed && ed.key === `${x.tableId}|${String(x.key)}` && ed.field === f
+                      if (can && me) return <td key={f} className="editing" onClick={(e) => e.stopPropagation()}><CellEditor col={col!} value={v} onCancel={() => setEd(undefined)} onCommit={(nv) => save(x, f, nv)} /></td>
+                      return (
+                        <td key={f} className={can ? 'ed-cell' : undefined} title={can ? 'Double-click to edit' : undefined}
+                          onDoubleClick={can ? (e) => { e.stopPropagation(); setEd({ key: `${x.tableId}|${String(x.key)}`, field: f }) } : undefined}>
+                          {cellOf(v, col)}
+                        </td>
+                      )
+                    })}
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+            {state.loading && !state.rows.length && <p className="hint">Loading…</p>}
+            {!state.loading && !state.rows.length && !state.problems.length && <p className="hint">{preview && parentKey == null ? 'Rows appear here for a real record.' : 'None yet.'}</p>}
+            {state.total > state.rows.length && <p className="hint">Showing {state.rows.length} of {state.total}.</p>}
+            {state.truncated && <p className="hint">Only the first 200 linked records at each step were followed.</p>}
+          </div>
+        )}
+      {state.problems.map((p) => <p key={p} className="hint warn">{p}</p>)}
+      {open && <StackedRecord tableId={open.tableId} recordKey={open.key} viewId={r.recordViewId} onClose={() => setOpen(undefined)} />}
+    </div>
+  )
+}
+
+/** Link fields of a table, for choosing the steps of a path. */
+function useLinkFields(tableId: string | undefined, conn?: string) {
+  const [cols, setCols] = useState<ColumnMeta[]>()
+  useEffect(() => { setCols(undefined); if (tableId) getColumns(tableId, conn).then(setCols, () => setCols([])) }, [tableId, conn])
+  return cols
+}
+
+/** One path: a chain of link fields, each chosen from the table the step before leads to. */
+function PathPicker({ rootTable, path, conn, onChange, onRemove }: { rootTable: string; path: RelatedHop[]; conn?: string; onChange: (p: RelatedHop[]) => void; onRemove: () => void }) {
+  const tables = [rootTable, ...path.map((h) => h.tableId)]
+  return (
+    <div className="rel-path">
+      {[...path, undefined].slice(0, 3).map((hop, i) => (
+        <HopSelect key={i} tableId={tables[i]} conn={conn} value={hop?.linkField} first={i === 0}
+          onChange={async (lf) => {
+            const next = lf ? [...path.slice(0, i), { linkField: lf }] : path.slice(0, i)
+            onChange(await pathTables(rootTable, next, columnsOf(conn)))
+          }} />
+      ))}
+      <button type="button" className="x" onClick={onRemove} aria-label="Remove this path" title="Remove this path">✕</button>
+    </div>
+  )
+}
+
+function HopSelect({ tableId, conn, value, first, onChange }: { tableId?: string; conn?: string; value?: string; first: boolean; onChange: (lf?: string) => void }) {
+  const cols = useLinkFields(tableId, conn)
+  if (!tableId) return null
+  const links = (cols ?? []).filter(isLinkCol)
+  if (cols && !links.length && !value) return first ? <small className="hint">This table has no link fields.</small> : null
+  return (
+    <>
+      {!first && <span className="rel-arrow">→</span>}
+      <select value={value ?? ''} onChange={(e) => onChange(e.target.value || undefined)} aria-label={first ? 'Link field' : 'Then the link field'}>
+        <option value="">{first ? '— choose a link field —' : '(stop here)'}</option>
+        {value && !links.some((c) => c.title === value) && <option value={value}>{value} (not a link field now)</option>}
+        {links.map((c) => <option key={c.title} value={c.title}>{c.title}</option>)}
+      </select>
+    </>
+  )
+}
+
+/** The builder's settings for a "Related records" element (in the popup designer's side panel). */
+export function RelatedSetupPanel({ it, rootTable, conn, popupViews, onChange }: { it: RecordItem; rootTable?: string; conn?: string; popupViews: PopupView[]; onChange: (r: RelatedSetup) => void }) {
+  const r: RelatedSetup = it.related ?? { paths: [], fields: [] }
+  // fields people may change are always among the columns shown (a column taken off stops being changeable)
+  const set = (p: Partial<RelatedSetup>) => {
+    const n = { ...r, ...p }
+    const ed = n.editFields?.filter((f) => (n.fields ?? []).includes(f))
+    onChange({ ...n, editFields: ed?.length ? ed : undefined })
+  }
+  // the tables the paths end in: their fields are the ones that can be shown (a field shows wherever a table has it)
+  const ends = useMemo(() => [...new Set(cleanPaths(r).map((p) => p[p.length - 1].tableId).filter((t): t is string => !!t))], [r])
+  const [endCols, setEndCols] = useState<ColumnMeta[]>([])
+  useEffect(() => {
+    let on = true
+    Promise.all(ends.map((t) => getColumns(t, conn).catch(() => [] as ColumnMeta[]))).then((lists) => {
+      if (!on) return
+      const seen = new Map<string, ColumnMeta>()
+      for (const l of lists) for (const c of l) if (!seen.has(c.title)) seen.set(c.title, c)
+      setEndCols([...seen.values()])
+    })
+    return () => { on = false }
+  }, [ends.join('|'), conn]) // eslint-disable-line react-hooks/exhaustive-deps
+  if (!rootTable) return <small className="hint">Choose the block's table first.</small>
+  const shown = r.fields ?? []
+  const toggle = (list: string[], f: string, on: boolean) => (on ? [...list.filter((x) => x !== f), f] : list.filter((x) => x !== f))
+  const choosable = endCols.filter((c) => !c.pk || shown.includes(c.title))
+  const missing = shown.filter((f) => endCols.length > 0 && !endCols.some((c) => c.title === f))
+  return (
+    <div className="stack rel-setup">
+      <label>Name above the list<input value={r.title ?? ''} placeholder="e.g. Attendees" onChange={(e) => set({ title: e.target.value || undefined })} /></label>
+      <label className="check"><input type="checkbox" checked={!!r.showCount} onChange={(e) => set({ showCount: e.target.checked || undefined })} />Show how many, e.g. “Attendees (12)”</label>
+      <fieldset><legend>Which records</legend>
+        <small className="hint">Follow link fields from this record. Two steps reach records linked to the linked ones (a session's listings, then their attendees). Add more paths to list several tables together.</small>
+        {(r.paths ?? []).map((p, i) => (
+          <PathPicker key={i} rootTable={rootTable} path={p} conn={conn}
+            onChange={(np) => set({ paths: r.paths.map((x, j) => (j === i ? np : x)) })}
+            onRemove={() => set({ paths: r.paths.filter((_, j) => j !== i) })} />
+        ))}
+        <button type="button" onClick={() => set({ paths: [...(r.paths ?? []), []] })}>+ {r.paths?.length ? 'Another path' : 'Choose a path'}</button>
+      </fieldset>
+      {ends.length > 0 && (
+        <fieldset><legend>Columns (in the order ticked)</legend>
+          {missing.map((f) => <label key={f} className="check"><input type="checkbox" checked onChange={() => set({ fields: shown.filter((x) => x !== f) })} />{f} <small className="hint">(not in these tables now)</small></label>)}
+          {choosable.map((c) => <label key={c.title} className="check"><input type="checkbox" checked={shown.includes(c.title)} onChange={(e) => set({ fields: toggle(shown, c.title, e.target.checked), editFields: e.target.checked ? r.editFields : r.editFields?.filter((x) => x !== c.title) })} />{c.title}</label>)}
+        </fieldset>
+      )}
+      {ends.length > 0 && (
+        <>
+          <div className="frow">
+            <label>Sort by
+              <select value={r.sort?.[0]?.field ?? ''} onChange={(e) => set({ sort: e.target.value ? [{ field: e.target.value, dir: r.sort?.[0]?.dir ?? 'asc' }] : undefined })}>
+                <option value="">— as linked —</option>
+                {endCols.map((c) => <option key={c.title}>{c.title}</option>)}
+              </select>
+            </label>
+            {r.sort?.[0] && (
+              <label>Order
+                <select value={r.sort[0].dir} onChange={(e) => set({ sort: [{ ...r.sort![0], dir: e.target.value as 'asc' | 'desc' }] })}>
+                  <option value="asc">A → Z, 1 → 9</option><option value="desc">Z → A, 9 → 1</option>
+                </select>
+              </label>
+            )}
+          </div>
+          <FiltersEditor filters={r.filters ?? []} columns={endCols} onChange={(f) => set({ filters: f.length ? f : undefined })} legend="Only rows where (all must match)" hint="e.g. Ticket Status is not Cancelled." />
+          <label>Most rows shown
+            <input type="number" min={1} max={1000} value={r.limit ?? RELATED_LIMIT} onChange={(e) => set({ limit: Math.max(1, Math.min(1000, +e.target.value || RELATED_LIMIT)) })} />
+          </label>
+          <label>Clicking a row opens
+            <select value={r.recordViewId ?? ''} onChange={(e) => set({ recordViewId: e.target.value || undefined })}>
+              <option value="">All its fields</option>
+              {popupViews.map((v) => <option key={v.id} value={v.id}>Saved: {v.name}</option>)}
+            </select>
+          </label>
+          {shown.some((f) => relatedEditable(endCols.find((c) => c.title === f))) && (
+            <fieldset><legend>People can change right in the list</legend>
+              <small className="hint">Only people who may edit in this popup (its block's or table's Editing section), only on records in this list. A tick box changes with one click.</small>
+              {shown.filter((f) => relatedEditable(endCols.find((c) => c.title === f))).map((f) => (
+                <label key={f} className="check"><input type="checkbox" checked={!!r.editFields?.includes(f)} onChange={(e) => set({ editFields: (() => { const n = toggle(r.editFields ?? [], f, e.target.checked); return n.length ? n : undefined })() })} />{f}</label>
+              ))}
+            </fieldset>
+          )}
+        </>
+      )}
+      <small className="hint">Needs a NocoDB connection. People who use the app can read the tables these steps lead to.</small>
+    </div>
+  )
+}

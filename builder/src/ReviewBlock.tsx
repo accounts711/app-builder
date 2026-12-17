@@ -11,6 +11,7 @@ import { applyBar, emptyBar, FilterBar } from './FilterBar'
 import type { BarState } from './FilterBar'
 import type { HistoryCtx } from './RecordHistory'
 import { RecordView, resolveRecord } from './RecordView'
+import { RelatedEditCtx } from './RelatedRecords'
 import { Badge } from './review-icons'
 import { badgeStates, clampLimit, mergeColumns, rowKey, searchText, subtitlesOf, titleOf } from './review-core'
 import type { Block, ColumnMeta, NcRecord, PopupView, ReviewSource } from './types'
@@ -231,8 +232,8 @@ export function ReviewBlock({ block, popupViews }: { block: Block; popupViews: P
 
       <div className={'rv-detail' + (histShown ? ' with-hist' : '')}>
         <div className="rv-dmain">
-          {current ? <ActionCtx.Provider value={actionScope(current)}><Detail key={current.key} item={current} views={popupViews} editing={editFor(current)} pos={pos} total={items.length} labels={showBadgeLabels}
-            onPrev={() => go(-1)} onNext={() => go(1)} historyCtx={historyFor(current)} history={block.config.history ? { open: histShown, toggle: () => setHistOpen(!histShown) } : undefined} /></ActionCtx.Provider> : <div className="empty">Choose a record on the left.</div>}
+          {current ? <ActionCtx.Provider value={actionScope(current)}><RelatedEditCtx.Provider value={{ blockId: block.id, sourceId: current.src.id, allowed: ctx.appId != null && canEditBlock(sourceAsBlock(block, current.src), ctx.role, ctx.user) }}><Detail key={current.key} item={current} views={popupViews} editing={editFor(current)} pos={pos} total={items.length} labels={showBadgeLabels}
+            onPrev={() => go(-1)} onNext={() => go(1)} historyCtx={historyFor(current)} history={block.config.history ? { open: histShown, toggle: () => setHistOpen(!histShown) } : undefined} /></RelatedEditCtx.Provider></ActionCtx.Provider> : <div className="empty">Choose a record on the left.</div>}
         </div>
         {histShown && current && (
           <RecordHistory ctx={{ ...historyFor(current), from: 'panel' }} onClose={() => setHistOpen(false)} />

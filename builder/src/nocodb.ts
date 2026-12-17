@@ -1,6 +1,6 @@
 import { errorText, getBaseIds } from './api'
 import { firstImage } from './attachments'
-import { DEMO, demoColumns, demoRows, demoTables, demoViewFilter } from './demo'
+import { DEMO, demoColumns, demoLinked, demoRows, demoTables, demoViewFilter } from './demo'
 import { filterMatches, filtersWhere, markDateFilters } from './filter-core'
 import type { ColumnMeta, Filter, NcRecord, Sort, TableMeta, ViewMeta } from './types'
 import { parseWhere, whereFields, whereMatches } from './where'
@@ -15,6 +15,15 @@ async function req<T>(path: string, conn?: string): Promise<T> {
   if (r.status === 401) { window.dispatchEvent(new Event('app-signed-out')); throw new Error('Signed out') }
   if (!r.ok) throw new Error(await errorText(r, 'NocoDB'))
   return r.json() as Promise<T>
+}
+
+/** Like req, but an empty answer (or null) is undefined instead of an error. */
+async function reqMaybe<T>(path: string, conn?: string): Promise<T | undefined> {
+  const r = await fetch(nocoPrefix(conn) + path)
+  if (r.status === 401) { window.dispatchEvent(new Event('app-signed-out')); throw new Error('Signed out') }
+  if (!r.ok) throw new Error(await errorText(r, 'NocoDB'))
+  const t = (await r.text()).trim()
+  return t && t !== 'null' ? (JSON.parse(t) as T) : undefined
 }
 
 // Caches are dropped when connections change in Settings.
@@ -184,6 +193,40 @@ export async function getRecords(tableId: string, limit = 200, opts: QueryOpts =
     offset += page
   }
   return out
+}
+
+/**
+ * The records one record is linked to through a link field (NocoDB's links API), with the fields named (none = NocoDB's choice:
+ * the key and the display name). Read a page at a time, at most `limit` records.
+ */
+export async function getLinked(tableId: string, linkColId: string, key: unknown, opts: { fields?: string[]; limit?: number; conn?: string } = {}): Promise<NcRecord[]> {
+  const limit = opts.limit ?? 1000
+  if (DEMO) return demoLinked(linkColId, key, opts.fields).slice(0, limit)
+  const out: NcRecord[] = []
+  const base = `/api/v2/tables/${encodeURIComponent(tableId)}/links/${encodeURIComponent(linkColId)}/records/${encodeURIComponent(String(key))}`
+  const fields = opts.fields?.length ? `&fields=${encodeURIComponent(opts.fields.join(','))}` : ''
+  let offset = 0
+  while (out.length < limit) {
+    const page = Math.min(100, limit - out.length)
+    const res = await reqMaybe<{ list?: NcRecord[]; pageInfo?: { isLastPage?: boolean } } | NcRecord>(`${base}?limit=${page}&offset=${offset}${fields}`, opts.conn)
+    if (!res) break // nothing linked (a "one" link answers with an empty body)
+    // a "one" link (belongs to) answers with the record itself, not a list
+    const list = Array.isArray((res as { list?: unknown }).list) ? (res as { list: NcRecord[] }).list : res && Object.keys(res).length ? [res as NcRecord] : []
+    out.push(...list)
+    if (!Array.isArray((res as { list?: unknown }).list) || (res as { pageInfo?: { isLastPage?: boolean } }).pageInfo?.isLastPage || list.length < page) break
+    offset += page
+  }
+  return out
+}
+
+/** One record by its key. */
+export async function getRecord(tableId: string, key: unknown, conn?: string): Promise<NcRecord> {
+  if (DEMO) {
+    const r = (demoRows[tableId] ?? []).find((x) => String(x.Id) === String(key))
+    if (!r) throw new Error('That record no longer exists.')
+    return { ...r }
+  }
+  return req<NcRecord>(`/api/v2/tables/${encodeURIComponent(tableId)}/records/${encodeURIComponent(String(key))}`, conn)
 }
 
 /** First picture of an attachment value, as a browser-loadable URL. */

@@ -7,11 +7,12 @@ import { ConnContext } from './attachments'
 import { addDays, buildEntries, CAL_PALETTE, cleanColor, dayKey, groupByDay, startOfDay, timeLabel } from './calendar'
 import type { Entry } from './calendar'
 import { canHide, displayName, perDay, startsHidden } from './calendar-core'
-import { cellText } from './data'
+import { cellText, showText } from './data'
 import { ActionCtx, canEditBlock, EditCtx, makeEditApi, sourceAsBlock } from './editing'
 import { startLive } from './live'
 import { getColumns, getRecords, getSignature } from './nocodb'
 import { RecordView, resolveRecord } from './RecordView'
+import { RelatedEditCtx } from './RelatedRecords'
 import type { Block, CalSource, ColumnMeta, NcRecord, PopupView } from './types'
 
 type View = 'month' | 'week' | 'agenda'
@@ -47,7 +48,9 @@ function RecordModal({ entry, block, views, main, missing, scope, onClose }: {
       <div className="modal" onClick={(e) => e.stopPropagation()}>
         <ConnContext.Provider value={s.connectionId}>
           <ActionCtx.Provider value={scope}>
-            <RecordView row={entry.row} cols={entry.cols} layout={r.layout} block={r.block} editing={editing} onClose={onClose} sourceId={s.id} />
+            <RelatedEditCtx.Provider value={{ blockId: block.id, sourceId: s.id, allowed: ctx.appId != null && canEditBlock(sb, ctx.role, ctx.user) }}>
+              <RecordView row={entry.row} cols={entry.cols} layout={r.layout} block={r.block} editing={editing} onClose={onClose} sourceId={s.id} />
+            </RelatedEditCtx.Provider>
             {editing && <p className="cal-edit-hint">{editing.box ? 'Click a value to change it.' : 'Double-click a value to change it.'}</p>}
             {(main.length > 0 || missing) && (
               <div className="dup-linked">
@@ -144,7 +147,7 @@ export function CalendarBlock({ block, popupViews }: { block: Block; popupViews:
   const mainOf = (e: Entry): [string, string][] => {
     const field = e.src.linked?.linkField, d = hasMain(e.src) ? mains[e.src.id] : undefined
     const rec = d && field ? d.records[String(e.row[field] ?? '')] : undefined
-    return rec ? d!.fields.map((f) => [f, cellText(rec[f])]) : []
+    return rec ? d!.fields.map((f) => [f, showText(rec[f])]) : []
   }
   const mainMissing = (e: Entry) => {
     const field = e.src.linked?.linkField, d = hasMain(e.src) ? mains[e.src.id] : undefined
@@ -204,7 +207,7 @@ export function CalendarBlock({ block, popupViews }: { block: Block; popupViews:
 
   const chip = (e: Entry, day: Date, compact = false) => {
     const contL = +e.firstDay < +day, contR = +e.lastDay > +day
-    const pairs = [...(e.src.detailFields ?? []).map((f): [string, string] => [f, cellText(e.row[f])]), ...mainOf(e)].filter(([, v]) => v)
+    const pairs = [...(e.src.detailFields ?? []).map((f): [string, string] => [f, showText(e.row[f], e.cols.find((c) => c.title === f))]), ...mainOf(e)].filter(([, v]) => v)
     const detail = pairs.map(([f, v]) => `${f}: ${v}`)
     const title = [e.title, e.src.label, ...detail].join('\n')
     const pick = (ev: ReactMouseEvent) => { ev.stopPropagation(); setOpen(e) }
@@ -303,7 +306,7 @@ export function CalendarBlock({ block, popupViews }: { block: Block; popupViews:
                       <span className="cal-bar-mark" style={{ background: e.accent, ...(e.style.border ? { outline: String(e.style.border) } : {}) }} />
                       <span className="cal-atext">
                         <b>{e.title}</b>
-                        <small>{[e.src.label, timeLabel(e), ...(e.src.detailFields ?? []).map((f) => cellText(e.row[f])), ...mainOf(e).filter(([, v]) => v).map(([f, v]) => `${f}: ${v}`)].filter(Boolean).join(' · ')}</small>
+                        <small>{[e.src.label, timeLabel(e), ...(e.src.detailFields ?? []).map((f) => showText(e.row[f], e.cols.find((c) => c.title === f))), ...mainOf(e).filter(([, v]) => v).map(([f, v]) => `${f}: ${v}`)].filter(Boolean).join(' · ')}</small>
                       </span>
                     </button>
                   ))}

@@ -44,8 +44,10 @@ export function GridBlock({ block, rows, columns, onOpen, editing }: {
 
   const shown = useMemo(() => {
     const t = q.trim().toLowerCase()
-    return t ? rows.filter((r) => cols.some((k) => cellText(r[k.field]).toLowerCase().includes(t))) : rows
-  }, [rows, q, cols])
+    // what the cell shows (dates with times written out) and the value itself both match
+    const shows = (r: NcRecord, k: (typeof cols)[number]) => `${cellText(r[k.field])}\n${formatCell(r[k.field], k, columns.find((x) => x.title === k.field))}`.toLowerCase()
+    return t ? rows.filter((r) => cols.some((k) => shows(r, k).includes(t))) : rows
+  }, [rows, q, cols, columns])
   const size = s.pageSize ?? 0
   const pages = size ? Math.max(1, Math.ceil(shown.length / size)) : 1
   const pg = Math.min(page, pages - 1)
@@ -176,9 +178,9 @@ export function GridBlock({ block, rows, columns, onOpen, editing }: {
           const cellRule = hits.find((x) => !x.wholeRow && x.field === k.field)
           const raw = r[k.field]
           const pics = isAttachmentValue(raw)
-          const text = pics ? '' : formatCell(raw, k)
-          const canEd = !!editing && !!keyField && editing.can(k.field)
           const col = columns.find((x) => x.title === k.field)
+          const text = pics ? '' : formatCell(raw, k, col)
+          const canEd = !!editing && !!keyField && editing.can(k.field)
           const cid = canEd ? `${String(r[keyField!])}|${k.field}` : ''
           const isEd = canEd && !!ed && ed.key === r[keyField!] && ed.field === k.field
           return (

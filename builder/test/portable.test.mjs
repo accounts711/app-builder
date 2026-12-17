@@ -107,6 +107,43 @@ test('rewriting touches the same places that were collected, and nothing else', 
   assert.deepEqual(rewriteRefs(l, {}), l, 'an empty rewriter is a no-op')
 })
 
+test('a related records list’s step tables move with the app, on the connection of the popup’s table', () => {
+  const rel = (id, t1, t2) => ({ id, kind: 'related', x: 0, y: 0, w: 12, h: 5, related: { paths: [[{ linkField: 'L', tableId: t1 }, { linkField: 'A', tableId: t2 }]], fields: ['Name'] } })
+  const l = {
+    version: 1, name: 'x',
+    popupViews: [{ id: 'pv', name: 'Event', layout: { items: [rel('r1', 'lst', 'att')] } }],
+    pages: [{ id: 'p', name: 'P', blocks: [
+      { id: 'b1', type: 'grid', title: '', span: 12, tableId: 'ses', connectionId: 'c1', config: { recordViewId: 'pv' } },
+      { id: 'b2', type: 'grid', title: '', span: 12, tableId: 'ord', config: { record: { items: [rel('r2', 'mem', 'cls')] } } },
+    ] }],
+  }
+  const seen = []
+  const out = rewriteRefs(l, { table: (c, id) => { seen.push(`${c ?? ''}|${id}`); return id === 'cls' ? undefined : 'T-' + id } })
+  assert.deepEqual(out.popupViews[0].layout.items[0].related.paths[0].map((h) => h.tableId), ['T-lst', 'T-att'])
+  assert.deepEqual(out.pages[0].blocks[1].config.record.items[0].related.paths[0].map((h) => h.tableId), ['T-mem', undefined], 'a table with no match here is dropped')
+  assert.ok(seen.includes('c1|lst') && seen.includes('c1|att'), 'a saved layout’s steps use the connection of the element that opens it')
+  assert.ok(seen.includes('|mem'), 'the default connection')
+  assert.ok(collectRefs(l).tables.some((t) => t.id === 'att' && t.connectionId === 'c1'), 'exported with the app')
+})
+
+test('a saved layout opened only from a related list’s rows takes that list’s connection (listed in any order)', () => {
+  const rel = (id, t, view) => ({ id, kind: 'related', x: 0, y: 0, w: 12, h: 5, related: { paths: [[{ linkField: 'L', tableId: t }]], fields: ['Name'], ...(view ? { recordViewId: view } : {}) } })
+  const l = {
+    version: 1, name: 'x',
+    popupViews: [{ id: 'inner', name: 'Person', layout: { items: [rel('r2', 'ord')] } }, { id: 'outer', name: 'Event', layout: { items: [rel('r1', 'att', 'inner')] } }],
+    pages: [{ id: 'p', name: 'P', blocks: [
+      { id: 'b1', type: 'grid', title: '', span: 12, tableId: 'ses', connectionId: 'c1', config: { recordViewId: 'outer' } },
+      // a saved layout that was deleted: the block's own layout counts
+      { id: 'b2', type: 'grid', title: '', span: 12, tableId: 'x', connectionId: 'c2', config: { recordViewId: 'gone', record: { items: [rel('r3', 'own')] } } },
+    ] }],
+  }
+  const seen = []
+  rewriteRefs(l, { table: (c, id) => { seen.push(`${c ?? ''}|${id}`); return id } })
+  assert.ok(seen.includes('c1|att') && seen.includes('c1|ord'), seen.join(' '))
+  assert.ok(seen.includes('c2|own'), seen.join(' '))
+  assert.equal(seen.filter((x) => x.endsWith('|ord')).length, 1, 'each saved layout once')
+})
+
 const catalog = {
   connections: [
     { id: 'db-new', name: 'Studio DB', kind: 'database', type: 'nocodb', isDefault: true },

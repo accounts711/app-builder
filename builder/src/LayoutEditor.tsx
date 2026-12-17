@@ -6,7 +6,8 @@ import {
   isGroup, isSystemField, membersOf, moveGroup, place, presetOf, removeItem, resolve, typeIcon,
 } from './layout-core'
 import { FieldValue, PlainItem } from './RecordView'
-import type { ActionButton, Block, ColumnMeta, NcRecord, RecordItem, RecordLayout } from './types'
+import { RelatedSetupPanel } from './RelatedRecords'
+import type { ActionButton, Block, ColumnMeta, NcRecord, PopupView, RecordItem, RecordLayout } from './types'
 import './css/layout.css'
 
 export const ROW_H = 52
@@ -55,8 +56,9 @@ const DESIGN: { kind: RecordItem['kind']; icon: string; label: string; hint: str
   { kind: 'spacer', icon: '␣', label: 'Space', hint: 'Empty room', make: () => ({ kind: 'spacer', w: 12, h: 1 }) },
   { kind: 'image', icon: '🖼', label: 'Picture', hint: 'From a web address', make: () => ({ kind: 'image', w: 4, h: 3 }) },
   { kind: 'history', icon: '🕘', label: 'Edit history', hint: 'Who changed what, like a chat', make: () => ({ kind: 'history', w: 12, h: 6 }) },
+  { kind: 'related', icon: '☷', label: 'Related records', hint: 'A list from another table, e.g. attendees', make: () => ({ kind: 'related', w: 12, h: 5, related: { paths: [], fields: [], showCount: true } }) },
 ]
-const KIND_NAME: Record<RecordItem['kind'], string> = { field: 'Field', button: 'Button', text: 'Text', divider: 'Divider', image: 'Picture', history: 'Edit history', group: 'Group box', spacer: 'Space' }
+const KIND_NAME: Record<RecordItem['kind'], string> = { field: 'Field', button: 'Button', text: 'Text', divider: 'Divider', image: 'Picture', history: 'Edit history', group: 'Group box', spacer: 'Space', related: 'Related records' }
 
 /** A row of colour swatches with "none" and a custom colour. */
 function Swatches({ value, colors, onChange, label }: { value?: string; colors: string[]; onChange: (c?: string) => void; label: string }) {
@@ -78,8 +80,10 @@ function Seg<T extends string>({ value, options, onChange, label }: { value: T; 
   )
 }
 
-export function LayoutEditor({ block, columns, sample, initial, ownButtons, onSave, onCancel }: {
+export function LayoutEditor({ block, columns, sample, initial, ownButtons, popupViews = [], onSave, onCancel }: {
   block: Block; columns: ColumnMeta[]; sample?: NcRecord; initial: RecordItem[]
+  /** The app's saved popup layouts (a related list's rows can open one). */
+  popupViews?: PopupView[]
   /** Ids of the buttons this element owns (the others come from a shared layout): only these can be renamed here. */
   ownButtons?: string[]
   /** `buttons`: the buttons as they are now (labels and colours may have changed here), plus new ones placed on the layout. */
@@ -378,6 +382,11 @@ export function LayoutEditor({ block, columns, sample, initial, ownButtons, onSa
                         </>
                       ) : it.kind === 'history' ? (
                         <div className="ed-hist"><b>🕘 Edit history</b><small>Shows who changed this record and when, like a chat. Make it tall enough for a few messages.</small></div>
+                      ) : it.kind === 'related' ? (
+                        <div className="ed-hist ed-rel">
+                          <b>☷ {it.related?.title || 'Related records'}{it.related?.showCount ? ' (12)' : ''}</b>
+                          {it.related?.fields?.length ? <span className="ed-rel-cols">{it.related.fields.map((f) => <span key={f}>{f}</span>)}</span> : <small>Choose the link fields to follow and the columns in the panel on the right.</small>}
+                        </div>
                       ) : (
                         <PlainItem it={it} row={sample ?? {}} />
                       )}
@@ -443,6 +452,9 @@ export function LayoutEditor({ block, columns, sample, initial, ownButtons, onSa
                     <label className="check"><input type="checkbox" checked={!!selected.nocodb} onChange={(e) => patch(selected.id, { nocodb: e.target.checked || undefined })} />Also show changes made in NocoDB itself</label>
                     <small className="hint">Shows the email address of whoever changed it in NocoDB. NocoDB connections only. Use Settings → Test record history to check that your NocoDB allows it.</small>
                   </>
+                )}
+                {selected.kind === 'related' && (
+                  <RelatedSetupPanel it={selected} rootTable={block.tableId} conn={block.connectionId} popupViews={popupViews} onChange={(related) => patch(selected.id, { related })} />
                 )}
                 {selected.kind === 'image' && (
                   <label>Picture address (https://…)<input value={selected.url ?? ''} onChange={(e) => patch(selected.id, { url: e.target.value || undefined })} /></label>
