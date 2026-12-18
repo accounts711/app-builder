@@ -32,6 +32,25 @@ test('side photo: only picture fields are offered; sizes grow', () => {
   assert.ok(SIDE_SIZE.small < SIDE_SIZE.medium && SIDE_SIZE.medium < SIDE_SIZE.large)
 })
 
+test('side photo: attachment fields first, then web address fields, then text fields that hold picture links', () => {
+  const more = [
+    { title: 'Notes', uidt: 'LongText' }, { title: 'Pic link', uidt: 'SingleLineText' }, { title: 'Site', uidt: 'URL' },
+    ...cols, { title: 'Cover', uidt: 'Formula' }, { title: 'Count', uidt: 'Number' }, { title: 'Bad', uidt: 'SingleLineText' },
+  ]
+  // no record loaded yet: only the field types that are sure to be pictures or addresses
+  assert.deepEqual(photoFields(more), ['Photo', 'Docs', 'Site'])
+  const sample = {
+    Notes: 'a sentence with https://example.com/a.jpg in it', // words around the address: stays text
+    'Pic link': 'https://example.com/pot.jpg',
+    Cover: 'https://images.example.com/abc123',              // any https address counts when chosen as the picture
+    Count: 'https://example.com/x.png',                       // not a field type that holds links
+    Bad: 'http://example.com/old.jpg',                         // http pictures are never drawn
+    Item: 'Teapot',
+  }
+  assert.deepEqual(photoFields(more, sample), ['Photo', 'Docs', 'Site', 'Pic link', 'Cover'])
+  assert.deepEqual(photoFields([], sample), [])
+})
+
 test('side photo: setting options keeps the rest; choosing no field turns it off', () => {
   let l = setSidePhoto({ titleField: 'Item' }, { field: 'Photo' })
   assert.deepEqual(l, { titleField: 'Item', sidePhoto: { field: 'Photo' } })
@@ -63,4 +82,12 @@ test('record review filters: a choice field shared by two tables offers both tab
   assert.deepEqual(s.options, ['Active', 'Lapsed', 'Pending'])
   assert.deepEqual(s.colors, { Active: '#0f0', Pending: '#ff0' }) // the first table's colour wins
   assert.deepEqual(a[0].options, ['Active', 'Lapsed'])                // the tables' own field lists are not changed
+})
+
+test('cover and thumbnail pickers keep the field already chosen, even when the sample record has no picture in it', async () => {
+  const { pictureFieldOptions } = await import('../src/record-core.ts')
+  const cols = [{ title: 'Photo', uidt: 'Attachment' }, { title: 'Pic link', uidt: 'SingleLineText' }, { title: 'Site', uidt: 'URL' }]
+  assert.deepEqual(pictureFieldOptions(cols, { 'Pic link': 'https://x.com/a.jpg' }), ['Photo', 'Site', 'Pic link'])
+  assert.deepEqual(pictureFieldOptions(cols, { 'Pic link': '' }, 'Pic link'), ['Photo', 'Site', 'Pic link'])
+  assert.deepEqual(pictureFieldOptions(cols, undefined, 'Photo'), ['Photo', 'Site'])
 })

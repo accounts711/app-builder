@@ -51,7 +51,7 @@ function RecordModal({ entry, block, views, main, missing, scope, onClose }: {
             <RelatedEditCtx.Provider value={{ blockId: block.id, sourceId: s.id, allowed: ctx.appId != null && canEditBlock(sb, ctx.role, ctx.user) }}>
               <RecordView row={entry.row} cols={entry.cols} layout={r.layout} block={r.block} editing={editing} onClose={onClose} sourceId={s.id} />
             </RelatedEditCtx.Provider>
-            {editing && <p className="cal-edit-hint">{editing.box ? 'Click a value to change it.' : 'Double-click a value to change it.'}</p>}
+            {editing && <p className="cal-edit-hint">{editing.click === 'single' ? 'Click a value to change it.' : 'Double-click a value to change it.'}</p>}
             {(main.length > 0 || missing) && (
               <div className="dup-linked">
                 <h4>From the main record</h4>

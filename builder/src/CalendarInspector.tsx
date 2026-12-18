@@ -204,7 +204,7 @@ function SourceCard({ src, index, conns, popupViews, blockAllowsHide, legendOn, 
               onChange={(b) => set({ actions: b.config.actions?.length ? b.config.actions : undefined })} />
 
             <EditingInspector block={sourceAsBlock(pseudo, src)} columns={columns} panelOnly
-              onChange={(b) => set({ editable: b.config.editable || undefined, editRoles: b.config.editRoles, editFields: b.config.editFields, editStyle: b.config.editStyle })} />
+              onChange={(b) => set({ editable: b.config.editable || undefined, editRoles: b.config.editRoles, editFields: b.config.editFields, editStyle: b.config.editStyle, editClick: b.config.editClick })} />
 
             <FiltersEditor filters={filters} columns={columns} onChange={(fs) => set({ filters: fs })} legend="Extra filters (all must match)" hint="Only matching entries are loaded onto the calendar." />
 

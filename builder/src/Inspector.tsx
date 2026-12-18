@@ -3,6 +3,7 @@ import { ActionsInspector, ButtonInspector } from './Actions'
 import { CalendarInspector } from './CalendarInspector'
 import { FormInspector } from './FormInspector'
 import { ReviewInspector } from './ReviewInspector'
+import { pictureFieldOptions, PICTURE_LINK_HINT } from './record-core'
 import { SuperSumInspector } from './SuperSumInspector'
 import { EditingInspector } from './editing'
 import { FilterBarInspector } from './FilterBar'
@@ -66,7 +67,9 @@ function KnownInspector({ block, tables, columns, views, siblings, pages, popupV
   const set = (patch: Partial<Block>) => onChange({ ...block, ...patch })
   const setC = (patch: Partial<BlockConfig>) => onChange({ ...block, config: { ...c, ...patch } })
   const names = columns.map((x) => x.title)
-  const attachments = columns.filter((x) => x.uidt === 'Attachment').map((x) => x.title)
+  // Gallery and kanban covers: attachment fields, then fields holding picture links (see pictureFieldOptions).
+  const pictureFields = pictureFieldOptions(columns, sample, c.imageField)
+  const pictureLinks = pictureFields.some((n) => columns.find((x) => x.title === n)?.uidt !== 'Attachment')
   const numeric = columns.filter((x) => ['Number', 'Decimal', 'Currency', 'Percent', 'Rating', 'Duration'].includes(x.uidt)).map((x) => x.title)
 
   const Select = ({ label, value, opts, onPick, none = '— none —' }: { label: string; value?: string; opts: string[]; onPick: (v?: string) => void; none?: string }) => (
@@ -182,7 +185,8 @@ function KnownInspector({ block, tables, columns, views, siblings, pages, popupV
           )}
           {block.tableId && (block.type === 'gallery' || block.type === 'kanban') && (
             <>
-              <Select label={block.type === 'kanban' ? 'Cover picture field' : 'Picture field'} value={c.imageField} opts={attachments} onPick={(v) => setC({ imageField: v })} none={attachments.length ? '— none —' : '— no picture fields in this table —'} />
+              <Select label={block.type === 'kanban' ? 'Cover picture field' : 'Picture field'} value={c.imageField} opts={pictureFields} onPick={(v) => setC({ imageField: v })} none={pictureFields.length ? '— none —' : '— no picture fields or picture links in this table —'} />
+              {pictureLinks && <small className="hint">{PICTURE_LINK_HINT}</small>}
               {c.imageField && (
                 <label>Picture fit
                   <select value={c.imageFit ?? 'cover'} onChange={(e) => setC({ imageFit: e.target.value as 'cover' | 'contain' })}>

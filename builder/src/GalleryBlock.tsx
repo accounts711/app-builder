@@ -1,5 +1,5 @@
 import { useState } from 'react'
-import { attachments, firstImage } from './attachments'
+import { allImages, firstImage } from './attachments'
 import { BulkBar, BulkHead, CardTick, useSelection } from './BulkBar'
 import { groupRows } from './data'
 import type { EditApi } from './editing'
@@ -27,13 +27,15 @@ export function GalleryBlock({ block, rows, columns, onOpen }: {
   const card = (r: NcRecord, i: number) => {
     const key = keyField ? r[keyField] : i
     const img = c.imageField ? firstImage(r[c.imageField], block.connectionId) : undefined
-    const count = c.imageField ? attachments(r[c.imageField], block.connectionId).filter((a) => a.image).length : 0
+    // every picture of the field: attachments, or else its picture links (so a field of picture links counts too)
+    const count = c.imageField ? allImages(r[c.imageField], block.connectionId).length : 0
     return (
       <div className={'card g' + (bulk && sel.has(key) ? ' picked' : '')} key={String(key)} onClick={(e) => { e.stopPropagation(); onOpen(r) }}>
         {bulk && <CardTick on={sel.has(key)} onToggle={() => sel.toggle(key)} />}
         {c.imageField && (
           <div className="picwrap">
-            {img ? <img src={img.thumb} alt={img.title} loading="lazy" style={{ objectFit: c.imageFit ?? 'cover' }} /> : <div className="ph" />}
+            {img ? <img key={img.thumb} src={img.thumb} alt={img.title} loading="lazy" referrerPolicy="no-referrer" draggable={false} style={{ objectFit: c.imageFit ?? 'cover' }}
+              onError={(e) => { e.currentTarget.style.visibility = 'hidden' }} /> : <div className="ph" />}
             {count > 1 && <span className="piccount">{count}</span>}
           </div>
         )}

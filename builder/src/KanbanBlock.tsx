@@ -1,10 +1,11 @@
 import { useState } from 'react'
 import { ActionBtn } from './Actions'
-import { firstImage } from './attachments'
+import { Thumbs, firstImage, isAttachmentValue, linkAtt } from './attachments'
 import { BulkBar, BulkHead, CardTick, useSelection } from './BulkBar'
 import { cellText, groupRows, showText } from './data'
 import type { EditApi } from './editing'
 import { EMPTY_LANE, laneOrder, laneValue } from './kanban-core'
+import { LINKABLE_TYPES, linksIn } from './link-core'
 import { notify } from './n8n'
 import { soft } from './select-colors'
 import type { Block, BlockConfig, ColumnMeta, NcRecord } from './types'
@@ -26,15 +27,20 @@ export function Chip({ color, children }: { color?: string; children: React.Reac
 /** The card's title: the chosen field, or the first field that is not the key. */
 export const cardTitle = (c: BlockConfig, row: NcRecord, columns: ColumnMeta[]): string => cellText(row[c.titleField ?? columns.find((x) => !x.pk)?.title ?? ''])
 
-/** The small lines under a card title. A select field with colours shows as a coloured chip. */
+/** The small lines under a card title. A select field with colours shows as a coloured chip; a field holding only web links
+ * shows small pictures and link chips (they open only themselves, not the card, and cannot be dragged off the card). */
 export function CardLines({ fields, row, columns }: { fields: string[]; row: NcRecord; columns: ColumnMeta[] }) {
   return (
     <>
       {fields.map((f) => {
-        const text = cellText(row[f])
+        const v = row[f]
+        const text = cellText(v)
         const col = columns.find((x) => x.title === f)
         const color = col?.colors?.[text]
-        return <small key={f}>{text && color ? <Chip color={color}>{text}</Chip> : showText(row[f], col)}</small>
+        if (text && color) return <small key={f}><Chip color={color}>{text}</Chip></small>
+        // attachment fields keep their usual text here (the cover shows their picture)
+        const links = (col ? LINKABLE_TYPES.has(col.uidt) : !isAttachmentValue(v)) ? linksIn(v).map(linkAtt) : []
+        return <small key={f}>{links.length ? <Thumbs items={links} size="small" /> : showText(v, col)}</small>
       })}
     </>
   )
@@ -114,7 +120,7 @@ export function KanbanBlock({ block, rows, columns, onOpen, editing }: {
                     onDragEnd={canDrag ? () => { setDrag(undefined); setOver(undefined) } : undefined}
                     onClick={(e) => { e.stopPropagation(); onOpen(r) }}>
                     {bulk && <CardTick on={sel.has(key)} onToggle={() => sel.toggle(key)} />}
-                    {c.imageField && (() => { const im = firstImage(r[c.imageField!], block.connectionId); return im ? <img className="cover" src={im.thumb} alt="" loading="lazy" draggable={false} style={{ objectFit: c.imageFit ?? 'cover' }} /> : null })()}
+                    {c.imageField && (() => { const im = firstImage(r[c.imageField!], block.connectionId); return im ? <img key={im.thumb} className="cover" src={im.thumb} alt="" loading="lazy" draggable={false} referrerPolicy="no-referrer" style={{ objectFit: c.imageFit ?? 'cover' }} onError={(e) => { e.currentTarget.style.display = 'none' }} /> : null })()}
                     <b>{cardTitle(c, r, columns)}</b>
                     <CardLines fields={c.subtitleFields ?? []} row={r} columns={columns} />
                     <CardButtons block={block} row={r} />

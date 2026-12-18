@@ -1,4 +1,4 @@
-import { createContext, useContext, useEffect, useRef, useState } from 'react'
+import { createContext, useContext, useEffect, useId, useRef, useState } from 'react'
 import { getConnections, uploadAttachments } from './api'
 import type { ConnInfo, Role } from './api'
 import { allows } from './access-core'
@@ -6,7 +6,7 @@ import { attachments } from './attachments'
 import { fromDateTimeLocal, linkKey, toDateTimeLocal } from './form-core'
 import { LinkPicker } from './LinkPicker'
 import { isLinkType } from './types'
-import type { Block, BlockConfig, ColumnMeta, NcRecord, Who } from './types'
+import type { Block, BlockConfig, ColumnMeta, EditClick, NcRecord, Who } from './types'
 import { Upload } from './Upload'
 import { WhoPicker } from './Who'
 
@@ -35,14 +35,36 @@ export function canEditBlock(block: Block, role?: Role, user?: string): boolean 
 }
 
 /** A table inside a record review block, seen as the single-table block the editing helpers understand. Nothing is editable until fields are ticked. */
-export function sourceAsBlock(block: Block, s: { id: string; label: string; tableId?: string; connectionId?: string; viewId?: string; editable?: boolean; editRoles?: Who[]; editFields?: string[]; editStyle?: 'plain' | 'box' }): Block {
-  return { id: block.id, type: 'grid', title: s.label, span: 12, tableId: s.tableId, connectionId: s.connectionId, viewId: s.viewId, config: { editable: s.editable, editRoles: s.editRoles, editFields: s.editFields ?? [], popupEditFields: s.editFields ?? [], editStyle: s.editStyle } }
+export function sourceAsBlock(block: Block, s: { id: string; label: string; tableId?: string; connectionId?: string; viewId?: string; editable?: boolean; editRoles?: Who[]; editFields?: string[]; editStyle?: 'plain' | 'box'; editClick?: EditClick }): Block {
+  return { id: block.id, type: 'grid', title: s.label, span: 12, tableId: s.tableId, connectionId: s.connectionId, viewId: s.viewId, config: { editable: s.editable, editRoles: s.editRoles, editFields: s.editFields ?? [], popupEditFields: s.editFields ?? [], editStyle: s.editStyle, editClick: s.editClick } }
 }
+
+/** One click or a double-click to start editing. Text-box values in a popup have always opened with one click. */
+export const editClickOf = (c: { editClick?: EditClick; editStyle?: 'plain' | 'box' }, where: 'grid' | 'popup'): EditClick =>
+  c.editClick === 'single' || (where === 'popup' && c.editStyle === 'box') ? 'single' : 'double'
+
+/** What kind of editor a field opens, so it can show it before anyone clicks: an arrow on dropdowns and dates, a tick box on
+ * check boxes, a pencil on text. Used as the data-ed attribute (the look is in styles.css). */
+export function editKind(c?: ColumnMeta): 'select' | 'date' | 'check' | 'link' | 'files' | 'number' | 'text' {
+  if (!c) return 'text'
+  if (c.uidt === 'SingleSelect' || c.uidt === 'MultiSelect') return 'select'
+  if (c.uidt === 'Date' || c.uidt === 'DateTime') return 'date'
+  if (c.uidt === 'Checkbox') return 'check'
+  if (c.uidt === 'Attachment') return 'files'
+  if (isLinkType(c.uidt)) return 'link'
+  if (NUMBERS.has(c.uidt)) return 'number'
+  return 'text'
+}
+/** A tick box value (NocoDB sends true, 1, '1' or 'true'). */
+export const isTicked = (v: unknown) => v === true || v === 1 || v === '1' || v === 'true'
+/** The tooltip on an editable value. */
+export const editTip = (click: EditClick) => (click === 'single' ? 'Click to edit' : 'Double-click to edit')
 
 /** What blocks and popups get when editing is on. */
 export interface EditApi {
   can: (field: string) => boolean
   box?: boolean              // show editable values as text boxes that open with one click (record popup / panel)
+  click: EditClick           // how editing starts: one click or a double-click
   save: (row: NcRecord, field: string, value: unknown) => Promise<void>
   block?: Block              // the block the edits go through (pictures are uploaded against it, link choices are read from it)
   sourceId?: string          // record review / calendar: which of the block's tables
@@ -68,7 +90,7 @@ export function makeEditApi(block: Block, cols: ColumnMeta[], save: EditApi['sav
     return chosen ? chosen.includes(f) : !legacyLocked.has(f)
   }
   if (!cols.some((c) => can(c.title))) return undefined
-  return { save, can, box: where === 'popup' && block.config.editStyle === 'box', block, sourceId }
+  return { save, can, box: where === 'popup' && block.config.editStyle === 'box', click: editClickOf(block.config, where), block, sourceId }
 }
 
 const toText = (v: unknown) => (v == null ? '' : String(v))
@@ -160,7 +182,9 @@ export function CellEditor({ col, value, onCommit, onCancel, block, sourceId }: 
     const opts = col.options ?? []
     return (
       <select ref={ref} className="celled" value={draft} onClick={stop} onDoubleClick={stop} onKeyDown={key(false)}
-        onChange={(e) => finish(e.target.value || null, e.target.value !== toText(value))} onBlur={() => finish(null, false)}>
+        onChange={(e) => finish(e.target.value || null, e.target.value !== toText(value))}
+        // Where the browser draws the open list itself (styles.css), focus moves onto its options: that is not leaving the box.
+        onBlur={(e) => { if (!e.currentTarget.contains(e.relatedTarget as Node | null)) finish(null, false) }}>
         <option value="">(empty)</option>
         {!opts.includes(toText(value)) && value ? <option value={toText(value)}>{toText(value)}</option> : null}
         {opts.map((o) => <option key={o}>{o}</option>)}
@@ -215,6 +239,7 @@ const TYPE_LABEL: Record<string, string> = {
 
 /** The "Editing" section in a block's properties: switch it on, say who, and tick exactly which fields. */
 export function EditingInspector({ block, columns, onChange, panelOnly }: { block: Block; columns: ColumnMeta[]; onChange: (b: Block) => void; panelOnly?: boolean }) {
+  const radioGroup = 'edclick-' + useId() // own group per panel: a record review's tables all carry the block's id
   const c = block.config
   const [conns, setConns] = useState<ConnInfo[]>([])
   useEffect(() => { getConnections().then(setConns).catch(() => {}) }, [])
@@ -234,7 +259,7 @@ export function EditingInspector({ block, columns, onChange, panelOnly }: { bloc
         <label className="check">
           <input type="checkbox" checked={!!c.editable}
             onChange={(e) => set({ editable: e.target.checked, editRoles: c.editRoles ?? ['supervisor'], editFields: c.editFields ?? gridFields, popupEditFields: c.popupEditFields })} />
-          Let people edit records (double-click a value)
+          Let people edit records
         </label>
         {c.editable && (
           <>
@@ -243,7 +268,7 @@ export function EditingInspector({ block, columns, onChange, panelOnly }: { bloc
             </fieldset>
 
             <FieldPicker title={panelOnly ? 'Fields editable in the record panel' : block.type === 'grid' ? 'Cells editable in the table' : 'Fields editable on the cards'} fields={eligible} value={gridFields}
-              hint={panelOnly ? 'Double-click these values in the record panel to change them. Only these can be changed.' : 'Editable fields show a ✎ in the header and a dotted outline on hover. Only these can be changed.'} onChange={(v) => set({ editFields: v })} />
+              hint={panelOnly ? 'Only these values in the record panel can be changed.' : 'Editable fields show a ✎ in the header, an arrow on dropdowns and dates, and an outline on hover. Only these can be changed.'} onChange={(v) => set({ editFields: v })} />
 
             {!panelOnly && <label className="check">
               <input type="checkbox" checked={!!c.popupEditFields} onChange={(e) => set({ popupEditFields: e.target.checked ? gridFields : undefined })} />
@@ -251,9 +276,15 @@ export function EditingInspector({ block, columns, onChange, panelOnly }: { bloc
             </label>}
             {!panelOnly && (c.popupEditFields
               ? <FieldPicker title="Fields editable in the record popup" fields={eligible} value={popupFields}
-                  hint="Double-click these values inside the popup to change them." onChange={(v) => set({ popupEditFields: v })} />
+                  hint="Only these values inside the popup can be changed." onChange={(v) => set({ popupEditFields: v })} />
               : <small className="hint">The record popup uses the same fields as above.</small>)}
 
+            <fieldset className="radios"><legend>Start editing with</legend>
+              <label className="check"><input type="radio" name={radioGroup} checked={c.editClick !== 'single'} onChange={() => set({ editClick: undefined })} />
+                <span>A double-click<small className="hint">{panelOnly ? 'Safer: a stray tap changes nothing.' : 'Safer: a single click opens the record, as now.'}</small></span></label>
+              <label className="check"><input type="radio" name={radioGroup} checked={c.editClick === 'single'} onChange={() => set({ editClick: 'single' })} />
+                <span>One click<small className="hint">{panelOnly ? 'Quicker on tablets.' : 'Quicker on tablets. Open a record with the ⤢ button at the start of its row (or a click on a value that can’t be edited).'}</small></span></label>
+            </fieldset>
             <label className="check">
               <input type="checkbox" checked={c.editStyle === 'box'} onChange={(e) => set({ editStyle: e.target.checked ? 'box' : undefined })} />
               {panelOnly ? 'Editable values look like text boxes (click once to edit)' : 'Editable values in the record popup look like text boxes (click once to edit)'}

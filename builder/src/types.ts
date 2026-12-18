@@ -1,4 +1,7 @@
 // Layout schema v1: the JSON stored in NocoDB and rendered by the React app.
+import type { LinkDisplay } from './link-core'
+/** How editing a value starts: a double-click (a single click opens the record) or one click. */
+export type EditClick = 'single' | 'double'
 export type BlockType = 'grid' | 'kanban' | 'gallery' | 'number' | 'bar' | 'text' | 'button' | 'divider' | 'calendar' | 'supersum' | 'review' | 'form' | 'timeline' | 'notes'
 export type Agg = 'count' | 'sum' | 'avg' | 'min' | 'max'
 
@@ -88,6 +91,7 @@ export interface RecordItem {
   label?: string
   hideLabel?: boolean
   imageMode?: 'thumbs' | 'carousel' | 'hero'   // field holding pictures: how to show them
+  links?: LinkDisplay                            // a field holding web links: pictures and links (default), always pictures, or plain text
   text?: string                                // text element; {Field name} is replaced by the record's value
   size?: 'small' | 'normal' | 'large' | 'title' | 'xl'   // xl: extra large, for the heading field of a popup
   bold?: boolean
@@ -185,7 +189,8 @@ export interface GridColumn {
   suffix?: string
   bold?: boolean
   hidden?: boolean
-  imgSize?: 'small' | 'medium' | 'large'   // attachment columns: thumbnail size
+  imgSize?: 'small' | 'medium' | 'large'   // attachment columns (and picture links): thumbnail size
+  links?: LinkDisplay                       // a column holding web links: pictures and links (default), always pictures, or plain text
   readOnly?: boolean         // when the block allows editing: keep this column locked
 }
 export interface CondRule { field: string; op: FilterOp; value?: string; values?: string[]; bg?: string; fg?: string; wholeRow?: boolean }
@@ -246,13 +251,14 @@ export interface BlockConfig {
   align?: 'left' | 'center' | 'right'   // 'button' block alignment
   sendFrom?: string          // 'button' block: id of a block whose visible rows are sent along
   filterBar?: BarFilter[]    // viewer-facing filters above the block
-  editable?: boolean         // people may edit records (double-click a value)
+  editable?: boolean         // people may edit records (double-click a value, or one click: editClick)
   editRoles?: Who[]          // which roles and named people may edit (admins always can)
   editFields?: string[]      // fields editable in the block itself (grid cells). Missing = every editable field except `readOnly` columns (older apps)
   popupEditFields?: string[] // fields editable in the record popup. Missing = same as editFields
   history?: boolean          // record review: show each record's edit history (who changed what) on the side, like a chat
   historyNocodb?: boolean    // ...and also the changes made in NocoDB itself
   editStyle?: 'plain' | 'box' // record popup: 'box' = editable values look like text boxes and open with one click (default plain: double-click)
+  editClick?: EditClick      // how editing starts, in table cells and the record popup: 'double' (default) or 'single' click
   allowFilters?: boolean     // viewers may add their own filter conditions
   filterMatch?: 'all' | 'any' // filters people can change: rows must match all of them (AND, the default) or any one (OR)
   filterMatchLocked?: boolean // true = people cannot switch between all and any (default: they can)
@@ -271,7 +277,7 @@ export interface BlockConfig {
   hiddenLanes?: string[]     // kanban: values whose column is not shown
   bulk?: boolean             // grid / kanban / gallery: people can tick several records and press a button for all of them
   titleField?: string        // kanban / gallery card title
-  imageField?: string        // gallery: attachment field
+  imageField?: string        // gallery: attachment field, or a field holding picture links
   subtitleFields?: string[]  // kanban / gallery secondary lines
   agg?: Agg                  // number / bar
   field?: string             // number / bar: field to aggregate (not needed for count)
@@ -371,7 +377,7 @@ export interface ReviewSource {
   titleField?: string
   titleTemplate?: string     // e.g. "{Customer} · {Item}" (overrides titleField)
   subtitleFields?: string[]  // small lines under the title
-  imageField?: string        // attachment field: first picture shown as a thumbnail
+  imageField?: string        // attachment field (or picture links): first picture shown as a thumbnail
   sort?: Sort                // order within this table's section (default: the table's own order)
   color?: string             // the accent colour in the legend and the list
   badges: ReviewBadge[]      // the five badge slots
@@ -381,6 +387,7 @@ export interface ReviewSource {
   editRoles?: Who[]          // which roles and named people may edit (admins always can)
   editFields?: string[]      // the fields that may be edited. Nothing is editable until fields are ticked.
   editStyle?: 'plain' | 'box' // 'box' = editable values in the record panel look like text boxes and open with one click
+  editClick?: EditClick      // 'single' = one click starts editing (default double-click)
   recordViewId?: string      // OR a saved popup layout shared with other elements (wins over `record`)
   limit?: number             // most rows loaded (default 300, up to 1000)
 }
@@ -438,6 +445,7 @@ export interface CalSource {
   editRoles?: Who[]               // which roles and named people may edit (admins always can)
   editFields?: string[]           // the fields that may be edited. Nothing is editable until fields are ticked.
   editStyle?: 'plain' | 'box'     // 'box' = editable values look like text boxes and open with one click
+  editClick?: EditClick           // 'single' = one click starts editing (default double-click)
 }
 export interface CalendarConfig {
   sources: CalSource[]

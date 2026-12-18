@@ -29,6 +29,13 @@ interface Item {
 }
 
 const usable = (s: ReviewSource) => !!s.tableId
+// A thumbnail can come from a link field now, and a link to a web page (not a picture) would show a broken image: hide it
+// instead. Keyed by address at the call site, so a new address gets a fresh try.
+function Thumb({ src }: { src: string }) {
+  const [broken, setBroken] = useState(false)
+  return broken ? null : <img className="rv-thumb" src={src} alt="" loading="lazy" draggable={false} onError={() => setBroken(true)} />
+}
+
 const accentOf = (s: ReviewSource, i: number) => s.color || ['#2563eb', '#16a34a', '#ea580c', '#9333ea', '#0891b2', '#dc2626', '#ca8a04', '#db2777'][i % 8]
 
 /**
@@ -174,7 +181,7 @@ export function ReviewBlock({ block, popupViews }: { block: Block; popupViews: P
     return (
       <div key={it.key} role="option" aria-selected={current?.key === it.key} className={'rv-card' + (current?.key === it.key ? ' sel' : '')}
         style={{ '--c': accentOf(it.src, it.index) } as CSSProperties} onClick={() => setSel(it.key)}>
-        {img && <img className="rv-thumb" src={img.thumb} alt="" loading="lazy" />}
+        {img && <Thumb key={img.thumb} src={img.thumb} />}
         <div className="rv-main">
           <b className="rv-title">{it.title}</b>
           {it.subs.map((s, i) => <small key={i} className="rv-sub">{s}</small>)}
@@ -255,7 +262,7 @@ function Detail({ item, views, editing, pos, total, labels, onPrev, onNext, hist
     <ConnContext.Provider value={s.connectionId}>
       <div className="rv-dhead">
         <span className="rv-chip" style={{ '--c': accentOf(s, item.index) } as CSSProperties}><span className="cal-sw" />{s.label}</span>
-        {editing && <span className="editchip" title="Double-click a value to edit it. Changes save straight to the database.">✎ Editable</span>}
+        {editing && <span className="editchip" title={`${editing.click === 'single' ? 'Click' : 'Double-click'} a value to edit it. Changes save straight to the database.`}>✎ Editable</span>}
         {history && <button type="button" className="rv-hbtn" aria-pressed={history.open} onClick={history.toggle} title="Who changed what, and when">🕘 History</button>}
         <span className="rv-nav">
           <button type="button" onClick={onPrev} disabled={pos <= 0} aria-label="Previous record">‹</button>

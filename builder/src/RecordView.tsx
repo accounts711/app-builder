@@ -1,16 +1,18 @@
 import { useContext, useEffect, useState } from 'react'
-import type { ReactNode } from 'react'
+import type { KeyboardEvent as ReactKeyboardEvent, ReactNode } from 'react'
 import { ActionBtn } from './Actions'
 import { askConfirm, askText } from './dialogs'
-import { CellEditor } from './editing'
+import { CellEditor, editKind, editTip, isTicked } from './editing'
 import type { EditApi } from './editing'
 import { notify } from './n8n'
 import { RecordHistory } from './RecordHistory'
 import type { HistoryCtx } from './RecordHistory'
-import { AttachmentView, ConnContext, Lightbox, attachments, isAttachmentValue } from './attachments'
+import { AttachmentView, ConnContext, FileChip, Lightbox, allImages, isAttachmentValue, pictureItems } from './attachments'
 import { cellText, fillTemplate, showText } from './data'
 import { GAP, LayoutEditor, ROW_H, defaultItems } from './LayoutEditor'
 import { boxLook, groupEdges, hasTitleRow } from './layout-core'
+import { LINKABLE_TYPES, hasImageLinks, safeImageSrc } from './link-core'
+import type { LinkDisplay } from './link-core'
 import './css/layout.css'
 import { uid } from './data'
 import { SIDE_SIZE, photoFields, setSidePhoto, sidePhotoOf } from './record-core'
@@ -51,7 +53,11 @@ export const valueText = (v: unknown, col?: ColumnMeta) => ((col && isLinkType(c
 /** Text, divider and picture elements: same rendering in the editor, the preview and the live popup. */
 export function PlainItem({ it, row }: { it: RecordItem; row: NcRecord }) {
   if (it.kind === 'divider') return <hr className="divider" />
-  if (it.kind === 'image') return it.url ? <img className="rec-img" src={it.url} alt="" /> : <div className="rec-img-empty">Picture address needed</div>
+  if (it.kind === 'image') {
+    // only https pictures (or this app's own files): anything else would be blocked, or is not a picture address at all
+    const src = safeImageSrc(it.url)
+    return src ? <img className="rec-img" src={src} alt="" referrerPolicy="no-referrer" /> : <div className="rec-img-empty">{it.url?.trim() ? 'Picture address must start with https://' : 'Picture address needed'}</div>
+  }
   const size = it.size ?? 'normal'
   return (
     <div className="rec-text" style={{ fontSize: TEXT_SIZE[size], fontWeight: it.bold || size === 'title' || size === 'xl' ? 700 : 400, textAlign: it.align, fontStyle: it.italic ? 'italic' : undefined }}>
@@ -60,19 +66,54 @@ export function PlainItem({ it, row }: { it: RecordItem; row: NcRecord }) {
   )
 }
 
-/** Value of a field: pictures for attachment fields, linked records by name, text for the rest. */
-export function FieldValue({ v, col, mode }: { v: unknown; col?: ColumnMeta; mode?: RecordItem['imageMode'] }) {
+/** Can this field's value be shown as pictures and links? (Text, URL, formula and lookup fields; any field when the columns are
+ * not known yet.) Choice, number and date fields never hold addresses worth turning into links. */
+export const canShowLinks = (col?: ColumnMeta) => !col || LINKABLE_TYPES.has(col.uidt)
+
+/** True when a field is drawn as pictures in the popup (so its box gets the picture styling). */
+export const showsPictures = (v: unknown, col?: ColumnMeta, links?: LinkDisplay) =>
+  col?.uidt === 'Attachment' || isAttachmentValue(v) || (canShowLinks(col) && hasImageLinks(v, links ?? 'auto'))
+
+/**
+ * Value of a field: pictures for attachment fields, linked records by name, text for the rest. A field holding only web
+ * addresses shows them as pictures (when they are pictures) or as short links, unless the field is set to plain text. The value
+ * itself is never changed: the heading, search and the editor still see the address as typed.
+ */
+export function FieldValue({ v, col, mode, links }: { v: unknown; col?: ColumnMeta; mode?: RecordItem['imageMode']; links?: LinkDisplay }) {
+  const conn = useContext(ConnContext)
   if (col?.uidt === 'Attachment' || isAttachmentValue(v)) return <AttachmentView value={v} mode={mode} />
+  if (canShowLinks(col)) {
+    const items = pictureItems(v, conn, links ?? 'auto')
+    if (items.some((a) => a.image)) return <AttachmentView items={items} mode={mode} />
+    // (FileChip opens only the link: a click or double-click never reaches the editable value around it)
+    if (items.length) return <span className="link-chips">{items.map((a, k) => <FileChip key={a.url + k} a={a} />)}</span>
+  }
   return <>{valueText(v, col) || '—'}</>
 }
 
 /** A field value in the popup. When editing is on, double-click it to change it. */
-function PopupValue({ row, field, col, mode, editing, block, sourceId }: { row: NcRecord; field: string; col?: ColumnMeta; mode?: RecordItem['imageMode']; editing?: EditApi; block?: Block; sourceId?: string }) {
+function PopupValue({ row, field, col, mode, links, editing, block, sourceId }: { row: NcRecord; field: string; col?: ColumnMeta; mode?: RecordItem['imageMode']; links?: LinkDisplay; editing?: EditApi; block?: Block; sourceId?: string }) {
   const [ed, setEd] = useState(false)
   const [flash, setFlash] = useState(false)
+  const [saving, setSaving] = useState(false) // a tick box saving: further clicks wait (a double-click must not save twice)
   // a link field shows its records' names as chips (a click opens one on top), not NocoDB's count
-  const view = col && isLinkType(col.uidt) ? <LinkChips row={row} col={col} block={block} /> : <FieldValue v={row[field]} col={col} mode={mode} />
+  const view = col && isLinkType(col.uidt) ? <LinkChips row={row} col={col} block={block} /> : <FieldValue v={row[field]} col={col} mode={mode} links={links} />
   if (!editing?.can(field) || !col) return view
+  const kind = editKind(col)
+  const saveNow = async (v: unknown) => {
+    setSaving(true)
+    try { await editing.save(row, field, v); setFlash(true); window.setTimeout(() => setFlash(false), 1200) } catch (e) { notify((e as Error).message, 'error') }
+    finally { setSaving(false) }
+  }
+  // A tick box that can be changed is a real tick box: one click ticks or unticks it and saves (as in related lists).
+  if (kind === 'check') {
+    const on = isTicked(row[field])
+    return (
+      <label className={'ed-check' + (flash ? ' flash' : '')} onClick={(e) => e.stopPropagation()} onDoubleClick={(e) => e.stopPropagation()}>
+        <input type="checkbox" checked={on} disabled={saving} onChange={() => { if (!saving) void saveNow(!on) }} aria-label={field} />{on ? 'Yes' : 'No'}
+      </label>
+    )
+  }
   if (ed) {
     // block and sourceId let the editor offer pickers for link and picture fields (optional props of CellEditor)
     const extra = { block, sourceId }
@@ -83,13 +124,28 @@ function PopupValue({ row, field, col, mode, editing, block, sourceId }: { row: 
       }} />
     )
   }
-  if (editing.box) {
+  // Enter or Space on the value itself opens the editor; on a link or a viewer button inside it, that keeps its own meaning
+  const open = (e: ReactKeyboardEvent) => { if (e.target === e.currentTarget && (e.key === 'Enter' || e.key === ' ')) { e.preventDefault(); setEd(true) } }
+  // Links and pictures open themselves when clicked, so an editable one gets its own ✎ button to change the address.
+  const linked = !isLinkType(col.uidt) && col.uidt !== 'Attachment' && canShowLinks(col) && pictureItems(row[field], undefined, links ?? 'auto').length > 0
+  if (linked) {
     return (
-      <span className={'ed-val box' + (flash ? ' flash' : '')} role="textbox" tabIndex={0} title="Click to edit" onClick={() => setEd(true)}
-        onKeyDown={(e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); setEd(true) } }}>{view}</span>
+      <span className={'ed-val has-links' + (editing.box ? ' box' : '') + (flash ? ' flash' : '')} data-ed="links">
+        {view}
+        <button type="button" className="ed-pencil" title="Change this link" aria-label={`Change ${field}`} onClick={(e) => { e.stopPropagation(); setEd(true) }} onDoubleClick={(e) => e.stopPropagation()}>✎</button>
+      </span>
     )
   }
-  return <span className={'ed-val' + (flash ? ' flash' : '')} title="Double-click to edit" onDoubleClick={() => setEd(true)}>{view}</span>
+  if (editing.box) {
+    return (
+      <span className={'ed-val box' + (flash ? ' flash' : '')} data-ed={kind} role="textbox" tabIndex={0} title={editTip('single')} onClick={() => setEd(true)} onKeyDown={open}>{view}</span>
+    )
+  }
+  if (editing.click === 'single') {
+    return <span className={'ed-val one' + (flash ? ' flash' : '')} data-ed={kind} role="button" tabIndex={0} title={editTip('single')} onClick={() => setEd(true)} onKeyDown={open}>{view}</span>
+  }
+  // keyboard users can reach a double-click value too (Tab, then Enter)
+  return <span className={'ed-val' + (flash ? ' flash' : '')} data-ed={kind} tabIndex={0} title={editTip('double')} onDoubleClick={() => setEd(true)} onKeyDown={open}>{view}</span>
 }
 
 /**
@@ -104,7 +160,12 @@ function SidePhotoBox({ photo, missing, row, col, editing, block, sourceId, prev
   const [open, setOpen] = useState<number>()
   const [ed, setEd] = useState(false)
   const value = row[photo.field]
-  const imgs = attachments(value, conn).filter((a) => a.image)
+  // an attachment field's pictures, or the https links of a URL / text field chosen as the side photo
+  // a link that turns out not to be a picture (a web page) is dropped, rather than shown as a broken image
+  const [broken, setBroken] = useState<ReadonlySet<string>>(new Set())
+  const imgs = allImages(value, conn).filter((a) => !broken.has(a.url))
+  const drop = (url: string) => setBroken((b) => (b.has(url) ? b : new Set(b).add(url)))
+  const isFiles = !col || col.uidt === 'Attachment' || isAttachmentValue(value)
   const canEdit = !preview && !!col && !!editing?.can(photo.field)
   const box = { width: SIDE_SIZE[photo.size] }
   if (missing) return preview ? <aside className="rec-side" style={box}><div className="rec-side-empty rec-missing">{photo.field} (not in table yet)</div></aside> : null
@@ -124,20 +185,20 @@ function SidePhotoBox({ photo, missing, row, col, editing, block, sourceId, prev
     <aside className={'rec-side fit-' + photo.fit} style={box}>
       {imgs.length ? (
         <button type="button" className="rec-side-main" onClick={() => setOpen(0)} title={imgs[0].title || 'Open picture'}>
-          <img src={photo.size === 'large' || photo.fit === 'contain' ? imgs[0].url : imgs[0].thumb} alt={imgs[0].title} />
+          <img src={photo.size === 'large' || photo.fit === 'contain' ? imgs[0].url : imgs[0].thumb} alt={imgs[0].title} referrerPolicy="no-referrer" onError={() => drop(imgs[0].url)} />
         </button>
       ) : canEdit ? (
-        <button type="button" className="rec-side-empty add" onClick={() => setEd(true)}>+ Add photo</button>
+        <button type="button" className="rec-side-empty add" onClick={() => setEd(true)}>{isFiles ? '+ Add photo' : '+ Add picture link'}</button>
       ) : (
         <div className="rec-side-empty">No photo</div>
       )}
       {more.length > 0 && (
         <div className="rec-side-strip">
-          {more.map((a, k) => <button type="button" key={k} onClick={() => setOpen(k + 1)} title={a.title || 'Open picture'}><img src={a.thumb} alt={a.title} loading="lazy" /></button>)}
+          {more.map((a, k) => <button type="button" key={k} onClick={() => setOpen(k + 1)} title={a.title || 'Open picture'}><img src={a.thumb} alt={a.title} loading="lazy" referrerPolicy="no-referrer" onError={() => drop(a.url)} /></button>)}
           {imgs.length > 5 && <button type="button" className="more" onClick={() => setOpen(5)}>+{imgs.length - 5}</button>}
         </div>
       )}
-      {canEdit && imgs.length > 0 && <button type="button" className="rec-side-edit" onClick={() => setEd(true)}>Change pictures</button>}
+      {canEdit && imgs.length > 0 && <button type="button" className="rec-side-edit" onClick={() => setEd(true)}>{isFiles ? 'Change pictures' : 'Change link'}</button>}
       {open !== undefined && <Lightbox items={imgs} start={open} onClose={() => setOpen(undefined)} />}
     </aside>
   )
@@ -216,7 +277,7 @@ function RecordViewInner({ row, cols, layout, block, preview, editing, history, 
               // Real history where the app knows which record this is; example messages in previews and in places that cannot load it.
               return <div key={it.id} style={pos} className={'rec-item hist ' + cls}>{history && !preview ? <RecordHistory ctx={{ ...history, from: 'layout' }} inline /> : block ? <RecordHistory ctx={{ appId: null, block, recordKey: undefined, version: '' }} inline sample /> : null}</div>
             }
-            if (it.kind === 'related') return <div key={it.id} style={pos} className={'rec-item rel ' + cls}><RelatedList it={it} row={row} cols={cols} block={block} preview={preview} /></div>
+            if (it.kind === 'related') return <div key={it.id} style={pos} className={'rec-item rel ' + cls}><RelatedList it={it} row={row} cols={cols} block={block} preview={preview} click={editing?.click} /></div>
             if (it.kind === 'text' || it.kind === 'divider' || it.kind === 'image') {
               return <div key={it.id} style={pos} className={'rec-item plain ' + cls}><PlainItem it={it} row={row} /></div>
             }
@@ -225,12 +286,12 @@ function RecordViewInner({ row, cols, layout, block, preview, editing, history, 
               if (!preview) return null
               return <div key={it.id} style={pos} className="rec-item"><dt className="rec-missing">{it.label || it.field} (not in table yet)</dt></div>
             }
-            const pics = col?.uidt === 'Attachment' || isAttachmentValue(row[it.field ?? ''])
+            const pics = showsPictures(row[it.field ?? ''], col, it.links)
             const size = it.size && it.size !== 'normal' ? it.size : undefined
             return (
               <div key={it.id} style={pos} className={'rec-item ' + cls + (pics ? ' pics' : '')}>
                 {!it.hideLabel && <dt>{it.label || it.field}</dt>}
-                <dd className={size}><PopupValue row={row} field={it.field ?? ''} col={col} mode={it.imageMode} editing={editing} block={block} sourceId={sourceId} /></dd>
+                <dd className={size}><PopupValue row={row} field={it.field ?? ''} col={col} mode={it.imageMode} links={it.links} editing={editing} block={block} sourceId={sourceId} /></dd>
               </div>
             )
           })}
@@ -332,8 +393,12 @@ export function RecordInspector({ block, columns, sample, popupViews, onViewsCha
   }
   // The heading field may have been removed from the table: keep it listed so a save cannot silently drop it.
   const titleGone = layout.titleField && columns.length > 0 && !columns.some((x) => x.title === layout.titleField)
-  const pictureFields = photoFields(columns)
-  const sideGone = !!layout.sidePhoto && columns.length > 0 && !pictureFields.includes(layout.sidePhoto.field)
+  // (text fields are offered when the sample record holds picture links in them)
+  const pictureFields = photoFields(columns, sample)
+  const sideField = layout.sidePhoto?.field
+  // the chosen field is kept listed when it is not offered: gone from the table, or a text field this sample has no picture in
+  const sideOther = !!sideField && columns.length > 0 && !pictureFields.includes(sideField)
+  const sideGone = sideOther && !columns.some((x) => x.title === sideField)
 
   return (
     <details className="sect">
@@ -356,11 +421,11 @@ export function RecordInspector({ block, columns, sample, popupViews, onViewsCha
         <label>Photo on the side
           <select value={layout.sidePhoto?.field ?? ''} onChange={(e) => setL(setSidePhoto(layout, { field: e.target.value }))}>
             <option value="">— none —</option>
-            {sideGone && <option value={layout.sidePhoto!.field}>{layout.sidePhoto!.field} (not in table yet)</option>}
+            {sideOther && <option value={sideField}>{sideField}{sideGone ? ' (not in table yet)' : ''}</option>}
             {pictureFields.map((n) => <option key={n}>{n}</option>)}
           </select>
         </label>
-        {!pictureFields.length && !layout.sidePhoto && <small>This table has no picture (attachment) field to show on the side.</small>}
+        {!pictureFields.length && !layout.sidePhoto && <small>This table has no picture field to show on the side: an attachment field, a web address (URL) field, or a text field holding picture links.</small>}
         {layout.sidePhoto && (
           <div className="side-opts">
             <label>Side

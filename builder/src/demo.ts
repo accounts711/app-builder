@@ -17,6 +17,7 @@ export const demoColumns: Record<string, ColumnMeta[]> = {
     { title: 'Total', uidt: 'Decimal' },
     { title: 'Customer', uidt: 'SingleLineText' },
     { title: 'Photo', uidt: 'Attachment' },
+    { title: 'Paid', uidt: 'Checkbox' },
     { title: 'Ordered', uidt: 'Date' },
     { title: 'Collect by', uidt: 'Date' },
   ],
@@ -37,6 +38,8 @@ export const demoColumns: Record<string, ColumnMeta[]> = {
     { title: 'Name', uidt: 'SingleLineText' },
     { title: 'Plan', uidt: 'SingleSelect', options: ['Monthly', 'Annual'] },
     { title: 'Photo', uidt: 'Attachment' },
+    { title: 'Website', uidt: 'URL' },
+    { title: 'Picture link', uidt: 'SingleLineText' },
     { title: 'Classes', uidt: 'Links', id: 'demo_mem_cls', linkTo: 'classes', linkType: 'mm' },
     { title: 'Orders', uidt: 'Links', id: 'demo_mem_ord', linkTo: 'orders', linkType: 'hm' },
   ],
@@ -104,12 +107,16 @@ export const demoRows: Record<string, NcRecord[]> = {
     Total: 18 + (i % 5) * 7,
     Customer: ['Aoife', 'Ciarán', 'Niamh', 'Seán'][i % 4],
     Photo: i % 5 === 4 ? null : photos(i, ['Mug', 'Bowl', 'Vase', 'Plate'][i % 4]),
+    Paid: i % 3 !== 0,
     Ordered: new Date(Date.now() - i * 4 * 86400000).toISOString().slice(0, 10),
     'Collect by': new Date(Date.now() + (i * 2 - 6) * 86400000).toISOString().slice(0, 10),
   })),
   classes: demoClasses(),
   members: ['Aoife', 'Ciarán', 'Niamh', 'Seán', 'Orla'].map((n, i) => ({
     Id: i + 1, Name: n, Plan: i % 2 ? 'Monthly' : 'Annual', Photo: photos(i + 2, n),
+    // web links: a page (shown as a short link) and a picture address (shown as the picture itself)
+    Website: `https://example.com/members/${i + 1}`,
+    'Picture link': i === 4 ? '' : `https://picsum.photos/seed/pottery-${i + 1}/400/300.jpg`,
   })),
 }
 

@@ -64,7 +64,8 @@ export function formatCell(v: unknown, c: GridColumn, col?: Pick<ColumnMeta, 'ui
     }
     case 'date': { const d = new Date(String(v)); s = Number.isNaN(+d) ? cellText(v) : d.toLocaleDateString(); break }
     case 'checkbox': s = v === true || v === 1 || v === 'true' ? '✓' : ''; break
-    default: s = showText(v, col)
+    // a tick box field with no format chosen: a tick, not the words true / false
+    default: s = col?.uidt === 'Checkbox' && (c.format ?? 'text') === 'text' ? (v === true || v === 1 || v === '1' || v === 'true' ? '✓' : '') : showText(v, col)
   }
   return (c.prefix ?? '') + s + (c.suffix ?? '')
 }

@@ -1,4 +1,6 @@
 import { useState } from 'react'
+import { LINK_DISPLAY_LABELS, LINKABLE_TYPES } from './link-core'
+import type { LinkDisplay } from './link-core'
 import { FILTER_OPS, OP_LABELS } from './types'
 import type { Block, BlockConfig, CondRule, CellFormat, ColumnMeta, GridColumn, GridStyle } from './types'
 
@@ -47,41 +49,53 @@ export function GridInspector({ block, columns, onChange }: {
 
       {tab === 'columns' && (
         <div className="stack">
-          {all.map((k, i) => (
-            <details key={k.field} className="colcfg">
-              <summary>
-                <input type="checkbox" checked={!k.hidden} onClick={(e) => e.stopPropagation()} onChange={(e) => setCol(i, { hidden: !e.target.checked })} />
-                <span className="colname">{k.label || k.field}</span>
-                <button onClick={(e) => { e.preventDefault(); moveCol(i, -1) }}>↑</button>
-                <button onClick={(e) => { e.preventDefault(); moveCol(i, 1) }}>↓</button>
-              </summary>
-              <label>Header label<input value={k.label ?? ''} placeholder={k.field} onChange={(e) => setCol(i, { label: e.target.value || undefined })} /></label>
-              <label>Format
-                <select value={k.format ?? 'text'} onChange={(e) => setCol(i, { format: e.target.value as CellFormat })}>
-                  {FORMATS.map((f) => <option key={f}>{f}</option>)}
-                </select>
-              </label>
-              <label>Align
-                <select value={k.align ?? 'left'} onChange={(e) => setCol(i, { align: e.target.value as GridColumn['align'] })}>
-                  <option>left</option><option>center</option><option>right</option>
-                </select>
-              </label>
-              <label>Width (px, blank = auto)<input type="number" value={k.width ?? ''} onChange={(e) => setCol(i, { width: e.target.value ? +e.target.value : undefined })} /></label>
-              {['number', 'currency', 'percent'].includes(k.format ?? '') && (
-                <label>Decimals<input type="number" min={0} max={6} value={k.decimals ?? ''} onChange={(e) => setCol(i, { decimals: e.target.value ? +e.target.value : undefined })} /></label>
-              )}
-              {columns.find((x) => x.title === k.field)?.uidt === 'Attachment' && (
-                <label>Picture size
-                  <select value={k.imgSize ?? 'small'} onChange={(e) => setCol(i, { imgSize: e.target.value as GridColumn['imgSize'] })}>
-                    <option value="small">Small</option><option value="medium">Medium</option><option value="large">Large</option>
+          {all.map((k, i) => {
+            const uidt = columns.find((x) => x.title === k.field)?.uidt ?? ''
+            // A field that can hold web links: choose how they show. Pictures get a size too, unless shown as plain text.
+            const linkable = LINKABLE_TYPES.has(uidt)
+            return (
+              <details key={k.field} className="colcfg">
+                <summary>
+                  <input type="checkbox" checked={!k.hidden} onClick={(e) => e.stopPropagation()} onChange={(e) => setCol(i, { hidden: !e.target.checked })} />
+                  <span className="colname">{k.label || k.field}</span>
+                  <button onClick={(e) => { e.preventDefault(); moveCol(i, -1) }}>↑</button>
+                  <button onClick={(e) => { e.preventDefault(); moveCol(i, 1) }}>↓</button>
+                </summary>
+                <label>Header label<input value={k.label ?? ''} placeholder={k.field} onChange={(e) => setCol(i, { label: e.target.value || undefined })} /></label>
+                <label>Format
+                  <select value={k.format ?? 'text'} onChange={(e) => setCol(i, { format: e.target.value as CellFormat })}>
+                    {FORMATS.map((f) => <option key={f}>{f}</option>)}
                   </select>
                 </label>
-              )}
-              <label>Prefix<input value={k.prefix ?? ''} onChange={(e) => setCol(i, { prefix: e.target.value || undefined })} /></label>
-              <label>Suffix<input value={k.suffix ?? ''} onChange={(e) => setCol(i, { suffix: e.target.value || undefined })} /></label>
-              <label className="check"><input type="checkbox" checked={!!k.bold} onChange={(e) => setCol(i, { bold: e.target.checked })} />Bold</label>
-            </details>
-          ))}
+                <label>Align
+                  <select value={k.align ?? 'left'} onChange={(e) => setCol(i, { align: e.target.value as GridColumn['align'] })}>
+                    <option>left</option><option>center</option><option>right</option>
+                  </select>
+                </label>
+                <label>Width (px, blank = auto)<input type="number" value={k.width ?? ''} onChange={(e) => setCol(i, { width: e.target.value ? +e.target.value : undefined })} /></label>
+                {['number', 'currency', 'percent'].includes(k.format ?? '') && (
+                  <label>Decimals<input type="number" min={0} max={6} value={k.decimals ?? ''} onChange={(e) => setCol(i, { decimals: e.target.value ? +e.target.value : undefined })} /></label>
+                )}
+                {linkable && (
+                  <label title="Web addresses show as pictures or short links (only in the text format; prefix and suffix don’t apply to them)">Links
+                    <select value={k.links ?? 'auto'} onChange={(e) => setCol(i, { links: e.target.value === 'auto' ? undefined : e.target.value as LinkDisplay })}>
+                      {(Object.keys(LINK_DISPLAY_LABELS) as LinkDisplay[]).map((d) => <option key={d} value={d}>{LINK_DISPLAY_LABELS[d]}</option>)}
+                    </select>
+                  </label>
+                )}
+                {(uidt === 'Attachment' || (linkable && k.links !== 'text')) && (
+                  <label>Picture size
+                    <select value={k.imgSize ?? 'small'} onChange={(e) => setCol(i, { imgSize: e.target.value as GridColumn['imgSize'] })}>
+                      <option value="small">Small</option><option value="medium">Medium</option><option value="large">Large</option>
+                    </select>
+                  </label>
+                )}
+                <label>Prefix<input value={k.prefix ?? ''} onChange={(e) => setCol(i, { prefix: e.target.value || undefined })} /></label>
+                <label>Suffix<input value={k.suffix ?? ''} onChange={(e) => setCol(i, { suffix: e.target.value || undefined })} /></label>
+                <label className="check"><input type="checkbox" checked={!!k.bold} onChange={(e) => setCol(i, { bold: e.target.checked })} />Bold</label>
+              </details>
+            )
+          })}
         </div>
       )}
 

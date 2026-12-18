@@ -939,3 +939,105 @@ fieldset.tall { max-height: none; }
 .navgroup-head.drop-in { background: color-mix(in srgb, var(--iface, var(--accent)) 16%, transparent); border-radius: 7px; }
 .nav-drop-top { margin-top: 8px; padding: 8px 10px; border: 1.5px dashed color-mix(in srgb, var(--ink) 25%, transparent); border-radius: 7px; color: var(--mute); font-size: 12px; text-align: center; }
 .nav-drop-top.over { border-color: var(--iface, var(--accent)); color: var(--ink); background: color-mix(in srgb, var(--iface, var(--accent)) 10%, transparent); }
+
+/* ---------- dropdowns: one look everywhere, not the system's own ---------- */
+:root {
+  /* the arrow as a shape: drawn in the text's own (muted) colour, so it follows light, dark and forced app themes */
+  --chev-shape: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='10' height='6' viewBox='0 0 10 6'%3E%3Cpath d='M1 1l4 4 4-4' fill='none' stroke='black' stroke-width='1.6' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E");
+  --chev-l: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='10' height='6' viewBox='0 0 10 6'%3E%3Cpath d='M1 1l4 4 4-4' fill='none' stroke='%23596173' stroke-width='1.6' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E");
+  --chev-d: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='10' height='6' viewBox='0 0 10 6'%3E%3Cpath d='M1 1l4 4 4-4' fill='none' stroke='%23aab2c2' stroke-width='1.6' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E");
+  --chev: var(--chev-l);
+}
+@media (prefers-color-scheme: dark) { :root { --chev: var(--chev-d); } }
+/* an app's own light or dark theme, and light group fills, pick the arrow that shows on them */
+.themed.light, .rec-look.filled, .rec-look.on-fill { --chev: var(--chev-l); }
+.themed.dark { --chev: var(--chev-d); }
+/* :where() keeps these at no weight, so a component's own size (Settings rows, filter chips, cell editors) still wins */
+:where(select:not([multiple]):not([size])) {
+  -webkit-appearance: none; appearance: none; cursor: pointer; padding-right: 28px; text-overflow: ellipsis; min-height: 32px; line-height: 1.25;
+  transition: border-color .12s, box-shadow .12s;
+}
+/* !important on the arrow only: some boxes set their colour with the `background` shorthand, which would wipe it */
+select:not([multiple]):not([size]) {
+  background-image: var(--chev) !important; background-repeat: no-repeat !important; background-position: right 9px center !important; background-size: 10px 6px !important;
+}
+:where(select:not([multiple]):not([size])):hover:not(:disabled) { border-color: var(--accent); }
+select:focus-visible { outline: none; border-color: var(--accent); box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent) 22%, transparent); }
+select:disabled { opacity: .55; cursor: not-allowed; }
+:where(select) option { background: var(--panel); color: var(--ink); }
+:where(select[multiple], select[size]) { padding: 4px; }
+.fchip select:not([multiple]), select.celled:not([multiple]) { min-height: 0; }
+/* light group fills keep dark text (css/layout.css): their dropdowns, and the lists they open, are light too */
+.rec-look:is(.filled, .on-fill) select { background-color: #fff; color: #1d2433; }
+.rec-look:is(.filled, .on-fill) :where(select) option { background: #fff; color: #1d2433; }
+/* Browsers that let pages draw the open list (Chrome 135+): the list matches the app. Others keep their own list. A select
+   then sizes itself to the option chosen, as Airtable's do. */
+@supports (appearance: base-select) {
+  select:not([multiple]):not([size]), select:not([multiple]):not([size])::picker(select) { appearance: base-select; }
+  select:not([multiple]):not([size]) { background-image: none !important; }
+  select:not([multiple]):not([size])::picker-icon {
+    content: ''; display: block; flex: none; align-self: center; width: 10px; height: 6px; margin-inline-start: auto; background-color: var(--mute);
+    -webkit-mask: var(--chev-shape) no-repeat center / 10px 6px; mask: var(--chev-shape) no-repeat center / 10px 6px; transition: transform .15s;
+  }
+  select:not([multiple]):not([size]):open::picker-icon { transform: rotate(180deg); }
+  select:not([multiple]):not([size]) { padding-right: 9px; column-gap: 8px; align-items: center; }
+  select::picker(select) {
+    border: 1px solid var(--line); border-radius: 10px; background: var(--panel); color: var(--ink); padding: 4px;
+    box-shadow: 0 10px 30px rgba(15, 23, 42, .16), 0 2px 6px rgba(15, 23, 42, .08); margin-top: 4px; max-height: min(320px, 60vh);
+  }
+  .rec-look:is(.filled, .on-fill) select::picker(select) { background: #fff; color: #1d2433; border-color: #e3e6eb; }
+  select option, .rec-look:is(.filled, .on-fill) :where(select) option { background: transparent; color: inherit; padding: 6px 10px; border-radius: 6px; cursor: pointer; }
+  select option:hover, select option:focus-visible { background: color-mix(in srgb, var(--accent) 10%, transparent); outline: none; }
+  select option:checked { background: color-mix(in srgb, var(--accent) 16%, transparent); font-weight: 600; }
+  select option::checkmark { display: none; }
+}
+
+/* ---------- editable values: show what kind of change they take, before anyone clicks ---------- */
+/* Dropdowns, dates and linked records carry an arrow all the time (drawn in the value's own colour, so it shows on fills and
+   themes); text shows the ✎ on hover. The arrow is a ::before, so the hover pencil and hover tint stay as they were. */
+td.ed-cell:is([data-ed=select], [data-ed=date], [data-ed=link]) { padding-right: 24px !important; }
+td.ed-cell:is([data-ed=select], [data-ed=date], [data-ed=link])::before,
+.ed-val:is([data-ed=select], [data-ed=date], [data-ed=link])::before {
+  content: ''; position: absolute; top: 50%; width: 10px; height: 6px; transform: translateY(-50%); pointer-events: none;
+  background-color: currentColor; opacity: .55; -webkit-mask: var(--chev-shape) no-repeat center / 10px 6px; mask: var(--chev-shape) no-repeat center / 10px 6px;
+}
+td.ed-cell:is([data-ed=select], [data-ed=date], [data-ed=link])::before { right: 8px; }
+td.ed-cell:is([data-ed=select], [data-ed=date], [data-ed=link]):hover::before, .ed-val:is([data-ed=select], [data-ed=date], [data-ed=link]):hover::before { opacity: .9; color: var(--accent); }
+/* the hover pencil would sit on the arrow: these show the arrow only */
+td.ed-cell:is([data-ed=select], [data-ed=date], [data-ed=link]):hover::after, .ed-val:is([data-ed=select], [data-ed=date], [data-ed=link]):hover::after { content: none; }
+td.ed-cell.one { cursor: pointer; }
+td.ed-check-cell input { width: 16px; height: 16px; cursor: pointer; accent-color: var(--accent); margin: 0; vertical-align: middle; }
+td.ed-check-cell:hover { outline: 0; }
+td.ed-check-cell::after, td.ed-check-cell:hover::after { content: none; }
+
+/* in a record popup: editable values are underlined with dashes, so they read as changeable even before hovering */
+.ed-val { position: relative; }
+.ed-val:not(.box) { border-bottom: 1px dashed color-mix(in srgb, var(--accent) 45%, transparent); border-radius: 4px 4px 0 0; }
+.ed-val.one { cursor: pointer; }
+.ed-val:not(.box):is([data-ed=select], [data-ed=date], [data-ed=link]) { padding-right: 18px; }
+.ed-val:not(.box):is([data-ed=select], [data-ed=date], [data-ed=link])::before { right: 3px; }
+.ed-val.box:is([data-ed=select], [data-ed=date], [data-ed=link]) { padding-right: 30px; }
+.ed-val.box:is([data-ed=select], [data-ed=date], [data-ed=link])::before { right: 11px; }
+.ed-val:focus-visible { outline: 2px solid color-mix(in srgb, var(--accent) 45%, transparent); outline-offset: 1px; }
+.ed-check { display: inline-flex; align-items: center; gap: 6px; cursor: pointer; }
+.ed-check input { width: 16px; height: 16px; margin: 0; cursor: pointer; accent-color: var(--accent); }
+/* links and pictures open themselves, so an editable one has its own small ✎ button */
+.ed-val.has-links { display: inline-flex; align-items: flex-start; gap: 6px; flex-wrap: wrap; max-width: 100%; cursor: default; }
+.ed-val.has-links.box { display: flex; }
+.ed-val.has-links:hover::after { content: none; }
+.ed-pencil { border: 1px solid var(--line); background: var(--panel); color: var(--accent); border-radius: 6px; padding: 0 6px; font-size: 12px; line-height: 20px; cursor: pointer; flex: none; }
+.ed-pencil:hover, .ed-pencil:focus-visible { border-color: var(--accent); }
+
+/* one-click editing: the small button at the start of a row that opens its record */
+th.open-cell, td.open-cell { width: 30px; padding-left: 4px !important; padding-right: 0 !important; text-align: center; }
+.row-open { border: 0; background: transparent; padding: 2px 5px; font-size: 14px; line-height: 1; color: var(--mute); cursor: pointer; border-radius: 5px; }
+.row-open:hover, .row-open:focus-visible { color: var(--accent); background: color-mix(in srgb, var(--accent) 10%, transparent); }
+
+/* link chips: a long address never stretches its box */
+.filechip { max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; vertical-align: middle; box-sizing: border-box; }
+.filechip:hover { border-color: var(--accent); color: var(--accent); }
+/* a choice with its explanation under it (Editing: "Start editing with") */
+fieldset.radios { display: flex; flex-direction: column; gap: 6px; }
+fieldset.radios .check { align-items: flex-start; }
+fieldset.radios .check input { margin-top: 3px; flex: none; }
+fieldset.radios .check > span small { display: block; font-size: 12px; line-height: 1.35; margin-top: 1px; }

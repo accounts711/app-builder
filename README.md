@@ -285,11 +285,26 @@ Off by default, and deliberately hard to switch on by accident. Editing needs **
    formulas and created / modified timestamps are always read only. Turning editing on ticks every eligible field to start
    with, so untick what should stay locked. Fields added to the table later start unticked.
 
-**How it looks and works:** an "✎ Editable" chip on the block, a ✎ in the header of editable columns, and a dotted outline
-with a pencil when you hover a value. **Double-click** a value to edit it (a single click still opens the record).
-Enter or clicking away saves, Esc cancels. Dropdowns, checkboxes and date pickers get the right kind of editor, and the
-same double-click works inside the record popup. The value flashes green when saved. The builder canvas never edits (so you
-can't change data while designing); Preview and the real app do.
+**How it looks and works:** an "✎ Editable" chip on the block, a ✎ in the header of editable columns, an arrow on
+editable dropdowns, dates and linked records (all the time, not just on hover), a dashed underline under editable values in
+the record popup, and a dotted outline with a pencil when you hover a value. Editable tick boxes are real tick boxes: one
+click ticks or unticks and saves. **Double-click** a value to edit it (a single click still opens the record), or choose
+**Start editing with → One click** in the Editing section: then one click edits, and each row gets a small ⤢ button that
+opens its record (record popups and related lists follow the same choice). Enter or clicking away saves, Esc cancels.
+Dropdowns, checkboxes and date pickers get the right kind of editor. The value flashes green when saved. The builder canvas
+never edits (so you can't change data while designing); Preview and the real app do.
+
+**Dropdowns** across the app have one look of their own instead of the system's. In Chrome and Edge (version 135 or later)
+the open list is styled too, and a dropdown sizes itself to the option chosen; Safari and Firefox keep their own list.
+
+**Web links and picture links.** A URL field, or a text, formula or lookup field that holds only web addresses, shows each
+address as a short link ("example.com › page") that opens in a new tab, and an https address of a picture (.jpg, .png,
+.webp…, or a picture service such as Unsplash, Imgur or Cloudinary) as the picture itself (click for the full-size viewer).
+A sentence that merely contains an address stays as text. Per grid column (and per field in a record layout), **Links**
+chooses *Pictures and links (automatic)*, *Always as pictures* (for picture addresses with no file ending) or *Plain text*.
+Gallery and kanban covers, record review thumbnails and the side photo in a record popup can use a link field as well as
+an attachment field. An editable link has a small ✎ button to change the address (clicking the link opens it). Only
+http/https addresses count, and only https pictures load (the page's security rules block the rest).
 
 **Safety:** edits are saved straight to the database (not as drafts). The server checks everything again on every change
 (it never trusts the browser), refuses bad values (“abc” in a number, a choice that doesn't exist, a wrong date format), and
@@ -457,7 +472,7 @@ name once. A table without the field counts as empty there: "Status is Ready" le
 
 Things people can do: search across every table, filter, click a table chip to hide or show it, click a record, step with **‹ ›** or the **↑ ↓** keys (or **j / k**) when the list has focus. The list reloads by itself when a table changes, like the other elements.
 
-**Editing in the record panel.** Each table has its own **Editing** section in the inspector: switch it on, choose who may edit (admins always can; supervisors and floor staff only if ticked) and tick exactly which fields may be changed. Nothing is editable until fields are ticked. In the finished app and Preview, double-click a value in the record panel (an **✎ Editable** tag shows when you can), change it, press Enter or click away. It saves straight to the database, the badges and the list update at once, and the change is recorded in the audit log under the review's name and the table. Like every other element, the server checks the rules again on every save, so a table that is not switched on, a field that is not ticked, or a role that is not allowed is refused even if someone tries to bypass the page. IDs, pictures, lists, formulas and timestamps are never editable, and the database connection must have "Allow editing" on in Settings.
+**Editing in the record panel.** Each table has its own **Editing** section in the inspector: switch it on, choose who may edit (admins always can; supervisors and floor staff only if ticked) and tick exactly which fields may be changed. Nothing is editable until fields are ticked. In the finished app and Preview, double-click a value in the record panel (or click once, if **Start editing with → One click** is chosen; an **✎ Editable** tag shows when you can), change it, press Enter or click away. It saves straight to the database, the badges and the list update at once, and the change is recorded in the audit log under the review's name and the table. Like every other element, the server checks the rules again on every save, so a table that is not switched on, a field that is not ticked, or a role that is not allowed is refused even if someone tries to bypass the page. IDs, pictures, lists, formulas and timestamps are never editable, and the database connection must have "Allow editing" on in Settings.
 
 **Text-box look.** In the same Editing section, tick **Editable values look like text boxes (click once to edit)**. Editable values then show as bordered boxes, like a form, and open with a single click (or Enter when focused) instead of a double-click. Values that cannot be edited stay plain, so you can see at a glance what is a form field. The same tick is in the Editing section of grids, kanban and gallery elements, where it styles their record popup.
 

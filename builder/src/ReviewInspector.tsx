@@ -9,12 +9,14 @@ import { FiltersEditor } from './FilterEditor'
 import { FilterBarInspector } from './FilterBar'
 import { TablePicker } from './TablePicker'
 import { RecordInspector } from './RecordView'
+import { pictureFieldOptions, PICTURE_LINK_HINT } from './record-core'
 import { BADGE_SLOTS, badgeUsed, cleanEmoji, fiveBadges, mergeColumns, newReviewSource, REVIEW_PALETTE } from './review-core'
 import { Badge, BADGE_ICON_KEYS, BADGE_ICONS, BadgeGlyph } from './review-icons'
 import { FILTER_OPS, OP_LABELS } from './types'
 import type { Block, BlockConfig, ColumnMeta, Filter, NcRecord, PopupView, ReviewBadge, ReviewConfig, ReviewSource, TableMeta, ViewMeta } from './types'
 
 const hasValue = (op: string) => !['blank', 'notblank'].includes(op)
+
 const QUICK_EMOJI = ['✅', '⚠️', '🔥', '⭐', '💶', '📦', '🚚', '🧪', '📷', '🔒', '❤️', '🏺', '🎨', '⏰', '👤', '🚩']
 
 /** One condition of a badge: "Status is Ready", "Paid is ticked", "Collect by is less than today". */
@@ -119,7 +121,8 @@ function SourceCard({ block, src, index, conns, popupViews, onViewsChange, onCha
 
   const set = (p: Partial<ReviewSource>) => onChange({ ...src, ...p })
   const names = columns.map((c) => c.title)
-  const pictures = columns.filter((c) => c.uidt === 'Attachment').map((c) => c.title)
+  const pictures = pictureFieldOptions(columns, sample, src.imageField)
+  const pictureLinks = pictures.some((n) => columns.find((c) => c.title === n)?.uidt !== 'Attachment')
   const dbs = conns.filter((x) => isDb(x.type))
   const defaultDb = dbs.find((x) => x.isDefault)
   const filters = src.filters ?? []
@@ -129,7 +132,7 @@ function SourceCard({ block, src, index, conns, popupViews, onViewsChange, onCha
   const editBlock = sourceAsBlock(block, src)
   editBlock.config = { ...editBlock.config, editFields: src.editFields, popupEditFields: undefined } // not ticked yet = the inspector offers every editable field
   const pseudo: Block = { id: `review-${src.id}`, type: 'grid', title: src.label, span: 12, tableId: src.tableId, connectionId: src.connectionId, viewId: src.viewId, config: { record: src.record, recordViewId: src.recordViewId, actions: src.actions } }
-  const reset = { editStyle: undefined, editable: undefined, editRoles: undefined, editFields: undefined, record: undefined, actions: undefined, recordViewId: undefined, viewId: undefined, titleField: undefined, subtitleFields: [], imageField: undefined, sort: undefined, filters: [], badges: badges.map((b) => ({ ...b, when: [] })) }
+  const reset = { editStyle: undefined, editClick: undefined, editable: undefined, editRoles: undefined, editFields: undefined, record: undefined, actions: undefined, recordViewId: undefined, viewId: undefined, titleField: undefined, subtitleFields: [], imageField: undefined, sort: undefined, filters: [], badges: badges.map((b) => ({ ...b, when: [] })) }
 
   return (
     <details className="fcard calsrc" open={index === 0 || !src.tableId}>
@@ -181,8 +184,9 @@ function SourceCard({ block, src, index, conns, popupViews, onViewsChange, onCha
               </details>
               <label>Thumbnail picture
                 <select value={src.imageField ?? ''} onChange={(e) => set({ imageField: e.target.value || undefined })}>
-                  <option value="">{pictures.length ? '— none —' : '— no picture fields in this table —'}</option>{pictures.map((n) => <option key={n}>{n}</option>)}
+                  <option value="">{pictures.length ? '— none —' : '— no picture fields or picture links in this table —'}</option>{pictures.map((n) => <option key={n}>{n}</option>)}
                 </select>
+                {pictureLinks && <small>{PICTURE_LINK_HINT}</small>}
               </label>
               <div className="frow">
                 <select value={src.sort?.field ?? ''} onChange={(e) => set({ sort: e.target.value ? { field: e.target.value, dir: src.sort?.dir ?? 'asc' } : undefined })} aria-label="Sort by">
@@ -211,7 +215,7 @@ function SourceCard({ block, src, index, conns, popupViews, onViewsChange, onCha
             <RecordInspector block={pseudo} columns={columns} sample={sample} popupViews={popupViews} onViewsChange={onViewsChange}
               onChange={(b) => set({ record: b.config.record, recordViewId: b.config.recordViewId, actions: b.config.actions })} />
             <EditingInspector block={editBlock} columns={columns} panelOnly
-              onChange={(b) => set({ editable: b.config.editable || undefined, editRoles: b.config.editRoles, editFields: b.config.editFields, editStyle: b.config.editStyle })} />
+              onChange={(b) => set({ editable: b.config.editable || undefined, editRoles: b.config.editRoles, editFields: b.config.editFields, editStyle: b.config.editStyle, editClick: b.config.editClick })} />
             <ActionsInspector block={pseudo} sample={sample} noBulk onChange={(b) => set({ actions: b.config.actions })} />
             <label>Most records loaded
               <input type="number" min={20} max={1000} step={20} value={src.limit ?? 300} onChange={(e) => set({ limit: Math.max(20, Math.min(1000, +e.target.value || 300)) })} />

@@ -1,11 +1,12 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import { isAttachmentValue } from './attachments'
 import { uid } from './data'
 import {
   ACCENT_COLORS, COLS, FILL_COLORS, FRAMES, PRESETS, TEXT_COLORS, applyStyle, boxLook, duplicate, groupEdges, hasStyle, hasTitleRow,
   isGroup, isSystemField, membersOf, moveGroup, place, presetOf, removeItem, resolve, typeIcon,
 } from './layout-core'
-import { FieldValue, PlainItem } from './RecordView'
+import { FieldValue, PlainItem, showsPictures } from './RecordView'
+import { LINKABLE_TYPES, LINK_DISPLAY_LABELS } from './link-core'
+import type { LinkDisplay } from './link-core'
 import { RelatedSetupPanel } from './RelatedRecords'
 import type { ActionButton, Block, ColumnMeta, NcRecord, PopupView, RecordItem, RecordLayout } from './types'
 import './css/layout.css'
@@ -285,7 +286,10 @@ export function LayoutEditor({ block, columns, sample, initial, ownButtons, popu
 
   const presets = selected ? PRESETS.filter((p) => !p.for || p.for.includes(selected.kind)) : []
   const styleable = selected && ['field', 'text', 'group', 'image'].includes(selected.kind)
-  const isPics = (it: RecordItem) => colOf(it.field)?.uidt === 'Attachment' || isAttachmentValue(sample?.[it.field ?? ''])
+  /** A field that holds web links (text, URL, formula, lookup): it gets the "Links" choice. */
+  const isLinkable = (it: RecordItem) => { const t = colOf(it.field)?.uidt; return !!t && LINKABLE_TYPES.has(t) }
+  // pictures: an attachment field, or a field whose links are drawn as pictures (in the sample, or chosen as pictures on purpose)
+  const isPics = (it: RecordItem) => showsPictures(sample?.[it.field ?? ''], colOf(it.field), it.links) || (isLinkable(it) && it.links === 'picture')
 
   return (
     <div className="editor-bg">
@@ -378,7 +382,7 @@ export function LayoutEditor({ block, columns, sample, initial, ownButtons, popu
                       ) : it.kind === 'field' ? (
                         <>
                           {!it.hideLabel && <dt>{it.label || it.field}</dt>}
-                          <dd className={it.size && it.size !== 'normal' ? it.size : undefined}>{sample ? <FieldValue v={sample[it.field ?? '']} col={colOf(it.field)} mode={it.imageMode} /> : colOf(it.field)?.uidt === 'Attachment' ? '🖼 pictures' : 'value'}</dd>
+                          <dd className={it.size && it.size !== 'normal' ? it.size : undefined}>{sample ? <FieldValue v={sample[it.field ?? '']} col={colOf(it.field)} mode={it.imageMode} links={it.links} /> : colOf(it.field)?.uidt === 'Attachment' ? '🖼 pictures' : 'value'}</dd>
                         </>
                       ) : it.kind === 'history' ? (
                         <div className="ed-hist"><b>🕘 Edit history</b><small>Shows who changed this record and when, like a chat. Make it tall enough for a few messages.</small></div>
@@ -425,6 +429,14 @@ export function LayoutEditor({ block, columns, sample, initial, ownButtons, popu
                     <label>Label<input value={selected.label ?? ''} placeholder={selected.field} onChange={(e) => patch(selected.id, { label: e.target.value || undefined })} /></label>
                     <label className="check"><input type="checkbox" checked={!!selected.hideLabel} onChange={(e) => patch(selected.id, { hideLabel: e.target.checked })} />Hide label</label>
                     {isMissing(selected.field) && <small className="rec-missing">This field is not in the table yet. It is shown here and in Preview only; the finished app leaves it out until the column exists.</small>}
+                    {isLinkable(selected) && (
+                      <label>Links
+                        <select value={selected.links ?? 'auto'} onChange={(e) => patch(selected.id, { links: e.target.value === 'auto' ? undefined : e.target.value as LinkDisplay })}>
+                          {(Object.keys(LINK_DISPLAY_LABELS) as LinkDisplay[]).map((k) => <option key={k} value={k}>{LINK_DISPLAY_LABELS[k]}</option>)}
+                        </select>
+                      </label>
+                    )}
+                    {isLinkable(selected) && <small>When the field holds only web addresses: pictures are shown as pictures and other addresses as short links. “Always as pictures” suits picture services whose addresses have no .jpg.</small>}
                     {isPics(selected) && (
                       <label>Show pictures as
                         <select value={selected.imageMode ?? 'thumbs'} onChange={(e) => patch(selected.id, { imageMode: e.target.value as RecordItem['imageMode'] })}>

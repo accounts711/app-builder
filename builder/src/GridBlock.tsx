@@ -1,18 +1,19 @@
 import { useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { ActionBtn } from './Actions'
-import { isAttachmentValue, Thumbs } from './attachments'
+import { isAttachmentValue, linkAtt, Thumbs } from './attachments'
 import { BulkBar, useSelection } from './BulkBar'
 import { cellText, formatCell, groupRows, resolveColumns, ruleMatches } from './data'
-import { CellEditor } from './editing'
+import { CellEditor, editKind, editTip, isTicked } from './editing'
 import type { EditApi } from './editing'
 import { Chip, GroupLabel } from './KanbanBlock'
 import { sectionOrder, toggled } from './kanban-core'
+import { LINKABLE_TYPES, linksIn } from './link-core'
 import { notify } from './n8n'
 import type { Block, ColumnMeta, NcRecord } from './types'
 import './css/boards.css'
 
 const PAD = { compact: '3px 8px', normal: '7px 10px', comfortable: '12px 14px' }
-type Lead = 'actions' | 'tick' | 'num'   // the small columns that can sit before the data columns
+type Lead = 'actions' | 'tick' | 'open' | 'num'   // the small columns that can sit before the data columns
 
 export function GridBlock({ block, rows, columns, onOpen, editing }: {
   block: Block; rows: NcRecord[]; columns: ColumnMeta[]; onOpen: (r: NcRecord) => void; editing?: EditApi
@@ -24,11 +25,19 @@ export function GridBlock({ block, rows, columns, onOpen, editing }: {
   const first = gridActions.length > 0 && c.actionsPos === 'first'
   const last = gridActions.length > 0 && !first
   const [q, setQ] = useState('')
-  // Inline editing: double-click a value. A single click still opens the record, after a short wait so a double-click can win.
+  // Inline editing: double-click a value (a single click still opens the record, after a short wait so a double-click can
+  // win), or with one-click editing a click on an editable value edits it and the row's ⤢ button opens the record.
   const keyField = columns.find((x) => x.pk)?.title
   const [ed, setEd] = useState<{ key: unknown; field: string }>()
   const [flash, setFlash] = useState<string>()
   const timer = useRef<number | undefined>(undefined)
+  // tick boxes being saved: a second click (a double-click) waits for the first save instead of saving again
+  const [ticking, setTicking] = useState<ReadonlySet<string>>(new Set())
+  const tick = async (r: NcRecord, field: string, cid: string, v: boolean) => {
+    if (ticking.has(cid)) return
+    setTicking((t) => new Set(t).add(cid))
+    try { await commit(r, field, v) } finally { setTicking((t) => { const n = new Set(t); n.delete(cid); return n }) }
+  }
   const commit = async (r: NcRecord, field: string, v: unknown) => {
     setEd(undefined)
     try {
@@ -65,7 +74,10 @@ export function GridBlock({ block, rows, columns, onOpen, editing }: {
 
   // Frozen first column: the small leading columns and the first data column stay put when scrolling sideways. Their left
   // offsets are measured from the table itself, so column widths (set or automatic) are always right.
-  const lead: Lead[] = [...(first ? ['actions' as const] : []), ...(bulk ? ['tick' as const] : []), ...(s.showRowNumbers ? ['num' as const] : [])]
+  // One-click editing takes the click on a value, so each row gets a small "open" button for its record.
+  const oneClick = editing?.click === 'single'
+  const openBtn = oneClick && s.rowClick !== 'none'
+  const lead: Lead[] = [...(first ? ['actions' as const] : []), ...(bulk ? ['tick' as const] : []), ...(openBtn ? ['open' as const] : []), ...(s.showRowNumbers ? ['num' as const] : [])]
   const frozenN = s.freezeFirst && cols.length ? lead.length + 1 : 0
   const [lefts, setLefts] = useState<number[]>([])
   const tableRef = useRef<HTMLTableElement>(null)
@@ -172,6 +184,10 @@ export function GridBlock({ block, rows, columns, onOpen, editing }: {
             <td key="tick" className={'tick-cell' + frozen(j)} style={cell(frz(j, base))} onClick={(e) => e.stopPropagation()} onDoubleClick={(e) => e.stopPropagation()}>
               <input type="checkbox" checked={sel.has(key)} onChange={() => sel.toggle(key)} aria-label="Select this row" />
             </td>
+          ) : l === 'open' ? (
+            <td key="open" className={'open-cell' + frozen(j)} style={cell(frz(j, base))} onDoubleClick={(e) => e.stopPropagation()}>
+              <button type="button" className="row-open" title="Open this record" aria-label="Open this record" onClick={(e) => { e.stopPropagation(); onOpen(r) }}>⤢</button>
+            </td>
           ) : <td key="num" className={frozen(j).trim()} style={cell({ color: 'var(--mute)', ...frz(j, base) })}>{pg * size + i + 1}</td>)}
         {cols.map((k, n) => {
           const j = lead.length + n
@@ -179,18 +195,38 @@ export function GridBlock({ block, rows, columns, onOpen, editing }: {
           const raw = r[k.field]
           const pics = isAttachmentValue(raw)
           const col = columns.find((x) => x.title === k.field)
-          const text = pics ? '' : formatCell(raw, k, col)
+          // Web links (a URL field, or text/formula/lookup holding only addresses) show as pictures or short link chips, only
+          // in a plain-text column: a number/date/badge format keeps its own look. Prefix and suffix don't apply to them.
+          const links = !pics && (k.format ?? 'text') === 'text' && k.links !== 'text' && (!col || LINKABLE_TYPES.has(col.uidt))
+            ? linksIn(raw, k.links ?? 'auto').map(linkAtt) : []
+          const text = pics || links.length ? '' : formatCell(raw, k, col)
           const canEd = !!editing && !!keyField && editing.can(k.field)
           const cid = canEd ? `${String(r[keyField!])}|${k.field}` : ''
           const isEd = canEd && !!ed && ed.key === r[keyField!] && ed.field === k.field
+          const kind = canEd ? editKind(col) : undefined
+          const startEd = (e: React.MouseEvent) => { e.stopPropagation(); window.clearTimeout(timer.current); setEd({ key: r[keyField!], field: k.field }) }
+          // A tick box that can be changed is a real tick box: one click ticks it and saves, in either editing mode.
+          if (kind === 'check' && !isEd) {
+            const on = isTicked(raw)
+            return (
+              <td key={k.field} className={'ed-cell ed-check-cell ' + (flash === cid && cid ? 'flash' : '') + frozen(j)} data-ed="check"
+                onClick={(e) => e.stopPropagation()} onDoubleClick={(e) => e.stopPropagation()}
+                style={cell({ textAlign: k.align ?? 'center', background: cellRule?.bg, color: cellRule?.fg, verticalAlign: 'middle', ...frz(j, cellRule?.bg ?? base) })}>
+                <input type="checkbox" checked={on} disabled={ticking.has(cid)} aria-label={k.label || k.field} onChange={() => { void tick(r, k.field, cid, !on) }} />
+              </td>
+            )
+          }
           return (
-            <td key={k.field} className={(canEd ? 'ed-cell ' : '') + (isEd ? 'editing ' : '') + (flash === cid && cid ? 'flash' : '') + frozen(j)}
-              title={canEd && !isEd ? 'Double-click to edit' : undefined}
-              onDoubleClick={canEd ? (e) => { e.stopPropagation(); window.clearTimeout(timer.current); setEd({ key: r[keyField!], field: k.field }) } : undefined}
-              style={cell({ textAlign: k.align, fontWeight: k.bold ? 700 : undefined, background: cellRule?.bg, color: cellRule?.fg, verticalAlign: pics ? 'middle' : undefined, ...frz(j, cellRule?.bg ?? base) })}>
+            <td key={k.field} className={(canEd ? 'ed-cell ' + (oneClick ? 'one ' : '') : '') + (isEd ? 'editing ' : '') + (flash === cid && cid ? 'flash' : '') + frozen(j)}
+              data-ed={isEd ? undefined : kind}
+              title={canEd && !isEd ? editTip(editing!.click) : undefined}
+              onClick={canEd && oneClick && !isEd ? startEd : undefined}
+              onDoubleClick={canEd && !isEd ? startEd : undefined}
+              style={cell({ textAlign: k.align, fontWeight: k.bold ? 700 : undefined, background: cellRule?.bg, color: cellRule?.fg, verticalAlign: pics || links.length ? 'middle' : undefined, ...frz(j, cellRule?.bg ?? base) })}>
               {/* `block` is an optional prop CellEditor is gaining (pickers for link and picture fields); passed as a spread so this compiles before and after */}
               {isEd && col ? <CellEditor col={col} value={raw} onCancel={() => setEd(undefined)} onCommit={(v) => commit(r, k.field, v)} {...{ block }} />
                 : pics ? <Thumbs value={raw} size={k.imgSize} />
+                : links.length ? <Thumbs items={links} size={k.imgSize} />
                 : k.format === 'badge' && text ? <Chip color={col?.colors?.[cellText(raw)]}>{text}</Chip> : text}
             </td>
           )
@@ -215,10 +251,11 @@ export function GridBlock({ block, rows, columns, onOpen, editing }: {
                         title={picked >= visible.length && visible.length ? 'Select none' : 'Select all shown'} aria-label="Select all shown"
                         onChange={(e) => (e.target.checked ? sel.setAll(visible.map((r) => r[keyField!])) : sel.clear())} />
                     </th>
-                  ) : <th key="num" className={frozen(j).trim()} style={head({ width: 36, ...frz(j, s.headerBg, true) })}>#</th>)}
+                  ) : l === 'open' ? <th key="open" className={'open-cell' + frozen(j)} style={head({ width: 30, ...frz(j, s.headerBg, true) })} aria-label="Open" />
+                  : <th key="num" className={frozen(j).trim()} style={head({ width: 36, ...frz(j, s.headerBg, true) })}>#</th>)}
                 {cols.map((k, n) => (
                   <th key={k.field} className={frozen(lead.length + n).trim()} style={head({ width: k.width, textAlign: k.align, ...frz(lead.length + n, s.headerBg, true) })}>
-                    {k.label || k.field}{editing?.can(k.field) && <span className="edit-flag" title="You can edit this column: double-click a value">✎</span>}
+                    {k.label || k.field}{editing?.can(k.field) && <span className="edit-flag" title={`You can edit this column: ${editing.click === 'single' ? 'click' : 'double-click'} a value`}>✎</span>}
                   </th>
                 ))}
                 {last && <th style={head({ width: 1 })}>Actions</th>}

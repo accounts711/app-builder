@@ -1,19 +1,20 @@
 // "Related records" in a popup (a small table of the rows of another table that belong to this record), the records of a link
 // field as clickable chips, and the popup that opens on top when one of them is clicked.
 import { createContext, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
-import type { SyntheticEvent } from 'react'
+import type { ReactNode, SyntheticEvent } from 'react'
 import { createPortal } from 'react-dom'
 import { updateRelatedRecord } from './api'
-import { ConnContext } from './attachments'
+import { ConnContext, Thumbs, attachments, pictureItems } from './attachments'
 import { showText } from './data'
-import { CellEditor, EditCtx, isEditableType } from './editing'
+import { CellEditor, EditCtx, editClickOf, editKind, editTip, isEditableType } from './editing'
 import { FiltersEditor } from './FilterEditor'
+import { LINKABLE_TYPES } from './link-core'
 import { notify } from './n8n'
 import { getColumns, getLinked, getRecord } from './nocodb'
 import { RecordView, linkText } from './RecordView'
 import { RELATED_LIMIT, cleanPaths, isLinkCol, loadRelated, pathTables } from './related-core'
 import type { RelatedRow } from './related-core'
-import type { Block, ColumnMeta, NcRecord, PopupView, RecordItem, RecordLayout, RelatedHop, RelatedSetup } from './types'
+import type { Block, ColumnMeta, EditClick, NcRecord, PopupView, RecordItem, RecordLayout, RelatedHop, RelatedSetup } from './types'
 
 /** The app's saved popup layouts, for rows and chips that open a record on top. */
 export const PopupViewsCtx = createContext<PopupView[]>([])
@@ -25,9 +26,13 @@ export const RelatedEditCtx = createContext<{ blockId?: string; sourceId?: strin
 
 const columnsOf = (conn?: string) => (t: string) => getColumns(t, conn)
 
-/** Text for a value in the list: linked records by name, dates with times written out, ticks as ✓. */
-function cellOf(v: unknown, col?: ColumnMeta): string {
+/** A value in the list: linked records by name, dates with times written out, ticks as ✓, pictures and web links as small
+ * pictures and link chips (which open only themselves, not the row). */
+function cellOf(v: unknown, col?: ColumnMeta, conn?: string): ReactNode {
   if (col?.uidt === 'Checkbox') return v === true || v === 1 || v === 'true' ? '✓' : ''
+  // Only by the field's type: a linked record that happens to have a "url" field must still show by name, not as a file.
+  const pics = col?.uidt === 'Attachment' ? attachments(v, conn) : col && LINKABLE_TYPES.has(col.uidt) ? pictureItems(v, conn) : []
+  if (pics.length) return <Thumbs items={pics} size="small" />
   if (Array.isArray(v) || (v && typeof v === 'object')) return linkText(v)
   return showText(v, col)
 }
@@ -144,7 +149,7 @@ export function LinkChips({ row, col, block }: { row: NcRecord; col: ColumnMeta;
 export const relatedEditable = (c?: ColumnMeta) => !!c && isEditableType(c) && !isLinkCol(c) && c.uidt !== 'Attachment'
 
 /** The list itself, in the popup (and the editor's preview, which shows it read only). */
-export function RelatedList({ it, row, cols, block, preview }: { it: RecordItem; row: NcRecord; cols: ColumnMeta[]; block?: Block; preview?: boolean }) {
+export function RelatedList({ it, row, cols, block, preview, click: popupClick }: { it: RecordItem; row: NcRecord; cols: ColumnMeta[]; block?: Block; preview?: boolean; click?: EditClick }) {
   const r = it.related
   const conn = useContext(ConnContext)
   const edit = useContext(RelatedEditCtx)
@@ -175,6 +180,9 @@ export function RelatedList({ it, row, cols, block, preview }: { it: RecordItem;
   const fields = r.fields ?? []
   const paths = cleanPaths(r)
   const canEdit = !preview && !!edit.allowed && app.appId != null && !!edit.blockId && (r.editFields?.length ?? 0) > 0
+  // one click or a double-click, the same as the popup's own values (record review and calendar keep it per table, so it
+  // comes from the popup's editing; the block's setting otherwise)
+  const click: EditClick = popupClick ?? (block ? editClickOf(block.config, 'popup') : 'double')
   const save = async (x: RelatedRow, field: string, value: unknown) => {
     setEd(undefined)
     try {
@@ -206,10 +214,11 @@ export function RelatedList({ it, row, cols, block, preview }: { it: RecordItem;
                       }
                       const me = ed && ed.key === `${x.tableId}|${String(x.key)}` && ed.field === f
                       if (can && me) return <td key={f} className="editing" onClick={(e) => e.stopPropagation()}><CellEditor col={col!} value={v} onCancel={() => setEd(undefined)} onCommit={(nv) => save(x, f, nv)} /></td>
+                      const start = (e: React.MouseEvent) => { e.stopPropagation(); setEd({ key: `${x.tableId}|${String(x.key)}`, field: f }) }
                       return (
-                        <td key={f} className={can ? 'ed-cell' : undefined} title={can ? 'Double-click to edit' : undefined}
-                          onDoubleClick={can ? (e) => { e.stopPropagation(); setEd({ key: `${x.tableId}|${String(x.key)}`, field: f }) } : undefined}>
-                          {cellOf(v, col)}
+                        <td key={f} className={can ? 'ed-cell' + (click === 'single' ? ' one' : '') : undefined} data-ed={can ? editKind(col) : undefined} title={can ? editTip(click) : undefined}
+                          onClick={can && click === 'single' ? start : undefined} onDoubleClick={can ? start : undefined}>
+                          {cellOf(v, col, conn)}
                         </td>
                       )
                     })}

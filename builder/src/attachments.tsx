@@ -1,4 +1,8 @@
 import { createContext, useContext, useEffect, useState } from 'react'
+import { createPortal } from 'react-dom'
+import type { MouseEvent as ReactMouseEvent } from 'react'
+import { imageLinksIn, linksIn } from './link-core'
+import type { LinkDisplay, LinkItem } from './link-core'
 import './css/forms.css'
 
 /** Which NocoDB connection the pictures being shown belong to (set by the block that renders them). */
@@ -46,8 +50,45 @@ export function attachments(v: unknown, conn?: string): Att[] {
   return out
 }
 
-/** First picture of a cell (used by gallery / kanban covers). */
-export const firstImage = (v: unknown, conn?: string): Att | undefined => attachments(v, conn).find((x) => x.image)
+/** A web link in a field (URL, text, formula, lookup) as a file: a picture when it is one, else a link chip. */
+export const linkAtt = (l: LinkItem): Att => ({ url: l.url, thumb: l.url, title: l.label, image: l.image })
+
+/**
+ * What a field value shows as pictures and files: an attachment field's files, or the web links in any other field (pictures
+ * when they look like pictures, see link-core). [] when the value is neither: then it is shown as text.
+ */
+export function pictureItems(v: unknown, conn?: string, links: LinkDisplay = 'auto'): Att[] {
+  if (isAttachmentValue(v)) return attachments(v, conn)
+  return linksIn(v, links).map(linkAtt)
+}
+
+/** First picture of a cell (gallery, kanban and review covers): an attachment, or else the first https link in the field
+ * (the field was chosen as the picture on purpose, so any https link counts, even without .jpg). */
+export const firstImage = (v: unknown, conn?: string): Att | undefined =>
+  attachments(v, conn).find((x) => x.image) ?? imageLinksIn(v).map(linkAtt)[0]
+
+/** Every picture of a cell for a cover or side photo (attachments, or the field's https links). */
+export const allImages = (v: unknown, conn?: string): Att[] => {
+  const a = attachments(v, conn).filter((x) => x.image)
+  return a.length ? a : imageLinksIn(v).map(linkAtt)
+}
+
+// A link or picture inside a clickable row, card or editable value: open it, and nothing else (not the row, not the editor).
+const own = (e: ReactMouseEvent) => e.stopPropagation()
+
+/** A file or web link that is not a picture (or a picture that would not load): a small chip that opens it in a new tab. */
+export function FileChip({ a }: { a: Att }) {
+  return <a className="filechip" href={a.url} target="_blank" rel="noopener noreferrer" title={a.url} draggable={false} onClick={own} onDoubleClick={own}>{a.title || 'file'}</a>
+}
+
+/** Pictures that fail to load (a link that wasn't a picture after all, or one that is gone) are shown as link chips instead. */
+function useBroken(items: Att[]) {
+  const [broken, setBroken] = useState<ReadonlySet<string>>(new Set())
+  const mark = (url: string) => setBroken((b) => (b.has(url) ? b : new Set(b).add(url)))
+  const imgs = items.filter((a) => a.image && !broken.has(a.url))
+  const files = items.filter((a) => !a.image || broken.has(a.url))
+  return { imgs, files, mark }
+}
 
 export function Lightbox({ items, start, onClose }: { items: Att[]; start: number; onClose: () => void }) {
   const [i, setI] = useState(start)
@@ -69,50 +110,53 @@ export function Lightbox({ items, start, onClose }: { items: Att[]; start: numbe
   // The pictures changed under the viewer (a live reload removed some): close it rather than stay open invisibly, holding the keys.
   useEffect(() => { if (!cur) onClose() }, [cur, onClose])
   if (!cur) return null
-  return (
-    <div className="lightbox" onClick={(e) => { e.stopPropagation(); onClose() }}>
-      <img src={cur.url} alt={cur.title} onClick={(e) => e.stopPropagation()} />
+  // Drawn straight on the page (a portal), so a card's or cell's own picture rules never stretch it. Its clicks still stop here.
+  return createPortal(
+    // a double-click in the viewer must not reach an editable cell or value behind it (and start editing)
+    <div className="lightbox" onClick={(e) => { e.stopPropagation(); onClose() }} onDoubleClick={(e) => e.stopPropagation()}>
+      <img src={cur.url} alt={cur.title} referrerPolicy="no-referrer" onClick={(e) => e.stopPropagation()} />
       {n > 1 && <button className="lb-prev" onClick={(e) => { e.stopPropagation(); setI((i - 1 + n) % n) }} aria-label="Previous">‹</button>}
       {n > 1 && <button className="lb-next" onClick={(e) => { e.stopPropagation(); setI((i + 1) % n) }} aria-label="Next">›</button>}
       <div className="lb-cap" onClick={(e) => e.stopPropagation()}>{cur.title}{n > 1 ? `  ·  ${i + 1} / ${n}` : ''}</div>
       <button className="lb-close" onClick={(e) => { e.stopPropagation(); onClose() }} aria-label="Close">✕</button>
     </div>
-  )
+  , document.body)
 }
 
 const SIZES = { small: 28, medium: 56, large: 96 }
 
-/** Small pictures inside a grid cell. Click opens the full-size viewer. */
-export function Thumbs({ value, size = 'small' }: { value: unknown; size?: 'small' | 'medium' | 'large' }) {
-  const all = attachments(value, useContext(ConnContext))
-  const imgs = all.filter((a) => a.image)
+/** Small pictures inside a grid cell, card or list. Click opens the full-size viewer. Pass `items` (from pictureItems) to show
+ * web links; otherwise `value` is read as an attachment field. */
+export function Thumbs({ value, items, size = 'small' }: { value?: unknown; items?: Att[]; size?: 'small' | 'medium' | 'large' }) {
+  const conn = useContext(ConnContext)
+  const { imgs, files, mark } = useBroken(items ?? attachments(value, conn))
   const [open, setOpen] = useState<number>()
   const h = SIZES[size]
   const show = imgs.slice(0, size === 'large' ? 3 : 4)
   return (
-    <span className="thumbs" onClick={(e) => e.stopPropagation()}>
-      {show.map((a, i) => <img key={i} src={a.thumb} alt={a.title} loading="lazy" style={{ height: h, width: h }} onClick={() => setOpen(i)} />)}
+    <span className="thumbs" onClick={own} onDoubleClick={items ? own : undefined}>
+      {show.map((a, i) => <img key={a.url + i} src={a.thumb} alt={a.title} title={a.title} loading="lazy" draggable={false} referrerPolicy="no-referrer" style={{ height: h, width: h }} onClick={() => setOpen(i)} onError={() => mark(a.url)} />)}
       {imgs.length > show.length && <span className="more">+{imgs.length - show.length}</span>}
-      {all.filter((a) => !a.image).map((a, i) => <a key={'f' + i} className="filechip" href={a.url} target="_blank" rel="noreferrer">{a.title || 'file'}</a>)}
-      {open !== undefined && <Lightbox items={imgs} start={open} onClose={() => setOpen(undefined)} />}
+      {files.map((a, i) => <FileChip key={'f' + i} a={a} />)}
+      {open !== undefined && imgs.length > 0 && <Lightbox items={imgs} start={Math.min(open, imgs.length - 1)} onClose={() => setOpen(undefined)} />}
     </span>
   )
 }
 
 /** Full picture display for a record popup: thumbnails, carousel or hero (Airtable's three modes). */
-export function AttachmentView({ value, mode = 'thumbs' }: { value: unknown; mode?: 'thumbs' | 'carousel' | 'hero' }) {
-  const all = attachments(value, useContext(ConnContext))
-  const imgs = all.filter((a) => a.image)
+export function AttachmentView({ value, items, mode = 'thumbs' }: { value?: unknown; items?: Att[]; mode?: 'thumbs' | 'carousel' | 'hero' }) {
+  const conn = useContext(ConnContext)
+  const all = items ?? attachments(value, conn)
+  const { imgs, files, mark } = useBroken(all)
   const [i, setI] = useState(0)
   const [open, setOpen] = useState<number>()
-  const files = all.filter((a) => !a.image)
   // nothing to show: one quiet line, whatever the mode, instead of a tall empty picture area
   if (!all.length) return <div className="attv none"><span className="hint">No pictures</span></div>
   const idx = Math.min(i, Math.max(0, imgs.length - 1))
   const box = (
     <>
       {open !== undefined && <Lightbox items={imgs} start={open} onClose={() => setOpen(undefined)} />}
-      {files.length > 0 && <div className="files">{files.map((a, k) => <a key={k} className="filechip" href={a.url} target="_blank" rel="noreferrer">{a.title || 'file'}</a>)}</div>}
+      {files.length > 0 && <div className="files">{files.map((a, k) => <FileChip key={k} a={a} />)}</div>}
     </>
   )
   if (!imgs.length) return <div className="attv files-only">{box}</div>
@@ -120,7 +164,7 @@ export function AttachmentView({ value, mode = 'thumbs' }: { value: unknown; mod
   if (mode === 'thumbs') {
     return (
       <div className="attv thumbgrid">
-        {imgs.map((a, k) => <img key={k} src={a.thumb} alt={a.title} loading="lazy" onClick={(e) => { e.stopPropagation(); setOpen(k) }} />)}
+        {imgs.map((a, k) => <img key={k} src={a.thumb} alt={a.title} title={a.title} loading="lazy" referrerPolicy="no-referrer" draggable={false} onError={() => mark(a.url)} onDoubleClick={items ? own : undefined} onClick={(e) => { e.stopPropagation(); setOpen(k) }} />)}
         {box}
       </div>
     )
@@ -128,9 +172,9 @@ export function AttachmentView({ value, mode = 'thumbs' }: { value: unknown; mod
   if (mode === 'hero') {
     return (
       <div className="attv hero">
-        <img className="hero-img" src={imgs[0].url} alt={imgs[0].title} onClick={(e) => { e.stopPropagation(); setOpen(0) }} />
+        <img className="hero-img" src={imgs[0].url} alt={imgs[0].title} referrerPolicy="no-referrer" draggable={false} onError={() => mark(imgs[0].url)} onDoubleClick={items ? own : undefined} onClick={(e) => { e.stopPropagation(); setOpen(0) }} />
         {imgs.length > 1 && (
-          <div className="strip">{imgs.slice(1).map((a, k) => <img key={k} src={a.thumb} alt={a.title} onClick={(e) => { e.stopPropagation(); setOpen(k + 1) }} />)}</div>
+          <div className="strip">{imgs.slice(1).map((a, k) => <img key={k} src={a.thumb} alt={a.title} referrerPolicy="no-referrer" draggable={false} onError={() => mark(a.url)} onClick={(e) => { e.stopPropagation(); setOpen(k + 1) }} />)}</div>
         )}
         {box}
       </div>
@@ -138,7 +182,7 @@ export function AttachmentView({ value, mode = 'thumbs' }: { value: unknown; mod
   }
   return (
     <div className="attv carousel">
-      <img className="hero-img" src={imgs[idx].url} alt={imgs[idx].title} onClick={(e) => { e.stopPropagation(); setOpen(idx) }} />
+      <img className="hero-img" src={imgs[idx].url} alt={imgs[idx].title} referrerPolicy="no-referrer" draggable={false} onError={() => mark(imgs[idx].url)} onDoubleClick={items ? own : undefined} onClick={(e) => { e.stopPropagation(); setOpen(idx) }} />
       {imgs.length > 1 && (
         <>
           <button className="car-prev" onClick={(e) => { e.stopPropagation(); setI((idx - 1 + imgs.length) % imgs.length) }} aria-label="Previous picture">‹</button>
