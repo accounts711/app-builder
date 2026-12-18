@@ -231,3 +231,123 @@ export async function getRecord(tableId: string, key: unknown, conn?: string): P
 
 /** First picture of an attachment value, as a browser-loadable URL. */
 export const attachmentUrl = (v: unknown, conn?: string): string | undefined => firstImage(v, conn)?.thumb
+
+// ---------- every row of a table, a page at a time (for charts over time) ----------
+export interface AllRecordsOpts {
+  /** Only these fields (fewer bytes). Left out when a name holds a character the fields list can't carry (`,()`). */
+  fields?: string[]
+  filters?: Filter[]
+  where?: string
+  sort?: Sort
+  conn?: string
+  /** The most rows read; past it the answer is `truncated`. */
+  cap?: number
+  /** Rows per request (at most 1000). */
+  pageSize?: number
+  signal?: AbortSignal
+  /** After each page: rows read so far, and the table's matching rows when the server says. */
+  onProgress?: (loaded: number, total?: number) => void
+}
+export interface AllRecords { rows: NcRecord[]; total?: number; truncated: boolean }
+
+async function reqAbortable<T>(path: string, conn: string | undefined, signal?: AbortSignal): Promise<T> {
+  const r = await fetch(nocoPrefix(conn) + path, { signal })
+  if (r.status === 401) { window.dispatchEvent(new Event('app-signed-out')); throw new Error('Signed out') }
+  if (!r.ok) throw new Error(await errorText(r, 'NocoDB'))
+  return r.json() as Promise<T>
+}
+
+/**
+ * Every matching row of a table, up to `cap`. The first page says how many rows match; then up to 4 pages are read at once.
+ * Pages advance by the rows actually returned (a server may send fewer than asked), and reading stops on the last page or
+ * once the count is reached. Sort newest first when the cap may cut the table, so the oldest rows are the ones left out.
+ */
+export async function getAllRecords(tableId: string, o: AllRecordsOpts = {}): Promise<AllRecords> {
+  const cap = Math.max(1, o.cap ?? 50000)
+  const opts = await withDates(tableId, { filters: o.filters, where: o.where, sort: o.sort, conn: o.conn })
+  o.signal?.throwIfAborted()
+  if (DEMO) {
+    // no sort here (slow on big demo tables) unless the cap cuts the rows
+    let rows = demoFilter(demoRows[tableId] ?? [], { filters: opts.filters, where: opts.where })
+    const total = rows.length
+    if (rows.length > cap && o.sort) {
+      const f = o.sort.field, d = o.sort.dir === 'desc' ? -1 : 1
+      rows = [...rows].sort((a, b) => { const x = String(a[f] ?? ''), y = String(b[f] ?? ''); return (x < y ? -1 : x > y ? 1 : 0) * d })
+    }
+    o.onProgress?.(Math.min(total, cap), total)
+    return { rows: rows.slice(0, cap), total, truncated: total > cap }
+  }
+  const where = buildWhere(opts.filters, opts.where)
+  const fieldsOk = o.fields?.length && o.fields.every((f) => !/[,()]/.test(f))
+  const extra =
+    (fieldsOk ? `&fields=${encodeURIComponent(o.fields!.join(','))}` : '') +
+    (where ? `&where=${encodeURIComponent(where)}` : '') +
+    (o.sort?.field ? `&sort=${encodeURIComponent((o.sort.dir === 'desc' ? '-' : '') + o.sort.field)}` : '')
+  type Page = { list?: NcRecord[]; pageInfo?: { totalRows?: number; isLastPage?: boolean } }
+  const size = Math.max(1, Math.min(1000, o.pageSize ?? 1000, cap))
+  // one controller for every page: the caller's signal stops it, and so does the first failed page (the other pages then stop
+  // too, instead of reading the rest of the table for nothing)
+  const inner = new AbortController()
+  const onOuter = () => inner.abort(o.signal?.reason)
+  if (o.signal?.aborted) inner.abort(o.signal.reason); else o.signal?.addEventListener('abort', onOuter, { once: true })
+  const page = async (offset: number, limit: number) => {
+    try { return await reqAbortable<Page>(`/api/v2/tables/${encodeURIComponent(tableId)}/records?limit=${limit}&offset=${offset}${extra}`, o.conn, inner.signal) }
+    catch (e) { inner.abort(e); throw e }
+  }
+  try {
+    return await readPages()
+  } finally {
+    o.signal?.removeEventListener('abort', onOuter)
+  }
+
+  async function readPages(): Promise<AllRecords> {
+    const first = await page(0, size)
+    const firstList = first.list ?? []
+    const total = typeof first.pageInfo?.totalRows === 'number' ? first.pageInfo.totalRows : undefined
+    o.onProgress?.(firstList.length, total)
+    const lastPage = (p: Page, got: number, offset: number) => !got || !!p.pageInfo?.isLastPage || (total !== undefined && offset + got >= total)
+    if (lastPage(first, firstList.length, 0) || firstList.length >= cap) {
+      return { rows: firstList.slice(0, cap), total, truncated: total !== undefined ? total > cap : firstList.length >= cap && !lastPage(first, firstList.length, 0) }
+    }
+
+    const step = firstList.length                   // what the server really sends per page
+    const want = Math.min(cap, total ?? cap)
+    const chunks = new Map<number, NcRecord[]>([[0, firstList]])
+    let loaded = firstList.length, ended = false
+
+    if (total !== undefined) {
+      // the count is known: read the remaining pages 4 at a time
+      const offsets: number[] = []
+      for (let off = step; off < want; off += step) offsets.push(off)
+      let next = 0
+      const worker = async () => {
+        while (!inner.signal.aborted && next < offsets.length) {
+          const off = offsets[next++]
+          const p = await page(off, Math.min(step, want - off))
+          const l = p.list ?? []
+          chunks.set(off, l)
+          loaded += l.length
+          o.onProgress?.(Math.min(loaded, want), total)
+        }
+      }
+      await Promise.all(Array.from({ length: Math.min(4, offsets.length) }, worker))
+    }
+    // stitch the pages together in order; a page that came back short (or an unknown count) is read on from where it stopped
+    const out: NcRecord[] = []
+    const sorted = [...chunks.keys()].sort((a, b) => a - b)
+    for (const off of sorted) {
+      if (off > out.length) break               // a gap: read on from here below
+      const l = chunks.get(off)!
+      if (off < out.length) out.push(...l.slice(out.length - off)); else out.push(...l)
+    }
+    while (!ended && out.length < want) {
+      const p = await page(out.length, Math.min(size, want - out.length))
+      const l = p.list ?? []
+      out.push(...l)
+      o.onProgress?.(Math.min(out.length, want), total)
+      if (lastPage(p, l.length, out.length - l.length)) ended = true
+    }
+    const truncated = total !== undefined ? total > cap : !ended && out.length >= cap
+    return { rows: out.slice(0, cap), total, truncated }
+  }
+}

@@ -1,4 +1,6 @@
 import type { ColumnMeta, NcRecord, TableMeta } from './types'
+import { demoSalesTables } from './demo-sales'
+import type { DemoSalesTable } from './demo-sales'
 
 // Used when the URL has ?demo, so the builder works without a NocoDB connection.
 export const DEMO = typeof location !== 'undefined' && new URLSearchParams(location.search).has('demo')
@@ -137,3 +139,21 @@ export function demoLinked(colId: string, key: unknown, fields?: string[]): NcRe
 }
 for (const c of demoRows.classes) c.Attendees = attendeesOf(Number(c.Id)).length
 for (const m of demoRows.members) { m.Classes = demoLinked('demo_mem_cls', m.Id).length; m.Orders = demoLinked('demo_mem_ord', m.Id).length }
+
+// The sales tables of the "Charts over time" showcase page (about 18,000 rows over 800 days): only made in demo mode, and only
+// once, so the real app never builds them.
+let sales: DemoSalesTable[] | undefined
+/** The demo sales tables (empty outside demo mode). */
+export function demoSales(): DemoSalesTable[] {
+  if (!DEMO) return []
+  if (!sales) {
+    sales = demoSalesTables(new Date())
+    for (const t of sales) {
+      if (!demoTables.some((x) => x.id === t.id)) demoTables.push({ id: t.id, title: t.title })
+      demoColumns[t.id] = t.columns
+      demoRows[t.id] = t.rows
+    }
+  }
+  return sales
+}
+demoSales()

@@ -111,6 +111,30 @@ test('postgres (NocoDB-style titles): "Item Name", "item name" and "ITEM_NAME" a
 })
 
 for (const m of modes) {
+  test(`postgres (${m.label}): fields= picks only those columns (plus the key), with a date window; an unknown field is refused`, opts, async () => {
+    const conn = m.id(), Ordered = m.label === 'database names' ? 'ordered' : 'Ordered'
+    const q = (qs) => admin('GET', `/nocodb/@${conn}/api/v2/tables/orders/records?${qs}`)
+    const some = await q(`fields=${encodeURIComponent(`${m.f.Qty},${Ordered}`)}&limit=10`)
+    assert.equal(some.status, 200, some.text)
+    assert.deepEqual(Object.keys(some.json.list[0]).sort(), [m.f.Id, Ordered, m.f.Qty].sort(), 'only the asked fields and the key')
+    assert.equal(some.json.pageInfo.totalRows, 2)
+    // a chart over time's read: a few fields, a date window, newest first, a page at a time
+    const where = encodeURIComponent(`(${Ordered},gte,exactDate,2026-11-02)~and(${Ordered},lt,exactDate,2026-12-01)`)
+    const win = await q(`fields=${encodeURIComponent(`${Ordered},${m.f.Qty}`)}&where=${where}&sort=${encodeURIComponent('-' + Ordered)}&limit=1000&offset=0`)
+    assert.equal(win.status, 200, win.text)
+    assert.deepEqual(win.json.list.map((r) => r[m.f.Qty]), [5]); assert.equal(win.json.pageInfo.isLastPage, true)
+    assert.equal(win.json.list[0][m.f.Item], undefined, 'fields not asked for are not sent')
+    // sorting by a field that is not fetched still works; UpdatedAt can be asked for by the app's name
+    const stamp = await q(`fields=UpdatedAt&sort=${encodeURIComponent('-' + m.f.Qty)}`)
+    assert.equal(stamp.status, 200, stamp.text); assert.ok(stamp.json.list[0].UpdatedAt, 'UpdatedAt'); assert.equal(stamp.json.list[0][m.f.Id], 2)
+    assert.equal((await q(`fields=${encodeURIComponent(`${m.f.Qty},Nope`)}`)).status, 400)
+    assert.equal((await q(`fields=${encodeURIComponent('qty"; DROP TABLE orders; --')}`)).status, 400)
+    const all = await q('fields=&limit=10') // empty: every column, as before
+    assert.equal(all.status, 200); assert.ok(m.f.Item in all.json.list[0])
+  })
+}
+
+for (const m of modes) {
   test(`postgres (${m.label}): editing, adding records and record buttons write to the database`, opts, async () => {
     const conn = m.id()
     const cfg = (extra) => ({ connectionId: conn, tableId: 'orders', config: { editable: true, editRoles: [], ...extra } })

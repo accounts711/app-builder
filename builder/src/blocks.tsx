@@ -66,7 +66,7 @@ function NumberTile({ block, rows, loading, total }: { block: Block; rows: NcRec
 
 export function BlockView({ block, rows, columns, onOpen, editing, loading, total }: Props) {
   const c = block.config
-  if (block.type === 'calendar' || block.type === 'supersum' || block.type === 'review' || block.type === 'form') return null // drawn by LiveBlock (they load their own tables)
+  if (block.type === 'calendar' || block.type === 'supersum' || block.type === 'review' || block.type === 'form' || block.type === 'timechart') return null // drawn by LiveBlock (they load their own tables)
   if (block.type === 'divider') return <hr className="divider" />
   if (block.type === 'text') return <TextBlock c={c} />
   if (block.type === 'notes') {

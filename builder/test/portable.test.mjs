@@ -300,3 +300,28 @@ test('moving between NocoDB and Postgres: tables match when names differ only by
   const twins = { ...toPg, tables: { pg: [{ id: 'a_b', title: 'a_b' }, { id: 'ab', title: 'ab' }] } }
   assert.equal(planMapping({ connections: fromNoco.connections, tables: [{ connectionId: 'nc', id: 'x', title: 'A B' }], views: [] }, twins).tables['nc|x'], null)
 })
+
+test('charts over time: their tables and the shared field map are listed, remapped together on import, and kept when opened', () => {
+  const tc = { id: 't1', type: 'timechart', title: 'Sales', span: 12, config: { timechart: { sources: [
+    { id: 's1', connectionId: 'c1', tableId: 'tA' }, { id: 's2', tableId: 'tB', departments: ['Mugs'] }], measure: { agg: 'sum', common: 'money' }, range: 'last12w' } } }
+  const fieldMap = { common: [{ key: 'date', label: 'Sale date', kind: 'date', builtIn: true }], tables: [
+    { connectionId: 'c1', tableId: 'tA', name: 'Classes', color: '#2f6fb0', cells: { date: { how: 'field', field: 'Sold' } } },
+    { tableId: 'tB', name: 'Shop', color: '#c0522d', deptField: 'Dept', cells: { date: { how: 'field', field: 'When' } } },
+    { connectionId: 'c1', tableId: 'tC', name: 'Spare', color: '#777777', cells: {} }] }
+  const layout = { version: LAYOUT_VERSION, name: 'T', fieldMap, pages: [{ id: 'p', name: 'P', blocks: [tc] }] }
+  const refs = collectRefs(layout)
+  assert.deepEqual(refs.tables.map((t) => t.id).sort(), ['tA', 'tB', 'tC']) // a mapped table on no chart still travels with the app
+  assert.deepEqual(refs.connections.map((c) => c.id), ['c1'])
+  const moved = rewriteRefs(layout, { table: (_c, id) => 'new-' + id, connection: (id) => 'new-' + id })
+  const src = moved.pages[0].blocks[0].config.timechart.sources
+  assert.deepEqual(src.map((s) => [s.connectionId, s.tableId]), [['new-c1', 'new-tA'], [undefined, 'new-tB']])
+  assert.deepEqual(src.map((s) => s.id), ['s1', 's2']); assert.deepEqual(src[1].departments, ['Mugs'])
+  assert.deepEqual(moved.fieldMap.tables.map((t) => [t.connectionId, t.tableId]), [['new-c1', 'new-tA'], [undefined, 'new-tB'], ['new-c1', 'new-tC']])
+  assert.deepEqual(moved.fieldMap.tables[0].cells, fieldMap.tables[0].cells) // field names, not ids: untouched
+  assert.deepEqual(moved.fieldMap.common, fieldMap.common)
+  // a broken field map never throws
+  assert.doesNotThrow(() => rewriteRefs({ ...layout, fieldMap: { tables: 'x' } }, { table: (_c, id) => id }))
+  assert.doesNotThrow(() => rewriteRefs({ ...layout, fieldMap: 7 }, { table: (_c, id) => id }))
+  const opened = migrateLayout(clone(layout)).layout
+  assert.deepEqual(opened.pages[0].blocks[0], tc); assert.deepEqual(opened.fieldMap, fieldMap)
+})

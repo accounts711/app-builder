@@ -1,7 +1,9 @@
 import { CAL_PALETTE, newSource } from './calendar'
 import { uid } from './data'
 import { LAYOUT_VERSION } from './portable'
-import { DEMO } from './demo'
+import { DEMO, demoSales } from './demo'
+import { demoSalesFieldMap } from './demo-sales'
+import type { FieldMap, TimeChartConfig } from './timechart-core'
 import { newBlock } from './elements'
 import { fiveBadges, newReviewSource } from './review-core'
 import { newFormField } from './form-core'
@@ -340,6 +342,29 @@ export function buildShowcase(tableId: string, tableName: string, cols: ColumnMe
     pages.push(page('Super sum', ...blocks))
   }
 
+  // 9c. Charts over time: sales from the five department tables (and the old system's one) over days, weeks and months.
+  // Demo only: it needs the demo's sales tables and their shared "Matching fields".
+  let fieldMap: FieldMap | undefined
+  if (DEMO && tableId === 'orders') {
+    const sales = demoSales()
+    fieldMap = demoSalesFieldMap(sales)
+    const all = sales.map((t) => ({ id: t.id, tableId: t.id }))
+    const depts = all.filter((s) => s.tableId !== 'old_ticket_sales')
+    const pad = (n: number) => String(n).padStart(2, '0')
+    const ymd = (d: Date) => `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`
+    const now = new Date(), sep1 = new Date(now.getFullYear() - (now.getMonth() < 8 ? 1 : 0), 8, 1)
+    const tc = (t: string, span: number, config: Omit<TimeChartConfig, 'sources'> & { sources?: TimeChartConfig['sources'] }): Block =>
+      ({ ...newBlock('timechart'), title: t, span, config: { timechart: { sources: all, periodAuto: false, ...config } } })
+    pages.push(page('Charts over time',
+      note('Try: point at a chart to see every department’s figure for that week, click a department in the legend to focus it (its line from last year shows as dashes), and switch Day / Week / Month above a chart. In Edit, select a chart to describe it in a sentence (“weekly takings by department vs last year”), pick a quick start, or change any setting. “Matching fields…” shows how each table’s own field names and types (text dates, money in cents, price × quantity) are matched to “Sale date” and “Money”: two guesses there still say “Guessed — check”.'),
+      tc('Departments compared, weekly', 12, { sources: depts, measure: { agg: 'sum', common: 'money' }, range: 'last12w', period: 'week', splitBy: 'department', lines: 'overlay', totalLine: false, compare: 'lastYear', compareFocusOnly: true, focus: 'Classes', compareStyle: 'dashed', chartType: 'line' }),
+      tc('Share of takings by department', 7, { sources: depts, measure: { agg: 'sum', common: 'money' }, range: 'last12m', period: 'month', splitBy: 'department', lines: 'overlay', showAs: 'share', compare: 'none', chartType: 'line', viewerPeriod: false }),
+      tc('Growth since September (index)', 5, { sources: depts, measure: { agg: 'sum', common: 'money' }, range: 'custom', from: ymd(sep1), to: ymd(now), period: 'week', splitBy: 'department', lines: 'overlay', showAs: 'index', compare: 'none', chartType: 'line', viewerPeriod: false, viewerCompare: false }),
+      tc('Takings this month vs last month', 7, { measure: { agg: 'sum', common: 'money' }, range: 'thisMonth', period: 'day', compare: 'prev', compareStyle: 'dashed', cumulative: true, chartType: 'line' }),
+      tc('Busiest days of the week', 5, { measure: { agg: 'count' }, range: 'last3m', period: 'weekday', compare: 'none', chartType: 'bars', viewerPeriod: false }),
+    ))
+  }
+
   // 10. Styling
   pages.push(page('Styling',
     note('Try: in Edit, select any block and open “Custom CSS”. This page uses it to give blocks a tint, rounded corners and a bigger heading. Text and Divider elements are on the “+ Add element” menu.'),
@@ -354,9 +379,9 @@ export function buildShowcase(tableId: string, tableName: string, cols: ColumnMe
   const sections: Record<string, string> = {
     Grid: 'Ways to show data', Kanban: 'Ways to show data', Gallery: 'Ways to show data', Calendar: 'Ways to show data', 'Record review': 'Ways to show data',
     'Record popup': 'Working with records', Editing: 'Working with records', Buttons: 'Working with records', Form: 'Working with records',
-    Dashboard: 'Numbers and filters', 'Super sum': 'Numbers and filters', Filters: 'Numbers and filters',
+    Dashboard: 'Numbers and filters', 'Super sum': 'Numbers and filters', 'Charts over time': 'Numbers and filters', Filters: 'Numbers and filters',
   }
   for (const p of pages) if (sections[p.name]) p.group = sections[p.name]
 
-  return { version: LAYOUT_VERSION, name: 'Feature demos', color: '#7048e8', icon: '🧪', pages }
+  return { version: LAYOUT_VERSION, name: 'Feature demos', color: '#7048e8', icon: '🧪', pages, ...(fieldMap ? { fieldMap } : {}) }
 }

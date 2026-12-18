@@ -7,6 +7,7 @@ import { CalendarBlock } from './CalendarBlock'
 import { FormBlock } from './FormBlock'
 import { ReviewBlock } from './ReviewBlock'
 import { SuperSumBlock } from './SuperSumBlock'
+import { TimeChartBlock } from './TimeChartBlock'
 import { ActionCtx, canEditBlock, EditCtx, makeEditApi } from './editing'
 import type { EditApi } from './editing'
 import { applyBar, emptyBar, FilterBar } from './FilterBar'
@@ -262,6 +263,7 @@ function KnownLiveBlock({ block, pageName, popupViews, edit, onRows, getRows }: 
         block.type === 'supersum' ? <SuperSumBlock block={block} /> :
         block.type === 'review' ? <ReviewBlock block={block} popupViews={popupViews} /> :
         block.type === 'form' ? <FormBlock block={block} /> :
+        block.type === 'timechart' ? <TimeChartBlock block={block} /> :
         err ? <div className="empty err">{err}</div> : <>
           {incoming && <div className="incoming-filter" title="Filtered by the tile you clicked. Choose a page in the side bar to clear it.">Showing: {filterText(incoming)}</div>}
           {block.config.filterBar?.length || block.config.allowFilters ? <FilterBar block={block} columns={cols} rows={rows} state={bar} onChange={setBar} /> : null}

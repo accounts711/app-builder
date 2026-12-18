@@ -13,6 +13,8 @@ import { getRecords, listTables } from './nocodb'
 import { FiltersEditor } from './FilterEditor'
 import { TablePicker } from './TablePicker'
 import { TimelineInspector } from './TimelineInspector'
+import { TimeChartInspector } from './TimeChartInspector'
+import type { FieldMap } from './timechart-core'
 import { GalleryInspector, KanbanInspector } from './KanbanInspector'
 import { TextInspector } from './TextInspector'
 import { TileInspector } from './TileInspector'
@@ -31,6 +33,9 @@ interface Props {
   popupViews: PopupView[]
   onViewsChange: (v: PopupView[]) => void
   onChange: (b: Block) => void
+  /** The app's shared "Matching fields" (layout.fieldMap), used by charts over time. */
+  fieldMap?: FieldMap
+  onFieldMapChange?: (fm: FieldMap) => void
 }
 
 const AGGS: Agg[] = ['count', 'sum', 'avg', 'min', 'max']
@@ -47,7 +52,7 @@ export function Inspector(props: Props) {
   return <KnownInspector {...props} />
 }
 
-function KnownInspector({ block, tables, columns, views, siblings, pages, popupViews, onViewsChange, onChange }: Props) {
+function KnownInspector({ block, tables, columns, views, siblings, pages, popupViews, onViewsChange, onChange, fieldMap, onFieldMapChange }: Props) {
   const c = block.config
   const [sample, setSample] = useState<NcRecord>()
   const [conns, setConns] = useState<ConnInfo[]>([])
@@ -84,7 +89,8 @@ function KnownInspector({ block, tables, columns, views, siblings, pages, popupV
   return (
     <div className="inspector">
       <h3>{BLOCK_LABELS[block.type]}</h3>
-      <label>Title<input value={block.title} onChange={(e) => set({ title: e.target.value })} /></label>
+      <label>Title<input value={block.title} onChange={(e) => set({ title: e.target.value })}
+        {...(block.type === 'timechart' ? { 'data-chart-setting': 'title', 'aria-label': 'Title' } : {})} /></label>
       <label>Width: {block.span}/12
         <input type="range" min={2} max={12} value={block.span} onChange={(e) => set({ span: +e.target.value })} />
       </label>
@@ -105,6 +111,8 @@ function KnownInspector({ block, tables, columns, views, siblings, pages, popupV
         <FormInspector block={block} columns={columns} blockTables={blockTables} conns={conns} onChange={onChange} />
       ) : block.type === 'review' ? (
         <ReviewInspector block={block} popupViews={popupViews} onViewsChange={onViewsChange} onChange={onChange} />
+      ) : block.type === 'timechart' ? (
+        <TimeChartInspector block={block} onChange={onChange} fieldMap={fieldMap} onFieldMapChange={onFieldMapChange ?? (() => {})} />
       ) : (
         <>
           {dbs.length > 1 && (

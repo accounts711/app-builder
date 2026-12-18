@@ -182,8 +182,11 @@ export function rewriteRefs(layout: AppLayout, rw: Rewriter): AppLayout {
       each(c.supersum?.figures, db)
       each(c.review?.sources, db)
       each(c.review?.sources, (s) => each(s.actions, button))
+      each(c.timechart?.sources, db)
     }
   }
+  // the shared "Matching fields" of charts over time: one entry per table (a list, so each is remapped like any other)
+  each(isObj(L.fieldMap) ? L.fieldMap.tables : undefined, db)
   // saved layouts, each once: first those reached (directly or from another one's rows, in any order), then the rest
   const done = new Set<unknown>()
   const views: Obj[] = (Array.isArray(L.popupViews) ? L.popupViews : []).filter(isObj)

@@ -262,15 +262,31 @@ async function records(conn, table, qs) {
     if (!col) throw httpError(400, `Cannot sort by “${s.replace(/^[-+]/, '')}”`) // the app then falls back (e.g. no UpdatedAt column)
     order.push(`${qi(col.name)} ${desc ? 'DESC' : 'ASC'} NULLS LAST`)
   }
-  if (!order.length) for (const p of cols.filter((c) => c.pk)) order.push(qi(p.name))
+  // the primary key always ends the order, so paging a sort with ties (every sale on one day of a Date field) with LIMIT/OFFSET
+  // gives each row exactly once: Postgres does not keep tied rows in the same order from one query to the next
+  for (const p of cols.filter((c) => c.pk)) if (!order.some((o) => o.startsWith(qi(p.name) + ' '))) order.push(qi(p.name))
 
-  const sql = `SELECT *, count(*) OVER() AS "__total" FROM ${qi(conn.schema)}.${qi(table)} ${where} ${order.length ? 'ORDER BY ' + order.join(', ') : ''} LIMIT ${limit} OFFSET ${offset}`
+  // fields=a,b: only those columns (plus the primary key, so rows can still be told apart), like NocoDB does. Big reads
+  // such as a chart over time's thousands of rows then carry a few fields each instead of the whole row.
+  let pick = '*'
+  const asked = String(qs.get('fields') ?? '').split(',').map((x) => x.trim()).filter(Boolean)
+  if (asked.length) {
+    const chosen = new Set(cols.filter((c) => c.pk).map((c) => c.name))
+    for (const f of asked) {
+      const col = findCol(cols, f)
+      if (!col) throw httpError(400, `Unknown field “${f}”.`)
+      chosen.add(col.name)
+    }
+    pick = [...chosen].map(qi).join(', ')
+  }
+
+  const sql = `SELECT ${pick}, count(*) OVER() AS "__total" FROM ${qi(conn.schema)}.${qi(table)} ${where} ${order.length ? 'ORDER BY ' + order.join(', ') : ''} LIMIT ${limit} OFFSET ${offset}`
   const rows = await readOnly(conn, async (c) => (await c.query(sql, params)).rows)
   const total = rows.length ? Number(rows[0].__total) : 0
   const stamp = findCol(cols, 'UpdatedAt'), made = findCol(cols, 'CreatedAt')
   const list = rows.map(({ __total, ...r }) => {
-    if (stamp && !('UpdatedAt' in r)) r.UpdatedAt = r[stamp.name]
-    if (made && !('CreatedAt' in r)) r.CreatedAt = r[made.name]
+    if (stamp && stamp.name in r && !('UpdatedAt' in r)) r.UpdatedAt = r[stamp.name]
+    if (made && made.name in r && !('CreatedAt' in r)) r.CreatedAt = r[made.name]
     return present(cols, r)
   })
   return { list, pageInfo: { totalRows: total, page: Math.floor(offset / limit) + 1, pageSize: limit, isFirstPage: offset === 0, isLastPage: offset + list.length >= total } }

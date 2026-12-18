@@ -541,6 +541,49 @@ The same filter language NocoDB uses, so you can paste filters you already have:
 - Figures are kept up to date with the same live checking as other blocks (one tiny request per table per interval, nothing while the tab is hidden).
 - Staff only get the tables used by blocks on published pages they can see. That includes every table a Super sum uses.
 
+## Charts over time (sales by day, week and month, from several tables)
+
+**+ Add element → Chart over time** draws a number over time (by hour, day, week, month, quarter or year, or by weekday or
+time of day), split into lines and compared with an earlier period. It reads **several tables at once**, for example one
+table per department, and draws them together on one chart.
+
+1. **Matching fields (once per app).** Your tables call the same thing by different names (“Booked on”, “Sold at”,
+   “Purchase date”). In the chart's settings, **Data → “Matching fields…”** opens a grid of tables × shared fields: Sale
+   date (needed), Money taken, Tickets / places, Channel and Department, plus any you add (“+ Add a common field”). The app
+   guesses each match and marks it amber (“Guessed — check”) with a real sample value, so you can see it is right. It reads
+   dates and money stored as text (“18/12/2026 14:05”, “€45.00”, “45,00”), money in cents, price × quantity, and “count
+   each row as 1”. Each table is one department (name and colour), or takes its department from a field. The map is
+   shared by every chart in the app and is saved with the app (`layout.fieldMap`).
+2. **The chart.** Tick the tables, then either pick a **Quick start**, type a sentence in **“Describe your chart”**
+   (“weekly takings by department vs last year”, then Apply; questions it is unsure about show as buttons), or set each
+   setting: what to measure, the range, the step, split into lines (department, channel), compare (previous period, last
+   year, both), comparison style, chart type (line, bars, stacked, table), show as amount / share / index, running total,
+   unfinished periods, week start, small charts when there are many lines, and what staff may switch.
+3. **What staff see.** A headline with the change, a one-line summary, Day / Week / Month and Compare switches, a legend
+   to focus one department (its comparison line follows the focus), “Only this one”, “Pick…” departments, one tooltip
+   with every line's figure (mouse and keyboard), “Show as table”, and notes on anything left out.
+
+Good to know:
+- Rows are read in the browser, up to **50,000 per table** (newest first), only the mapped fields, and only the dates the
+  chart and its comparison need when the sale date is a real date field. Past the cap the chart says “Only the newest N
+  rows of X were used”. Text dates can't be filtered by the database, so those tables are read up to the cap (so are
+  date fields whose name has a comma, bracket or `~`). If the cap cuts the rows a comparison needs, its change shows “–”
+  with a note instead of a wrong %. Postgres connections always add the primary key to the sort, so paging never skips
+  or repeats rows that share a date.
+- Negative amounts (refunds) are drawn below 0, and a % change counts less refund as up.
+- Times are the browser's local time (“Times in studio time”). Clock-change days have 23 or 25 hourly slots.
+- Live updates as other blocks (one stream item per table; one reload per table at most every 20 s, old figures stay on
+  screen); a fixed check can be every 30 s, 1 or 5 minutes. Rolling ranges move on by themselves every minute. A chart
+  opened again draws from what was read before and reads the table again; a table that can't be read again keeps its older
+  figures with a note and is tried again later.
+- Staff only get the tables used by charts on published pages they can see. The field map they receive is trimmed to
+  those tables and the common fields they use (none at all without a chart on their pages); the map alone never opens a
+  table.
+- Copy design / Paste design moves a chart (and optionally the field map) as JSON. Export / import remaps the tables of
+  both the charts and the field map.
+- The full guide (for people, for an AI building charts by clicking, and for developers) is
+  [`mockups/TIME-CHARTS-GUIDE.md`](mockups/TIME-CHARTS-GUIDE.md); the approved design is `mockups/time-charts.html`.
+
 ## Portal pages (your own HTML, served by n8n)
 
 For pages you already have as HTML (an n8n webhook that responds with a web page), use **+ Add page → Portal**. The page opens inside the app, behind your login, and every call it makes to n8n goes through the app with credentials the visitor never sees. Select a Portal page in Edit to see its settings.
@@ -572,7 +615,8 @@ Anyone who may see the page can use it, so use **page access** (the 🔒 menu) t
 ## Feature demos
 
 On the home screen, **🧪 Demo app** builds a "Feature demos" app from any table you pick: one page per feature (Grid,
-Kanban, Gallery, Dashboard, Filters, Record popup, Buttons, Styling), each with a "try this" note. It chooses fields from
+Kanban, Gallery, Dashboard, Filters, Record popup, Buttons, Styling), each with a "try this" note. In `?demo` mode it also
+has a "Charts over time" page with five charts over six made-up sales tables (about 800 days). It chooses fields from
 the table's columns, so pages that need a picture or select field say so if the table has none. In `?demo` mode the app
 is created for you on first visit. Demo buttons use a placeholder webhook; in demo mode nothing is sent.
 
@@ -834,5 +878,5 @@ Browsers never connect to the database; they only talk to this app.
 
 - Deleting records (adding is done with forms and copy buttons; editing existing ones is done).
 - Password changes by people themselves, and "current user" filters.
-- Conditional (show-when) fields in forms; line, pie and donut charts; free x/y positioning of blocks on a page.
+- Conditional (show-when) fields in forms; pie and donut charts (lines over time: see “Charts over time”); free x/y positioning of blocks on a page.
 - The old Flutter runtime was removed.

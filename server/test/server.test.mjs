@@ -24,7 +24,7 @@ let moneyColumn = false // and the money tests a price column
 let richColumns = false // the handover tests add a date-time, a picture and a link column
 const dayRows = []       // a table of extra days that point back at orders
 const linksOf = {}       // orders key -> [day keys] (the fake's links API)
-const seen = { count: [], upload: [], links: [] }
+const seen = { count: [], upload: [], links: [], tc: [] }
 // NocoDB's own record audit, as the fake serves it (see the 'NocoDB history' test). `auditMode` can switch it to an error.
 const nocoAudits = []
 let auditMode = 200
@@ -38,6 +38,8 @@ const nocodb = createServer((req, res) => {
     const list = nocoAudits.filter((a) => String(a.row_id) === u.searchParams.get('row_id') && a.fk_model_id === u.searchParams.get('fk_model_id'))
     return send({ list, pageInfo: { isLastPage: true } })
   }
+  // a sales table a chart over time reads: the query string is kept so a test can check it arrives unchanged
+  if (u.pathname === '/api/v2/tables/tc_cafe/records' && req.method === 'GET') { seen.tc.push(u.search); return send({ list: [{ Id: 1, Sold: '2025-03-01', Total: 12 }], pageInfo: { totalRows: 1, isLastPage: true } }) }
   if (u.pathname === '/api/v2/meta/bases/b1/tables') return send({ list: [{ id: 'orders', title: 'Orders' }] })
   if (u.pathname === '/api/v2/meta/bases/b2/tables') return send({ list: [{ id: 'days', title: 'Event days' }] })
   if (u.pathname === '/api/v2/tables/orders/records/count') { seen.count.push(u.searchParams.get('where')); return send({ count: rows.filter((r) => !u.searchParams.get('where') || r.Status === 'New').length }) }
@@ -226,6 +228,78 @@ test('a record review block opens up every table it lists (and only those)', asy
   assert.equal((await admin('PUT', '/api/apps', { mode: 'publish', layout: { version: 2, name: 'Review app', pages: [{ id: 'p', name: 'P', blocks: [rv] }], popupViews: [] } })).status, 200)
   for (const t of ['jobs', 'visits']) assert.notEqual((await sup('GET', `/nocodb/@${connId}/api/v2/tables/${t}/records`)).status, 403, t)
   assert.equal((await sup('GET', `/nocodb/@${connId}/api/v2/tables/payroll/records`)).status, 403)
+})
+
+test('a chart over time block opens up the tables it compares, only on pages the person can see; the field map is trimmed for them', async () => {
+  const tc = (id, tables) => ({ id, type: 'timechart', title: id, span: 12, config: { timechart: { sources: tables.map((t, i) => ({ id: 's' + i, connectionId: connId, tableId: t })) } } })
+  const fieldMap = { common: [{ key: 'date', label: 'Sale date', kind: 'date' }, { key: 'money', label: 'Money', kind: 'money' },
+    { key: 'c1', label: 'Staff wages', kind: 'money' }, { key: 'c2', label: 'Card tips', kind: 'money' }, { key: 'c3', label: 'Office kind', kind: 'choice', values: ['Rent', 'Rates'] }], secret: 'not for viewers', tables: [
+    { connectionId: connId, tableId: 'tc_cafe', name: 'Café', color: '#d97706', cells: { date: { how: 'field', field: 'Sold' }, money: { how: 'field', field: 'Total' } } },
+    { connectionId: connId, tableId: 'tc_shop', name: 'Shop', color: '#2563eb', cells: { date: { how: 'field', field: 'Sold' } } },
+    { connectionId: connId, tableId: 'tc_office', name: 'Office', color: '#16a34a', cells: {} },
+    { connectionId: connId, tableId: 'tc_payroll', name: 'Payroll', color: '#dc2626', cells: { money: { how: 'field', field: 'Salary' }, c1: { how: 'field', field: 'Salary' } } }] }
+  fieldMap.tables[0].cells.c2 = { how: 'field', field: 'Tip' }   // an added field a visible table matches
+  fieldMap.tables[2].cells.c3 = { how: 'field', field: 'Kind' }  // an added field only the supervisors' table matches
+  const layout = { version: 2, popupViews: [], name: 'Sales over time', fieldMap, pages: [
+    { id: 'fl', name: 'Floor', roles: ['floor'], blocks: [tc('t1', ['tc_cafe', 'tc_shop'])] },
+    { id: 'of', name: 'Office', roles: ['supervisor'], blocks: [tc('t2', ['tc_office'])] }] }
+  const r = await admin('PUT', '/api/apps', { mode: 'publish', layout })
+  assert.equal(r.status, 200, r.text); const app = r.json.rowId
+  const q = `?fields=Sold,Total&where=${encodeURIComponent('(Sold,gte,exactDate,2025-01-01)~and(Sold,lt,exactDate,2026-01-01)')}&sort=-Sold&limit=1000&offset=0`
+  const read = (c, t) => c('GET', `/nocodb/@${connId}/api/v2/tables/${t}/records${q}`)
+  for (const t of ['tc_cafe', 'tc_shop']) assert.notEqual((await read(floor, t)).status, 403, t)
+  assert.equal((await read(floor, 'tc_office')).status, 403)   // only on the supervisors' page
+  assert.equal((await read(floor, 'tc_payroll')).status, 403)  // in the field map, but on no chart
+  assert.notEqual((await read(sup, 'tc_office')).status, 403)
+  assert.equal((await read(sup, 'tc_cafe')).status, 403)       // the floor page is not sue's
+  assert.equal((await read(sup, 'tc_payroll')).status, 403)
+  // the paged, field-limited, date-windowed read reaches NocoDB exactly as asked
+  seen.tc.length = 0
+  const got = await read(floor, 'tc_cafe')
+  assert.equal(got.status, 200, got.text); assert.equal(got.json.list[0].Total, 12)
+  assert.equal(seen.tc.at(-1), q)
+
+  // what each person learns of the field map: only the tables of the charts they can see (names of the others never leak)
+  const mapOf = async (c) => (await c('GET', '/api/apps')).json.find((a) => a.rowId === app)?.layout.fieldMap
+  const floorMap = await mapOf(floor), supMap = await mapOf(sup), adminMap = (await admin('GET', '/api/apps')).json.find((a) => a.rowId === app).layout.fieldMap
+  assert.deepEqual(floorMap.tables.map((t) => t.tableId), ['tc_cafe', 'tc_shop'])
+  // common fields: the starters, and only the added ones a visible table matches (never "Staff wages" of the payroll table)
+  assert.deepEqual(floorMap.common.map((c) => c.key), ['date', 'money', 'c2'])
+  assert.deepEqual(Object.keys(floorMap).sort(), ['common', 'tables'], 'nothing else of the map is passed on')
+  assert.ok(!JSON.stringify(floorMap).includes('Staff wages') && !JSON.stringify(floorMap).includes('Office kind'))
+  assert.ok(!JSON.stringify(floorMap).includes('Payroll') && !JSON.stringify(floorMap).includes('Salary') && !JSON.stringify(floorMap).includes('Office'))
+  assert.deepEqual(supMap.tables.map((t) => t.tableId), ['tc_office'])
+  assert.deepEqual(supMap.common.map((c) => c.key), ['date', 'money', 'c3'])
+  assert.equal(adminMap.common.length, 5); assert.equal(adminMap.secret, 'not for viewers')
+  assert.deepEqual(adminMap.tables.map((t) => t.tableId), ['tc_cafe', 'tc_shop', 'tc_office', 'tc_payroll'], 'admins get it whole')
+
+  // live: only the visible tables are watched
+  const s = await openStream(await cookieOf({ username: 'flo', password: 'flo-pass' }), [`${connId}|tc_cafe`, `${connId}|tc_shop`, `${connId}|tc_office`, `${connId}|tc_payroll`])
+  assert.ok(await s.waitFor(/event: hello\ndata: \{"watching":2/), s.text()); await s.close()
+
+  // a table added only in a draft opens nothing until it is published
+  const draft = { ...layout, pages: [{ id: 'fl', name: 'Floor', roles: ['floor'], blocks: [tc('t1', ['tc_cafe', 'tc_draft'])] }] }
+  assert.equal((await admin('PUT', '/api/apps', { mode: 'draft', rowId: app, layout: draft })).status, 200)
+  assert.equal((await read(floor, 'tc_draft')).status, 403)
+  assert.notEqual((await read(floor, 'tc_shop')).status, 403, 'the published version still decides')
+
+  // stored rubbish never breaks the checks: sources that are not a list, a field map that is not an object
+  const junk = await admin('PUT', '/api/apps', { mode: 'publish', layout: { version: 2, popupViews: [], name: 'Junk chart', fieldMap: 'nonsense',
+    pages: [{ id: 'j', name: 'J', blocks: [{ id: 'j1', type: 'timechart', title: 'J', span: 12, config: { timechart: { sources: { tableId: 'tc_junk' } } } }, { id: 'j2', type: 'timechart', title: 'J2', span: 12, config: { timechart: { sources: [null, { id: 'x' }, { id: 'y', connectionId: connId, tableId: 'tc_ok' }] } } }] }] } })
+  assert.equal(junk.status, 200, junk.text)
+  const apps = await floor('GET', '/api/apps')
+  assert.equal(apps.status, 200)
+  assert.equal(apps.json.find((a) => a.rowId === junk.json.rowId).layout.fieldMap, undefined)
+  assert.equal((await read(floor, 'tc_junk')).status, 403)
+  assert.notEqual((await read(floor, 'tc_ok')).status, 403)
+  // no chart on the pages someone can see: no field map at all (its added fields would say what the hidden tables hold)
+  const plain = await admin('PUT', '/api/apps', { mode: 'publish', layout: { ...layout, name: 'No chart for the floor', pages: [
+    { id: 'fl', name: 'Floor', roles: ['floor'], blocks: [{ id: 'n1', type: 'text', title: 'Hello', span: 12, config: {} }] },
+    { id: 'of', name: 'Office', roles: ['supervisor'], blocks: [tc('t2', ['tc_payroll'])] }] } })
+  assert.equal(plain.status, 200, plain.text)
+  const floorApps = await floor('GET', '/api/apps')
+  assert.equal(floorApps.json.find((a) => a.rowId === plain.json.rowId).layout.fieldMap, undefined)
+  for (const id of [app, junk.json.rowId, plain.json.rowId]) assert.equal((await admin('DELETE', `/api/apps/${id}`)).status, 200)
 })
 
 test('the proxy is read-only', async () => {

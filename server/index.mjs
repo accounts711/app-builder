@@ -458,9 +458,48 @@ function tablesOf(apps) {
     for (const s of b.config?.calendar?.sources ?? []) if (s?.tableId) set.add(`${s.connectionId || def}|${s.tableId}`) // calendar blocks read several tables
     for (const f of b.config?.supersum?.figures ?? []) if (f?.tableId) set.add(`${f.connectionId || def}|${f.tableId}`) // super sum blocks read several tables
     for (const s of b.config?.review?.sources ?? []) if (s?.tableId) set.add(`${s.connectionId || def}|${s.tableId}`) // record review blocks read several tables
+    for (const k of timechartTables(b, def)) set.add(k) // chart over time blocks read several tables (never the app's field map on its own)
   }
   for (const a of apps) for (const k of relatedTables(a.layout, def)) set.add(k) // tables a popup's "Related records" list reads
   return set
+}
+
+/** The tables a "Chart over time" block reads: its own sources only. */
+function timechartTables(b, def) {
+  const out = []
+  if (b?.type !== 'timechart') return out
+  const sources = b.config?.timechart?.sources
+  for (const s of Array.isArray(sources) ? sources : []) if (s?.tableId) out.push(`${s.connectionId || def}|${s.tableId}`)
+  return out
+}
+
+/** The chart's own starter common fields (timechart-core DEFAULT_COMMON): always passed on, they say nothing about a table. */
+const BUILT_IN_COMMON = new Set(['date', 'money', 'tickets', 'channel', 'department'])
+/**
+ * The app's field map (how each table's fields match the charts' common fields), cut down to the tables that the charts on
+ * these pages read, so a viewer never learns the names or fields of tables on pages they cannot see. Admins get it whole.
+ */
+function trimFieldMap(layout) {
+  if (!layout || !('fieldMap' in layout)) return layout
+  const { fieldMap, ...rest } = layout
+  if (!fieldMap || typeof fieldMap !== 'object' || Array.isArray(fieldMap)) return rest
+  const def = store.defaultId('database')
+  const used = new Set()
+  for (const pg of Array.isArray(layout.pages) ? layout.pages : []) for (const b of pg?.blocks ?? []) for (const k of timechartTables(b, def)) used.add(k)
+  if (!used.size) return rest        // no chart on these pages: no field map at all
+  const tables = Array.isArray(fieldMap.tables) ? fieldMap.tables.filter((t) => t?.tableId && used.has(`${t.connectionId || def}|${t.tableId}`)) : []
+  // common fields: the built-in ones, and added ones that a kept table matches or a chart here measures or splits by (an added
+  // field such as "Staff wages" would say what a hidden table holds); nothing else of the map is passed on
+  const keep = new Set()
+  for (const t of tables) for (const k of Object.keys(t?.cells && typeof t.cells === 'object' ? t.cells : {})) keep.add(k)
+  for (const pg of Array.isArray(layout.pages) ? layout.pages : []) for (const b of pg?.blocks ?? []) {
+    if (b?.type !== 'timechart') continue
+    const c = b.config?.timechart
+    if (typeof c?.measure?.common === 'string') keep.add(c.measure.common)
+    if (typeof c?.splitBy === 'string') keep.add(c.splitBy)
+  }
+  const common = Array.isArray(fieldMap.common) ? fieldMap.common.filter((c) => c && typeof c === 'object' && (c.builtIn === true || BUILT_IN_COMMON.has(c.key) || keep.has(c.key))) : []
+  return { ...rest, fieldMap: { common, tables } }
 }
 
 /** Tables whose changes a person's screen may be told about: those it reads, plus main tables a calendar shows details from. */
@@ -2003,9 +2042,10 @@ const server = createServer(async (req, res) => {
         if (req.method === 'GET') {
           const apps = await allApps(role === 'editor')
           if (role === 'editor') return json(res, 200, apps)
-          if (!who.user) return json(res, 200, publishedOnly(apps))
+          if (!who.user) return json(res, 200, publishedOnly(apps).map((a) => ({ ...a, layout: trimFieldMap(a.layout) })))
           // People only learn their own name from the lists, never who else is on them or the app's own list.
-          return json(res, 200, visibleTo(who.user, publishedOnly(apps)).map((a) => ({ ...a, layout: scrubFor(a.layout, who.user) })))
+          // The charts' field map keeps only the tables their visible charts read.
+          return json(res, 200, visibleTo(who.user, publishedOnly(apps)).map((a) => ({ ...a, layout: scrubFor(trimFieldMap(a.layout), who.user) })))
         }
         if (req.method === 'PUT') {
           if (role !== 'editor') return json(res, 403, { error: 'Editors only' })

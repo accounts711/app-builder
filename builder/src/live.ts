@@ -100,16 +100,20 @@ export function startLive(items: LiveItem[], sec: number | undefined): () => voi
     const t = setTimeout(() => { pending.delete(it.id); timers.delete(t); reload(it) }, DEBOUNCE_MS) // a burst of changes reads once
     pending.set(it.id, t); timers.add(t)
   }
+  let running = false                     // a slow check is never overlapped by the next one
   const check = async () => {
-    if (document.hidden || stopped || paused) return
-    await Promise.all(items.map(async (it) => {
-      try {
-        const sig = await it.signature()
-        const was = last.get(it.id)
-        last.set(it.id, sig)
-        if (was !== undefined && was !== sig) it.reload()
-      } catch { /* try again next time */ }
-    }))
+    if (document.hidden || stopped || paused || running) return
+    running = true
+    try {
+      await Promise.all(items.map(async (it) => {
+        try {
+          const sig = await it.signature()
+          const was = last.get(it.id)
+          last.set(it.id, sig)
+          if (was !== undefined && was !== sig) it.reload()
+        } catch { /* try again next time */ }
+      }))
+    } finally { running = false }
   }
 
   const unsubs: (() => void)[] = []

@@ -1,8 +1,9 @@
 // Layout schema v1: the JSON stored in NocoDB and rendered by the React app.
 import type { LinkDisplay } from './link-core'
+import type { FieldMap, TimeChartConfig } from './timechart-core'
 /** How editing a value starts: a double-click (a single click opens the record) or one click. */
 export type EditClick = 'single' | 'double'
-export type BlockType = 'grid' | 'kanban' | 'gallery' | 'number' | 'bar' | 'text' | 'button' | 'divider' | 'calendar' | 'supersum' | 'review' | 'form' | 'timeline' | 'notes'
+export type BlockType = 'grid' | 'kanban' | 'gallery' | 'number' | 'bar' | 'text' | 'button' | 'divider' | 'calendar' | 'supersum' | 'review' | 'form' | 'timeline' | 'notes' | 'timechart'
 export type Agg = 'count' | 'sum' | 'avg' | 'min' | 'max'
 
 /**
@@ -291,6 +292,7 @@ export interface BlockConfig {
   supersum?: SuperSumConfig  // super sum block: a calculation across figures from one or more tables
   form?: FormConfig          // form block: people add records to the table
   review?: ReviewConfig      // record review block: a list of records from one or more tables on the left, the chosen record on the right
+  timechart?: TimeChartConfig // chart over time block: sales (or anything) from one or more tables over days, weeks and months (see timechart-core.ts)
 }
 
 // ---------- super sum ----------
@@ -532,6 +534,7 @@ export interface AppLayout {
   idleMinutes?: number       // a screen left untouched this long times out and stops checking for updates (missing = 5, 0 = never)
   pages: Page[]
   popupViews?: PopupView[]   // saved popup layouts, reusable across blocks and pages
+  fieldMap?: FieldMap        // "Matching fields": how each table's fields map to shared ones (sale date, money…), used by every chart over time
 }
 
 /** What the server stores per app. `layout` is the PUBLISHED version; `draft` is saved-but-not-live work. */
@@ -586,4 +589,5 @@ export const BLOCK_LABELS: Record<BlockType, string> = {
   form: 'Form',
   timeline: 'Timeline',
   notes: 'Editor notes',
+  timechart: 'Chart over time',
 }

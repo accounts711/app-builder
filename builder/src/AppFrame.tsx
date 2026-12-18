@@ -4,6 +4,7 @@ import { Toasts } from './Actions'
 import type { Role } from './api'
 import { EditCtx } from './editing'
 import { PopupViewsCtx } from './RelatedRecords'
+import { FieldMapCtx } from './timechart-ctx'
 import { IdleGuard } from './IdleGuard'
 import { LiveBlock } from './LiveBlock'
 import { cleanGroup, navItems } from './nav-core'
@@ -75,7 +76,7 @@ export function AppFrame({ layout, pageId, onPage, pageTo, actions, footer, appI
   }
 
   return (
-    <EditCtx.Provider value={{ appId, role, user }}><PopupViewsCtx.Provider value={layout.popupViews ?? []}>
+    <EditCtx.Provider value={{ appId, role, user }}><PopupViewsCtx.Provider value={layout.popupViews ?? []}><FieldMapCtx.Provider value={layout.fieldMap}>
     <NavCtx.Provider value={nav}>
     <div className={'frame ' + themed.className} style={themed.style}>
       <nav className="appnav">
@@ -110,6 +111,6 @@ export function AppFrame({ layout, pageId, onPage, pageTo, actions, footer, appI
       {idleOut && <IdleGuard minutes={layout.idleMinutes} />}
     </div>
     </NavCtx.Provider>
-    </PopupViewsCtx.Provider></EditCtx.Provider>
+    </FieldMapCtx.Provider></PopupViewsCtx.Provider></EditCtx.Provider>
   )
 }

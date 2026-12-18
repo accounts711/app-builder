@@ -1,0 +1,1785 @@
+// The "Chart over time" element's logic, free of React and the DOM so it can be tested on its own (ported from the
+// approved mockup mockups/time-charts.html): the settings and the app's shared field map ("Matching fields"), time
+// ranges and periods, comparisons, adding up rows from several tables, formatting, and the summary sentence.
+// Everything is in local time ("studio time"); every function takes `now`, nothing reads the clock.
+// (No relative runtime imports: the tests run this file straight from the TypeScript source.)
+import type { ColumnMeta, NcRecord } from './types'
+
+// ======================================== types ========================================
+export type TcRange = 'today' | 'last7' | 'last30' | 'thisWeek' | 'last12w' | 'thisMonth' | 'lastMonth' | 'last3m' | 'thisYear' | 'last12m' | 'custom'
+export type TcPeriod = 'hour' | 'day' | 'week' | 'month' | 'quarter' | 'year' | 'weekday' | 'hourOfDay'
+export type TcCompare = 'none' | 'prev' | 'lastYear' | 'both'
+export type TcCompareStyle = 'dashed' | 'dotted' | 'faded'
+export type TcChartType = 'auto' | 'line' | 'bars' | 'stacked' | 'table'
+export type TcShowAs = 'amount' | 'share' | 'index'
+export type TcLines = 'overlay' | 'small' | 'auto'
+export type TcPartial = 'mark' | 'hide' | 'normal'
+export type TcAgg = 'sum' | 'count' | 'avg'
+export type TcDateFormat = 'dmy' | 'ymd' | 'mdy'
+export interface TcMeasure { agg: TcAgg; common?: string }
+/** departments: for a mixed table (department taken from a field), only these values. */
+export interface TcSource { id: string; connectionId?: string; tableId: string; departments?: string[] }
+export interface TimeChartConfig {
+  sources: TcSource[]
+  measure?: TcMeasure                       // common = a FieldMap common key ('money', 'tickets', custom…); count needs none
+  range?: TcRange; from?: string; to?: string   // from/to 'YYYY-MM-DD' for custom
+  period?: TcPeriod; periodAuto?: boolean
+  splitBy?: 'none' | 'department' | string  // string = a common key of kind 'choice' (e.g. 'channel'), or 'field:<field>' of a one-table chart
+  lines?: TcLines
+  compare?: TcCompare
+  compareStyle?: TcCompareStyle
+  compareFocusOnly?: boolean; focus?: string
+  chartType?: TcChartType
+  showAs?: TcShowAs
+  totalLine?: boolean; weekStart?: 0 | 1   // 1 = Monday (default)
+  partial?: TcPartial; cumulative?: boolean; zeros?: boolean; maxLines?: number
+  viewerPeriod?: boolean; viewerCompare?: boolean; viewerLines?: boolean
+  describe?: string; refreshSec?: number
+  /** 'created' = the row's Created date instead of the matched Sale date (the mockup's "Date field"). */
+  dateField?: 'sale' | 'created'
+}
+export type TcKind = 'date' | 'money' | 'number' | 'choice' | 'label'
+export interface TcCommon { key: string; label: string; kind: TcKind; values?: string[]; builtIn?: boolean }
+export interface TcCell { how: 'field' | 'calc' | 'each' | 'none'; field?: string; qty?: string; format?: TcDateFormat; cents?: boolean; values?: Record<string, string>; guessed?: boolean }
+export interface TcTableMap {
+  connectionId?: string; tableId: string
+  name: string; color: string               // department name + hex colour when the whole table is one department
+  title?: string                            // the table's own name (for notes: "Class bookings left out: …")
+  deptField?: string                        // set = department taken from this field (mixed table)
+  deptGuessed?: boolean                     // deptField was guessed, not checked
+  deptColors?: Record<string, string>       // colours for field-derived departments
+  createdField?: string                     // the table's Created date field (CreatedTime), for dateField 'created'
+  cells: Record<string, TcCell>             // common key → how it is read
+  confirmed?: boolean
+}
+export interface FieldMap { common: TcCommon[]; tables: TcTableMap[] }
+/** Staff quick controls on the page (never saved). focus: undefined = the design's, '' = none. */
+export interface ViewerState { period?: TcPeriod; compare?: TcCompare; focus?: string; hidden?: string[]; focusOnly?: boolean }
+
+/** The fixed checking intervals a chart may use (seconds); none = instant updates pushed by the server. */
+export const TC_REFRESH_SECONDS: readonly number[] = [30, 60, 300]
+export const DEFAULT_TC: Required<Omit<TimeChartConfig, 'sources' | 'from' | 'to' | 'focus' | 'describe' | 'refreshSec' | 'measure'>> = {
+  range: 'last12w', period: 'week', periodAuto: true, splitBy: 'none', lines: 'overlay', compare: 'none', compareStyle: 'dashed',
+  compareFocusOnly: true, chartType: 'auto', showAs: 'amount', totalLine: false, weekStart: 1, partial: 'mark', cumulative: false,
+  zeros: true, maxLines: 5, viewerPeriod: true, viewerCompare: true, viewerLines: true, dateField: 'sale',
+}
+export const DEFAULT_MEASURE: TcMeasure = { agg: 'sum', common: 'money' }
+/** A config with every default filled in (what tcConfig returns). */
+export type TcFull = typeof DEFAULT_TC & { sources: TcSource[]; measure: TcMeasure; from?: string; to?: string; focus?: string; describe?: string; refreshSec?: number }
+
+// ======================================== words and options (wording exactly as the mockup) ========================================
+const DAY = 86400000, HOUR = 3600000
+export const MON = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec']
+export const WDS = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat']
+export const WD_LONG = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday']
+export interface TcOpt<T> { value: T; label: string }
+const opts = <T extends string | number>(list: [T, string][]): TcOpt<T>[] => list.map(([value, label]) => ({ value, label }))
+const labels = <T extends string | number>(list: TcOpt<T>[]) => Object.fromEntries(list.map((o) => [o.value, o.label])) as Record<T, string>
+
+/** Department colours: stored as hex; `dark` is the brighter one for dark mode. */
+export const TC_PALETTE = [
+  { key: 'blue', label: 'Blue', hex: '#166ee1', dark: '#4d94f5' },
+  { key: 'orange', label: 'Orange', hex: '#e8590c', dark: '#ff8a4c' },
+  { key: 'green', label: 'Green', hex: '#2f9e44', dark: '#51cf66' },
+  { key: 'purple', label: 'Purple', hex: '#7048e8', dark: '#9775fa' },
+  { key: 'pink', label: 'Pink', hex: '#c2255c', dark: '#f06595' },
+  { key: 'teal', label: 'Teal', hex: '#0c8599', dark: '#3bc9db' },
+]
+export const OTHER_COLOR = '#7b8496'
+export const TOTAL_COLOR = 'var(--ink)'
+export const ONE_COLOR = TC_PALETTE[0].hex
+/** The dark-mode colour of a stored colour (the palette's own brighter one; others unchanged). */
+export function darkColor(c: string): string {
+  const p = TC_PALETTE.find((x) => x.hex.toLowerCase() === String(c).toLowerCase())
+  return p ? p.dark : c === OTHER_COLOR ? '#98a1b3' : c
+}
+
+export const RANGE_OPTIONS = opts<TcRange>([['today', 'Today'], ['last7', 'Last 7 days'], ['last30', 'Last 30 days'], ['thisWeek', 'This week so far'], ['last12w', 'Last 12 weeks'],
+  ['thisMonth', 'This month so far'], ['lastMonth', 'Last month'], ['last3m', 'Last 3 months'], ['thisYear', 'This year so far'], ['last12m', 'Last 12 months'], ['custom', 'Custom dates…']])
+export const RANGE_LABELS = labels(RANGE_OPTIONS)
+export const RANGE_PHRASE: Record<Exclude<TcRange, 'custom'>, string> = {
+  today: 'today', last7: 'the last 7 days', last30: 'the last 30 days', thisWeek: 'this week so far', last12w: 'the last 12 weeks',
+  thisMonth: 'this month so far', lastMonth: 'last month', last3m: 'the last 3 months', thisYear: 'this year so far', last12m: 'the last 12 months',
+}
+export const PERIOD_OPTIONS = opts<TcPeriod>([['hour', 'Hour'], ['day', 'Day'], ['week', 'Week'], ['month', 'Month'], ['quarter', 'Quarter'], ['year', 'Year'], ['weekday', 'Day of the week'], ['hourOfDay', 'Time of day']])
+export const PERIOD_LABELS = labels(PERIOD_OPTIONS)
+export const PERIOD_WORD: Record<TcPeriod, string> = { hour: 'hour', day: 'day', week: 'week', month: 'month', quarter: 'quarter', year: 'year', weekday: 'day of the week', hourOfDay: 'time of day' }
+export const SPLIT_LABELS = { none: 'One line (everything together)', department: 'Department' }
+export const LINES_OPTIONS = opts<TcLines>([['overlay', 'Together on one chart (overlapping)'], ['small', 'One small chart each'], ['auto', 'Automatic']])
+export const LINES_LABELS = labels(LINES_OPTIONS)
+export const LINES_PHRASE: Record<TcLines, string> = { overlay: 'together on one chart', small: 'one small chart each', auto: 'together, or small charts when there are many' }
+export const SHOW_AS_OPTIONS = opts<TcShowAs>([['amount', 'Amounts'], ['share', 'Share of the total (%)'], ['index', 'Index (first full period = 100)']])
+export const SHOW_AS_LABELS = labels(SHOW_AS_OPTIONS)
+export const SHOW_AS_HINT: Record<TcShowAs, string> = {
+  amount: 'The money (or count) itself.',
+  share: 'Each department as a % of all departments in each period — compares departments of different size.',
+  index: 'Every line starts at 100, so you can compare the growth of departments of different size.',
+}
+export const COMPARE_OPTIONS = opts<TcCompare>([['none', 'Nothing'], ['prev', 'The period before'], ['lastYear', 'The same time last year'], ['both', 'Both']])
+export const COMPARE_LABELS = labels(COMPARE_OPTIONS)
+export const COMPARE_STYLES: TcCompareStyle[] = ['dashed', 'dotted', 'faded']
+export const COMPARE_STYLE_LABELS: Record<TcCompareStyle, string> = { dashed: 'Dashed', dotted: 'Dotted', faded: 'Faded' }
+export const CHART_TYPE_OPTIONS = opts<TcChartType>([['auto', 'Automatic'], ['line', 'Lines'], ['bars', 'Bars side by side'], ['stacked', 'Stacked bars'], ['table', 'Table']])
+export const CHART_TYPE_LABELS = labels(CHART_TYPE_OPTIONS)
+export const CHART_WORD: Record<Exclude<TcChartType, 'auto'>, string> = { line: 'lines', bars: 'bars side by side', stacked: 'stacked bars', table: 'a table' }
+export const PARTIAL_OPTIONS = opts<TcPartial>([['mark', 'Show it faded, marked “so far”'], ['hide', 'Leave it out'], ['normal', 'Show it normally']])
+export const WEEK_START_OPTIONS: TcOpt<0 | 1>[] = [{ value: 1, label: 'Monday' }, { value: 0, label: 'Sunday' }]
+export const MAX_LINES_OPTIONS = [3, 5, 8]
+export const DATE_FIELD_OPTIONS = opts<'sale' | 'created'>([['sale', 'Sale date (from Matching fields)'], ['created', 'Created (automatic — when the row was entered)']])
+export const DATE_FORMAT_LABELS: Record<TcDateFormat, string> = { dmy: 'DD/MM/YYYY HH:MM', ymd: 'YYYY-MM-DD', mdy: 'MM/DD/YYYY' }
+export const KIND_WORD: Record<TcKind, string> = { date: 'a date', money: 'money', number: 'a number', choice: 'a choice', label: 'department name and colour' }
+/** The label of each setting (data-chart-setting="…"), as in the mockup's settings panel. */
+export const SETTING_LABELS: Record<string, string> = {
+  title: 'Title', tables: 'Tables in this chart', describe: 'Describe your chart', measure: 'What to measure', dateField: 'Date field', range: 'Time range',
+  from: 'From', to: 'To', period: 'Show it by', periodAuto: 'Pick automatically', splitBy: 'Split into lines by', lines: 'Lines for each department',
+  totalLine: 'Add a total line (all departments)', showAs: 'Show as', compare: 'Compare with', compareFocusOnly: 'Show the comparison only for the focused department',
+  focus: 'Department focused at first', compareStyle: 'Comparison line looks', chartType: 'Chart type', weekStart: 'Weeks start on', partial: 'The unfinished period',
+  cumulative: 'Running total (is it on track?)', zeros: 'Days with nothing count as zero', maxLines: 'Most lines before small charts',
+  viewerPeriod: 'Let staff switch Day / Week / Month on the page', viewerCompare: 'Let staff turn the comparison on and off',
+  viewerLines: 'Let staff pick which departments to show',
+}
+/** Last year, by grouping: [phrase in sentences, name in tooltips, name in the legend]. */
+export const LY: Record<TcPeriod, [string, string, string]> = {
+  hour: ['the same hours last year', 'Same hour last year', 'Same hours last year'],
+  day: ['the same days last year', 'Same day last year', 'Same days last year'],
+  week: ['the same weeks last year', 'Same week last year', 'Same weeks last year'],
+  month: ['the same months last year', 'Same month last year', 'Same months last year'],
+  quarter: ['the same quarters last year', 'Same quarter last year', 'Same quarters last year'],
+  year: ['the year before', 'The year before', 'The year before'],
+  weekday: ['the same days last year', 'Same days last year', 'Same days last year'],
+  hourOfDay: ['the same days last year', 'Same days last year', 'Same days last year'],
+}
+/** Quick start cards. */
+export const PRESETS: { id: string; title: string; line: string; set: Partial<TimeChartConfig> }[] = [
+  { id: 'last7', title: 'Last 7 days, by day', line: 'Compared with the 7 days before', set: { range: 'last7', period: 'day', compare: 'prev', chartType: 'auto', cumulative: false } },
+  { id: 'weekSoFar', title: 'This week so far', line: 'vs last week (same days)', set: { range: 'thisWeek', period: 'day', compare: 'prev', chartType: 'auto', cumulative: false } },
+  { id: 'weeks12', title: 'Last 12 weeks, by week', line: 'Compared with the same weeks last year', set: { range: 'last12w', period: 'week', compare: 'lastYear', chartType: 'auto', cumulative: false } },
+  { id: 'monthRunning', title: 'This month vs last month', line: 'Running total: is it on track?', set: { range: 'thisMonth', period: 'day', compare: 'prev', chartType: 'line', cumulative: true } },
+  { id: 'months12', title: 'Last 12 months, by month', line: 'Compared with the year before', set: { range: 'last12m', period: 'month', compare: 'lastYear', chartType: 'auto', cumulative: false } },
+  { id: 'weekdays', title: 'Busiest days of the week', line: 'Over the last 3 months', set: { range: 'last3m', period: 'weekday', compare: 'none', chartType: 'bars', cumulative: false } },
+  { id: 'hours', title: 'Busiest times of day', line: 'Over the last 30 days', set: { range: 'last30', period: 'hourOfDay', compare: 'none', chartType: 'bars', cumulative: false } },
+]
+/** A preset on top of the current settings; a step that doesn't fit today (Day on a Monday) falls back to automatic. */
+export function presetConfig(id: string, base: TimeChartConfig, now: Date | number): TcFull {
+  const p = PRESETS.find((x) => x.id === id), c = tcConfig(base)
+  if (!p) return c
+  return fitPeriod({ ...c, ...p.set, periodAuto: false, from: undefined, to: undefined }, now)
+}
+/** Whether the current settings match a preset card (aria-pressed). */
+export function presetMatches(id: string, cfg: TimeChartConfig, now: Date | number): boolean {
+  const c = tcConfig(cfg), nb = presetConfig(id, c, now)
+  return (['range', 'periodAuto', 'period', 'compare', 'chartType', 'cumulative'] as const).every((k) => (k === 'period' && nb.periodAuto) || c[k] === nb[k])
+}
+
+const cap = (s: string) => (s ? s.charAt(0).toUpperCase() + s.slice(1) : s)
+const isObj = (x: unknown): x is Record<string, unknown> => !!x && typeof x === 'object' && !Array.isArray(x)
+const own = <T>(o: Record<string, T> | undefined, k: string): T | undefined => (o && Object.hasOwn(o, k) ? o[k] : undefined)
+const ms = (t: Date | number) => (typeof t === 'number' ? t : +t)
+
+// ======================================== settings ========================================
+const RANGES = RANGE_OPTIONS.map((o) => o.value), PERIODS = PERIOD_OPTIONS.map((o) => o.value)
+const pick = <T>(v: unknown, list: readonly T[], d: T): T => ((list as readonly unknown[]).includes(v) ? (v as T) : d)
+const bool = (v: unknown, d: boolean) => (typeof v === 'boolean' ? v : d)
+const KEY_RE = /^[A-Za-z0-9_-]{1,40}$/
+
+export function measureKey(m: TcMeasure | undefined): string { return !m || m.agg === 'count' ? 'count' : `${m.agg}:${m.common ?? 'money'}` }
+export function measureFromKey(k: string): TcMeasure { const [agg, common] = String(k).split(':'); return agg === 'count' ? { agg: 'count' } : { agg: agg === 'avg' ? 'avg' : 'sum', common: common || 'money' } }
+function cleanMeasure(m: unknown): TcMeasure {
+  if (typeof m === 'string') return measureFromKey(m)
+  if (!isObj(m)) return { ...DEFAULT_MEASURE }
+  const agg = pick<TcAgg>(m.agg, ['sum', 'count', 'avg'], 'sum')
+  if (agg === 'count') return { agg }
+  const c = typeof m.common === 'string' && KEY_RE.test(m.common) ? m.common : 'money'
+  return { agg, common: c }
+}
+function cleanSources(list: unknown[]): TcSource[] {
+  const out: TcSource[] = [], ids = new Set<string>()
+  list.forEach((s, i) => {
+    if (!isObj(s) || typeof s.tableId !== 'string' || !s.tableId) return
+    let id = typeof s.id === 'string' && s.id ? s.id : `s${i + 1}`
+    while (ids.has(id)) id += '_'
+    ids.add(id)
+    const src: TcSource = { id, tableId: s.tableId }
+    if (typeof s.connectionId === 'string' && s.connectionId) src.connectionId = s.connectionId
+    if (Array.isArray(s.departments)) src.departments = s.departments.filter((d): d is string => typeof d === 'string')
+    out.push(src)
+  })
+  return out
+}
+/** The settings with every default filled in; any bad stored value is replaced (never throws). */
+export function tcConfig(c?: unknown): TcFull {
+  const o = isObj(c) ? c : {}
+  const D = DEFAULT_TC
+  const ymdOk = (v: unknown) => (typeof v === 'string' && parseYMD(v) != null ? v : undefined)
+  const split = typeof o.splitBy === 'string' && (o.splitBy === 'none' || o.splitBy === 'department' || /^field:./.test(o.splitBy) || KEY_RE.test(o.splitBy))
+    ? (o.splitBy === 'Department' ? 'department' : o.splitBy === 'Channel' ? 'channel' : o.splitBy) : D.splitBy
+  const ml = typeof o.maxLines === 'number' && Number.isInteger(o.maxLines) && o.maxLines >= 2 && o.maxLines <= 12 ? o.maxLines : D.maxLines
+  const out: TcFull = {
+    sources: Array.isArray(o.sources) ? cleanSources(o.sources) : [],
+    measure: o.measure === undefined ? { ...DEFAULT_MEASURE } : cleanMeasure(o.measure),
+    range: pick(o.range, RANGES, D.range), period: pick(o.period, PERIODS, D.period), periodAuto: bool(o.periodAuto, D.periodAuto),
+    splitBy: split, lines: pick(o.lines, ['overlay', 'small', 'auto'] as TcLines[], D.lines), compare: pick(o.compare, ['none', 'prev', 'lastYear', 'both'] as TcCompare[], D.compare),
+    compareStyle: pick(o.compareStyle, COMPARE_STYLES, D.compareStyle), compareFocusOnly: bool(o.compareFocusOnly, D.compareFocusOnly),
+    chartType: pick(o.chartType, ['auto', 'line', 'bars', 'stacked', 'table'] as TcChartType[], D.chartType), showAs: pick(o.showAs, ['amount', 'share', 'index'] as TcShowAs[], D.showAs),
+    totalLine: bool(o.totalLine, D.totalLine), weekStart: o.weekStart === 0 || o.weekStart === 'sun' ? 0 : 1, partial: pick(o.partial, ['mark', 'hide', 'normal'] as TcPartial[], D.partial),
+    cumulative: bool(o.cumulative, D.cumulative), zeros: bool(o.zeros, D.zeros), maxLines: ml,
+    viewerPeriod: bool(o.viewerPeriod, D.viewerPeriod), viewerCompare: bool(o.viewerCompare, D.viewerCompare), viewerLines: bool(o.viewerLines, D.viewerLines),
+    dateField: o.dateField === 'created' || o.dateField === 'Created' ? 'created' : 'sale',
+  }
+  const from = ymdOk(o.from), to = ymdOk(o.to)
+  if (from) out.from = from
+  if (to) out.to = to
+  if (typeof o.focus === 'string' && o.focus) out.focus = o.focus
+  if (typeof o.describe === 'string') out.describe = o.describe
+  if (TC_REFRESH_SECONDS.includes(o.refreshSec as number)) out.refreshSec = o.refreshSec as number   // only the offered choices: a tiny number would poll many times a second
+  return out
+}
+
+// ======================================== field map ========================================
+export const DEFAULT_COMMON: TcCommon[] = [
+  { key: 'date', label: 'Sale date', kind: 'date', builtIn: true },
+  { key: 'money', label: 'Money taken', kind: 'money', builtIn: true },
+  { key: 'tickets', label: 'Tickets / places', kind: 'number', builtIn: true },
+  { key: 'channel', label: 'Channel', kind: 'choice', values: ['Online', 'Desk'], builtIn: true },
+  { key: 'department', label: 'Department', kind: 'label', builtIn: true },
+]
+const copyCommon = (c: TcCommon): TcCommon => (c.values ? { ...c, values: [...c.values] } : { ...c })
+export function newFieldMap(): FieldMap { return { common: DEFAULT_COMMON.map(copyCommon), tables: [] } }
+/** "conn|table": the one key a table has in the field map. */
+export const tableKey = (t: { connectionId?: string; tableId: string }) => `${t.connectionId ?? ''}|${t.tableId}`
+export function findTable(fm: FieldMap, t: { connectionId?: string; tableId: string }): TcTableMap | undefined {
+  const k = tableKey(t)
+  return fm.tables.find((x) => tableKey(x) === k)
+}
+export function commonOf(fm: FieldMap, key: string | undefined): TcCommon | undefined { return key == null ? undefined : fm.common.find((c) => c.key === key) }
+const HEX_RE = /^#[0-9a-f]{6}$/i
+const FORMATS: TcDateFormat[] = ['dmy', 'ymd', 'mdy']
+function cleanCell(x: unknown): TcCell | undefined {
+  if (!isObj(x)) return undefined
+  const str = (v: unknown) => (typeof v === 'string' && v ? v : undefined)
+  let how = pick<TcCell['how'] | undefined>(x.how, ['field', 'calc', 'each', 'none'], undefined)
+  const field = str(x.field), qty = str(x.qty)
+  if (!how) how = field ? 'field' : 'none'
+  if (how === 'field' && !field) how = 'none'
+  if (how === 'calc' && !(field && qty)) how = 'none'
+  const out: TcCell = { how }
+  if (how === 'field' || how === 'calc') out.field = field
+  if (how === 'calc') out.qty = qty
+  if (how === 'field') {
+    if (FORMATS.includes(x.format as TcDateFormat)) out.format = x.format as TcDateFormat
+    if (x.cents === true) out.cents = true
+    if (isObj(x.values)) out.values = Object.fromEntries(Object.entries(x.values).filter(([, v]) => typeof v === 'string')) as Record<string, string>
+  }
+  if (x.guessed === true) out.guessed = true
+  return out
+}
+/** Repairs any stored field map (never throws): the five starter common fields always there, tables a list of good entries. */
+export function cleanFieldMap(x: unknown): FieldMap {
+  const o = isObj(x) ? x : {}
+  const common: TcCommon[] = []
+  for (const c of Array.isArray(o.common) ? o.common : []) {
+    if (!isObj(c) || typeof c.key !== 'string' || !KEY_RE.test(c.key) || common.some((y) => y.key === c.key)) continue
+    const starter = DEFAULT_COMMON.find((s) => s.key === c.key)
+    const label = typeof c.label === 'string' && c.label.trim() ? c.label.trim() : starter?.label ?? c.key
+    if (starter) {
+      const s = copyCommon(starter); s.label = label
+      if (starter.kind === 'choice' && Array.isArray(c.values) && c.values.length && c.values.every((v) => typeof v === 'string' && v)) s.values = [...new Set(c.values as string[])]
+      common.push(s); continue
+    }
+    const kind = pick<TcKind | undefined>(c.kind, ['money', 'number', 'choice'], undefined)
+    if (!kind) continue
+    const add: TcCommon = { key: c.key, label, kind }
+    if (kind === 'choice') {
+      const vals = Array.isArray(c.values) ? [...new Set(c.values.filter((v): v is string => typeof v === 'string' && !!v))] : []
+      if (!vals.length) continue
+      add.values = vals
+    }
+    common.push(add)
+  }
+  for (const s of DEFAULT_COMMON) if (!common.some((c) => c.key === s.key)) common.splice(DEFAULT_COMMON.indexOf(s), 0, copyCommon(s))
+  const tables: TcTableMap[] = [], seen = new Set<string>()
+  for (const t of Array.isArray(o.tables) ? o.tables : []) {
+    if (!isObj(t) || typeof t.tableId !== 'string' || !t.tableId) continue
+    const tm: TcTableMap = { tableId: t.tableId, name: '', color: '', cells: {} }
+    if (typeof t.connectionId === 'string' && t.connectionId) tm.connectionId = t.connectionId
+    const k = tableKey(tm); if (seen.has(k)) continue; seen.add(k)
+    if (typeof t.title === 'string' && t.title.trim()) tm.title = t.title.trim()
+    tm.name = typeof t.name === 'string' && t.name.trim() ? t.name.trim() : tm.title ?? t.tableId
+    tm.color = typeof t.color === 'string' && HEX_RE.test(t.color) ? t.color : TC_PALETTE[tables.length % TC_PALETTE.length].hex
+    if (typeof t.deptField === 'string' && t.deptField) tm.deptField = t.deptField
+    if (t.deptGuessed === true && tm.deptField) tm.deptGuessed = true
+    if (isObj(t.deptColors)) tm.deptColors = Object.fromEntries(Object.entries(t.deptColors).filter(([, v]) => typeof v === 'string' && HEX_RE.test(v))) as Record<string, string>
+    if (typeof t.createdField === 'string' && t.createdField) tm.createdField = t.createdField
+    const cells: [string, TcCell][] = []
+    if (isObj(t.cells)) for (const [ck, cv] of Object.entries(t.cells)) {
+      const c = common.find((y) => y.key === ck), cell = c && cleanCell(cv)
+      if (cell) cells.push([ck, cell])
+    }
+    tm.cells = Object.fromEntries(cells)
+    if (t.confirmed === true) tm.confirmed = true
+    tables.push(tm)
+  }
+  return { common, tables }
+}
+/** A cell that reads something (undefined for "Not in this table"). */
+export function cellOf(tm: TcTableMap | undefined, key: string | undefined): TcCell | undefined {
+  if (!tm || key == null) return undefined
+  const c = own(tm.cells, key)
+  return c && c.how !== 'none' ? c : undefined
+}
+/** Number of "Guessed — check" cells (of one table, or all). */
+export function guessCount(fm: FieldMap, t?: { connectionId?: string; tableId: string }): number {
+  let n = 0
+  for (const tm of fm.tables) if (!t || tableKey(tm) === tableKey(t)) {
+    for (const c of Object.values(tm.cells)) if (c && c.guessed) n++
+    if (tm.deptGuessed) n++
+  }
+  return n
+}
+
+// ======================================== dates (all local time) ========================================
+function sod(t: number) { const d = new Date(t); return new Date(d.getFullYear(), d.getMonth(), d.getDate()).getTime() }
+function addDays(t: number, n: number) { const d = new Date(t); return new Date(d.getFullYear(), d.getMonth(), d.getDate() + n, d.getHours(), d.getMinutes(), d.getSeconds(), d.getMilliseconds()).getTime() }
+function daysIn(y: number, m: number) { return new Date(y, m + 1, 0).getDate() }
+export function addMonthsClamp(t: number, n: number) { const d = new Date(t), y = d.getFullYear(), m = d.getMonth() + n; return new Date(y, m, Math.min(d.getDate(), daysIn(y, m)), d.getHours(), d.getMinutes(), d.getSeconds(), d.getMilliseconds()).getTime() }
+/* shift by whole calendar months keeping the day and time; a day the target month doesn't have (31 Nov) becomes the start of the next month */
+function shiftMonths(t: number, n: number) { const d = new Date(t), y = d.getFullYear(), m = d.getMonth() + n; if (d.getDate() > daysIn(y, m)) return new Date(y, m + 1, 1).getTime(); return new Date(y, m, d.getDate(), d.getHours(), d.getMinutes(), d.getSeconds(), d.getMilliseconds()).getTime() }
+export interface TcShift { days?: number; months?: number }
+function shiftFn(s: TcShift) { return s.days ? (t: number) => addDays(t, -(s.days as number)) : (t: number) => shiftMonths(t, -(s.months ?? 0)) }
+function floorP(t: number, p: TcPeriod, ws: 0 | 1 = 1) {
+  const d = new Date(t), y = d.getFullYear(), m = d.getMonth(), dd = d.getDate()
+  switch (p) {
+    case 'hour': return new Date(y, m, dd, d.getHours()).getTime()
+    case 'week': return new Date(y, m, dd - ((d.getDay() - ws + 7) % 7)).getTime()
+    case 'month': return new Date(y, m, 1).getTime()
+    case 'quarter': return new Date(y, m - (m % 3), 1).getTime()
+    case 'year': return new Date(y, 0, 1).getTime()
+    default: return new Date(y, m, dd).getTime()
+  }
+}
+function stepP(t: number, p: TcPeriod, n = 1) {
+  const d = new Date(t), y = d.getFullYear(), m = d.getMonth(), dd = d.getDate()
+  switch (p) {
+    // the clock-change hours: never skip the repeated 1am in autumn (one hour later on the wall clock can be two real hours)
+    case 'hour': { const r = new Date(y, m, dd, d.getHours() + n).getTime(); return n > 0 && (r <= t || r - t > n * HOUR) ? t + n * HOUR : r }
+    case 'week': return new Date(y, m, dd + 7 * n).getTime()
+    case 'month': return new Date(y, m + n, 1).getTime()
+    case 'quarter': return new Date(y, m + 3 * n, 1).getTime()
+    case 'year': return new Date(y + n, 0, 1).getTime()
+    default: return new Date(y, m, dd + n).getTime()
+  }
+}
+const pad2 = (n: number) => String(n).padStart(2, '0')
+export function ymd(t: number | Date) { const d = new Date(ms(t)); return d.getFullYear() + '-' + pad2(d.getMonth() + 1) + '-' + pad2(d.getDate()) }
+export function parseYMD(s: unknown): number | null {
+  const m = /^(\d{4})-(\d{1,2})-(\d{1,2})$/.exec(String(s ?? '')); if (!m) return null
+  const y = +m[1], mo = +m[2] - 1, d = +m[3]
+  if (mo < 0 || mo > 11 || d < 1 || d > daysIn(y, mo)) return null
+  return new Date(y, mo, d).getTime()
+}
+
+// ======================================== reading values: dates, money, numbers ========================================
+/** "18/12/2026 14:05" (dmy), "2026-12-18 14:05" (ymd), "12/18/2026" (mdy); the time is optional. NaN when it can't be read. */
+export function parseTextDate(v: unknown, fmt: TcDateFormat): number {
+  const s = String(v ?? '').trim()
+  const tm = '(?:[ T]+(\\d{1,2})[:.](\\d{2}))?$'
+  let m: RegExpExecArray | null, y = 0, mo = 0, d = 0
+  if (fmt === 'ymd') { m = new RegExp('^(\\d{4})-(\\d{1,2})-(\\d{1,2})' + tm).exec(s); if (m) { y = +m[1]; mo = +m[2]; d = +m[3] } }
+  else { m = new RegExp('^(\\d{1,2})[/.-](\\d{1,2})[/.-](\\d{4})' + tm).exec(s); if (m) { if (fmt === 'mdy') { mo = +m[1]; d = +m[2] } else { d = +m[1]; mo = +m[2] } y = +m[3] } }
+  if (!m) return NaN
+  const h = m[4] ? +m[4] : 0, mi = m[5] ? +m[5] : 0
+  if (mo < 1 || mo > 12 || d < 1 || d > daysIn(y, mo - 1) || h > 23 || mi > 59) return NaN
+  return new Date(y, mo - 1, d, h, mi).getTime()
+}
+const ISO_RE = /^(\d{4})-(\d{1,2})-(\d{1,2})(?:[ T](\d{1,2}):(\d{2})(?::(\d{2})(?:\.(\d+))?)?\s*(Z|[+-]\d{2}(?::?\d{2})?)?)?$/i
+/** A database date ("2026-12-18", local day) or date-time ("2026-12-18 14:05:00+00:00"; without a zone: local wall time). */
+function parseIso(s: string): number {
+  const m = ISO_RE.exec(s); if (!m) return NaN
+  const y = +m[1], mo = +m[2] - 1, d = +m[3]
+  if (mo < 0 || mo > 11 || d < 1 || d > daysIn(y, mo)) return NaN
+  if (m[4] == null) return new Date(y, mo, d).getTime()
+  const h = +m[4], mi = +m[5], se = m[6] ? +m[6] : 0, mss = m[7] ? +(m[7] + '00').slice(0, 3) : 0
+  if (h > 23 || mi > 59 || se > 59) return NaN
+  if (m[8]) {
+    const z = m[8].toUpperCase(), off = z === 'Z' ? 0 : (z[0] === '-' ? -1 : 1) * (+z.slice(1, 3) * 60 + (+z.slice(-2) && z.length > 3 ? +z.slice(-2) : 0))
+    return Date.UTC(y, mo, d, h, mi, se, mss) - off * 60000
+  }
+  return new Date(y, mo, d, h, mi, se, mss).getTime()
+}
+/** A date value as a time (ms), NaN when it can't be read. `format` is set for a text field. */
+export function readDateValue(v: unknown, format?: TcDateFormat): number {
+  if (typeof v === 'number') return isFinite(v) ? v : NaN
+  if (v instanceof Date) return +v
+  if (typeof v !== 'string') return NaN
+  const s = v.trim(); if (!s) return NaN
+  if (format) { const t = parseTextDate(s, format); if (!isNaN(t) || format !== 'ymd') return t }
+  return parseIso(s)
+}
+/** "€45.00", "45", "45,00", "1,250.50", "1.250,50", "EUR 12" → a number; NaN when it can't be read. */
+export function parseMoneyText(v: unknown): number {
+  if (typeof v === 'number') return isFinite(v) ? v : NaN
+  let x = String(v ?? '').trim().replace(/^eur\s*/i, '').replace(/[€$£\s]/g, '')
+  if (/^-?\d{1,3}(,\d{3})+(\.\d+)?$/.test(x)) x = x.replace(/,/g, '')
+  else if (/^-?\d{1,3}(\.\d{3})+(,\d{1,2})?$/.test(x)) x = x.replace(/\./g, '').replace(',', '.')
+  else if (/^-?\d+,\d{1,2}$/.test(x)) x = x.replace(',', '.')
+  return /^-?\d+(\.\d+)?$/.test(x) ? +x : NaN
+}
+export function toNum(v: unknown): number { return typeof v === 'number' ? (isFinite(v) ? v : NaN) : typeof v === 'string' ? parseMoneyText(v) : NaN }
+/** A money or number cell's value for one row (NaN = can't be read). */
+export function readNumber(cell: TcCell | undefined, row: NcRecord): number {
+  if (!cell || cell.how === 'none') return NaN
+  if (cell.how === 'each') return 1
+  if (cell.how === 'calc') return toNum(row[cell.field ?? '']) * toNum(row[cell.qty ?? ''])
+  const v = toNum(row[cell.field ?? ''])
+  return cell.cents ? v / 100 : v
+}
+/** A choice cell's value for one row: the matched common value, 'Other', or undefined when the table has no such field. */
+export function readChoice(cell: TcCell | undefined, row: NcRecord): string | undefined {
+  if (!cell || cell.how !== 'field' || !cell.field) return undefined
+  const v = own(cell.values, String(row[cell.field] ?? ''))
+  return v && v !== 'Other' ? v : 'Other'
+}
+/**
+ * How one row reads through the map for one common field: a date (ms, NaN when unreadable), a number (NaN when unreadable),
+ * a choice ('Online' / 'Other'…), or the department name. undefined = "Not in this table".
+ */
+export function readCell(tm: TcTableMap, commonKey: string, row: NcRecord, common?: TcCommon): number | string | undefined {
+  const kind = common?.kind ?? DEFAULT_COMMON.find((c) => c.key === commonKey)?.kind ?? 'number'
+  if (kind === 'label') return tm.deptField ? (String(row[tm.deptField] ?? '').trim() || 'No department') : tm.name
+  const cell = cellOf(tm, commonKey)
+  if (!cell) return undefined
+  if (kind === 'date') return readDateValue(cell.field ? row[cell.field] : undefined, cell.format)
+  if (kind === 'choice') return readChoice(cell, row)
+  return readNumber(cell, row)
+}
+/** Fields of the database that are real dates (the server can filter on them). */
+export const REAL_DATE_TYPES = ['Date', 'DateTime', 'CreatedTime', 'LastModifiedTime']
+export const isRealDateField = (col: Pick<ColumnMeta, 'uidt'> | undefined) => !!col && REAL_DATE_TYPES.includes(col.uidt)
+/** The field a chart reads its dates from in one table (text = a text date the server can't filter on), or null. */
+export function dateFieldOf(fm: FieldMap, cfg: TimeChartConfig, source: { connectionId?: string; tableId: string }): { field: string; text: boolean } | null {
+  const tm = findTable(fm, source); if (!tm) return null
+  if (cfg.dateField === 'created') return { field: tm.createdField || 'CreatedAt', text: false }
+  const c = cellOf(tm, 'date')
+  return c && c.how === 'field' && c.field ? { field: c.field, text: !!c.format } : null
+}
+/** The field names one source must be fetched with for this chart (date, measure, department, split). */
+export function neededFields(fm: FieldMap, cfg: TimeChartConfig, source: { connectionId?: string; tableId: string }): string[] {
+  const tm = findTable(fm, source); if (!tm) return []
+  const c = tcConfig(cfg), out = new Set<string>(), add = (f?: string) => { if (f) out.add(f) }
+  add(dateFieldOf(fm, c, source)?.field)
+  if (c.measure.agg !== 'count') { const m = cellOf(tm, c.measure.common); if (m && m.how !== 'each') { add(m.field); add(m.qty) } }
+  add(tm.deptField)
+  if (c.splitBy.startsWith('field:')) add(c.splitBy.slice(6))
+  else if (c.splitBy !== 'none' && c.splitBy !== 'department') { const s = cellOf(tm, c.splitBy); if (s) add(s.field) }
+  return [...out]
+}
+
+// ======================================== guessing the field map ========================================
+type FT = 'datetime' | 'date' | 'text' | 'currency' | 'decimal' | 'number' | 'select'
+/** The mockup's plain field types, from a NocoDB column type. */
+export function plainType(col: Pick<ColumnMeta, 'uidt'>): FT | null {
+  switch (col.uidt) {
+    case 'DateTime': return 'datetime'
+    case 'Date': return 'date'
+    case 'Currency': return 'currency'
+    case 'Decimal': case 'Percent': return 'decimal'
+    case 'Number': case 'Rating': case 'Duration': return 'number'
+    case 'SingleSelect': return 'select'
+    case 'SingleLineText': case 'LongText': case 'Formula': case 'Rollup': case 'Lookup': case 'PhoneNumber': return 'text'
+    default: return null
+  }
+}
+export const FIELD_TYPE_WORDS: Record<FT, string> = { datetime: 'date and time', date: 'date only', text: 'text', currency: 'money', decimal: 'number with decimals', number: 'whole number', select: 'pick from a list' }
+/** "Price paid (money)" */
+export function fieldText(col: ColumnMeta): string { const t = plainType(col); return t ? `${col.title} (${FIELD_TYPE_WORDS[t]})` : col.title }
+/** Distinct values of a field, most common first. */
+export function distinctValues(rows: NcRecord[], field: string): [unknown, number][] {
+  const m = new Map<unknown, number>()
+  for (const r of rows) { const v = r[field]; m.set(v, (m.get(v) ?? 0) + 1) }
+  return [...m.entries()].sort((a, b) => b[1] - a[1])
+}
+export function guessFormat(col: unknown[]): TcDateFormat {
+  let dmy = false, mdy = false, iso = false, k = 0
+  for (const v of col) {
+    const s = String(v ?? ''); if (!s) continue; if (++k > 400) break
+    if (/^\d{4}-\d{1,2}-\d{1,2}/.test(s)) { iso = true; continue }
+    const m = /^(\d{1,2})[/.-](\d{1,2})[/.-]\d{4}/.exec(s); if (!m) continue
+    if (+m[1] > 12) dmy = true
+    if (+m[2] > 12) mdy = true
+  }
+  return iso ? 'ymd' : mdy && !dmy ? 'mdy' : 'dmy'
+}
+/** A whole-number money column whose values are mostly round hundreds over 1000 is probably in cents. */
+export function looksCents(col: unknown[]): boolean {
+  const xs: number[] = []
+  for (let i = col.length - 1; i >= 0 && xs.length < 400; i--) { const v = col[i]; if (typeof v === 'number') xs.push(v) }
+  if (!xs.length || xs.some((v) => !Number.isInteger(v))) return false
+  xs.sort((a, b) => a - b)
+  return xs[xs.length >> 1] >= 1000 && xs.filter((v) => v % 100 === 0).length >= xs.length * 0.9
+}
+/** A text date column whose values never carry a time. */
+function textDateOnly(col: unknown[]) {
+  let k = 0
+  for (const v of col) { const s = String(v ?? '').trim(); if (!s) continue; if (/\d[:.]\d{2}\s*$/.test(s)) return false; if (++k > 400) break }
+  return k > 0
+}
+function isoDateOnly(col: unknown[]) {
+  let k = 0
+  for (const v of col) { if (v == null || v === '') continue; if (typeof v !== 'string' || !/^\d{4}-\d{1,2}-\d{1,2}$/.test(v.trim())) return false; if (++k > 400) break }
+  return k > 0
+}
+/** "Class bookings" → "Classes", "Workshop tickets" → "Workshops", "Open studio passes" → "Open studio": a table's usual department name. */
+export function deptNameFor(title: string): string {
+  const t = String(title).trim()
+  const m = /^(.*?)\s+(bookings?|tickets?|passes|sales|orders|payments|entries|records)$/i.exec(t)
+  if (!m || !m[1]) return t
+  const rest = m[1]
+  if (/\s/.test(rest)) return rest
+  return /(s|x|ch|sh)$/i.test(rest) ? rest + 'es' : /s$/i.test(rest) ? rest : rest + 's'
+}
+function channelOf(v: string): string | null {
+  return /online|web|internet|app/i.test(v) ? 'Online' : /desk|front|box office|in person|shop|till|counter|phone/i.test(v) ? 'Desk' : null
+}
+const EXACT: Record<string, string[]> = { date: ['sale date'], money: ['amount', 'money taken'], tickets: ['tickets', 'tickets / places'], channel: ['channel'], department: ['department'] }
+export interface TcGuessTable { connectionId?: string; tableId: string; title: string; columns: ColumnMeta[]; sample: NcRecord[] }
+function guessCell(t: TcGuessTable, c: TcCommon, taken: Set<string>): TcCell | undefined {
+  const F = t.columns.map((col) => [col.title, plainType(col)] as [string, FT | null]).filter((f): f is [string, FT] => !!f[1])
+  const col = (f: string) => t.sample.map((r) => r[f])
+  const nm = (f: [string, FT]) => f[0].toLowerCase(), exact = (EXACT[c.key] ?? []).concat(c.label.toLowerCase())
+  const mark = (cell: TcCell, sure: boolean): TcCell => (sure ? cell : { ...cell, guessed: true })
+  switch (c.kind) {
+    case 'date': {
+      const dt = F.filter((f) => (f[1] === 'datetime' || f[1] === 'date') && /date|sold|booked|purchase|issued|when|time|day/i.test(f[0]))
+      const p = dt.find((f) => f[1] === 'datetime') ?? dt[0] ?? F.find((f) => f[1] === 'datetime' || f[1] === 'date')
+      if (p) return mark({ how: 'field', field: p[0] }, exact.includes(nm(p)))
+      const tx = F.find((f) => f[1] === 'text' && /date|sold|booked|purchase|issued|when/i.test(f[0]))
+      return tx ? mark({ how: 'field', field: tx[0], format: guessFormat(col(tx[0])) }, false) : undefined
+    }
+    case 'money': case 'number': {
+      if (c.key !== 'money' && c.key !== 'tickets') {   // an added common field: only a field whose name matches
+        const want = c.label.toLowerCase(), f = F.find((f) => ['currency', 'decimal', 'number'].includes(f[1]) && !taken.has(f[0]) && (nm(f).includes(want) || want.includes(nm(f))))
+        return f ? mark({ how: 'field', field: f[0] }, nm(f) === want) : undefined
+      }
+      const qty = F.find((f) => f[1] === 'number' && /qty|quantity|places|seats|tickets?|passes/i.test(f[0]))
+      if (c.key === 'tickets') return qty ? mark({ how: 'field', field: qty[0] }, exact.includes(nm(qty))) : mark({ how: 'each' }, false)
+      const named = F.filter((f) => /price|fee|total|value|amount|paid|cost|revenue|money/i.test(f[0]) && ['currency', 'decimal', 'number', 'text'].includes(f[1]))
+      const whole = named.find((f) => !/price/i.test(f[0]) || /paid/i.test(f[0]))   // a total wins over a per-ticket price ("Price paid" is a total)
+      if (whole) {
+        const cell: TcCell = { how: 'field', field: whole[0] }
+        if (whole[1] !== 'text' && looksCents(col(whole[0]))) cell.cents = true
+        return mark(cell, exact.includes(nm(whole)) && whole[1] === 'currency' && !cell.cents)
+      }
+      const price = named.find((f) => /price/i.test(f[0]))
+      if (price && qty) return mark({ how: 'calc', field: price[0], qty: qty[0] }, false)
+      return price ? mark({ how: 'field', field: price[0] }, false) : undefined
+    }
+    case 'choice': {
+      const re = c.key === 'channel' ? /channel|via|source|sold by/i : new RegExp(c.label.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), 'i')
+      const f = F.find((f) => (f[1] === 'select' || f[1] === 'text') && re.test(f[0]))
+      if (!f) return undefined
+      const values: [string, string][] = []; let all = true
+      for (const [v] of distinctValues(t.sample, f[0])) {
+        if (v == null || v === '') continue
+        const s = String(v), m = c.key === 'channel' ? channelOf(s) : (c.values ?? []).find((x) => x.toLowerCase() === s.trim().toLowerCase()) ?? null
+        if (m) values.push([s, m]); else all = false
+      }
+      return mark({ how: 'field', field: f[0], values: Object.fromEntries(values) }, exact.includes(nm(f)) && all && values.every(([k, v]) => k === v))
+    }
+  }
+  return undefined
+}
+function freeColor(used: Set<string>) { return (TC_PALETTE.find((p) => !used.has(p.hex.toLowerCase())) ?? TC_PALETTE[used.size % TC_PALETTE.length]).hex }
+/**
+ * The field map with a guess for every table not in it yet (existing tables are kept as they are): the Sale date, money
+ * (incl. text money, cents, price × quantity), tickets (or "Count each row as 1"), channel values, the department name and colour
+ * (or a Department field). Cells it isn't sure of are marked `guessed` ("Guessed — check").
+ */
+export function guessFieldMap(tables: TcGuessTable[], existing?: FieldMap | unknown): FieldMap {
+  const fm = existing ? cleanFieldMap(existing) : newFieldMap()
+  const used = new Set(fm.tables.filter((t) => !t.deptField).map((t) => t.color.toLowerCase()))
+  for (const t of tables) {
+    if (findTable(fm, t)) continue
+    const tm: TcTableMap = { tableId: t.tableId, name: '', color: '', title: t.title, cells: {} }
+    if (t.connectionId) tm.connectionId = t.connectionId
+    const taken = new Set<string>(), cells: [string, TcCell][] = []
+    for (const c of fm.common) {
+      if (c.kind === 'label') continue
+      const cell = guessCell(t, c, taken)
+      if (cell) { cells.push([c.key, cell]); if (cell.field) taken.add(cell.field); if (cell.qty) taken.add(cell.qty) }
+    }
+    tm.cells = Object.fromEntries(cells)
+    const created = t.columns.find((c) => c.uidt === 'CreatedTime')
+    if (created) tm.createdField = created.title
+    const df = t.columns.find((col) => (col.uidt === 'SingleSelect' || col.uidt === 'SingleLineText') && /department|dept/i.test(col.title))
+    if (df) {
+      tm.deptField = df.title
+      if (df.title.toLowerCase() !== 'department') tm.deptGuessed = true
+      tm.name = t.title; tm.color = OTHER_COLOR
+      // colours for its values that no table of their own has
+      const vals = [...(df.options ?? []), ...distinctValues(t.sample, df.title).map(([v]) => String(v ?? '').trim())].filter((v, i, a) => v && a.indexOf(v) === i)
+      const dc: [string, string][] = []
+      for (const v of vals) {
+        if (fm.tables.some((x) => !x.deptField && x.name.toLowerCase() === v.toLowerCase()) || tables.some((x) => x !== t && deptNameFor(x.title).toLowerCase() === v.toLowerCase())) continue
+        const col = freeColor(used); used.add(col.toLowerCase()); dc.push([v, col])
+      }
+      if (dc.length) tm.deptColors = Object.fromEntries(dc)
+    } else {
+      tm.name = deptNameFor(t.title)
+      tm.color = freeColor(used); used.add(tm.color.toLowerCase())
+    }
+    fm.tables.push(tm)
+  }
+  return fm
+}
+
+// ======================================== the sheet: samples and problems per cell ========================================
+function fmtDT(t: number, dateOnly: boolean) { return `${wd(t)} ${dmy(t, true)}` + (dateOnly ? '' : `, ${fmtTime(t)}`) }
+export function fmtMoney2(v: number) { const [a, b] = Math.abs(v).toFixed(2).split('.'); return (v < 0 ? '−' : '') + '€' + a.replace(/\B(?=(\d{3})+(?!\d))/g, ',') + '.' + b }
+export interface TcCellReport { sample: string; problems: string[]; warns: string[]; info: string[] }
+/**
+ * A cell of "Matching fields" for one table: its sample after conversion, problems (unreadable values), warnings (looks like
+ * cents, a date that is the import day…) and info (date range), as plain words. data = the table's columns and a sample of rows.
+ */
+export function cellReport(tm: TcTableMap, c: TcCommon, data: { columns: ColumnMeta[]; rows: NcRecord[] }): TcCellReport {
+  const problems: string[] = [], warns: string[] = [], info: string[] = []
+  let sample = ''
+  const q = (v: unknown) => (v == null || String(v).trim() === '' ? '‘(blank)’' : `‘${String(v)}’`), raw1 = (v: unknown) => (v == null || String(v).trim() === '' ? '(blank)' : String(v))
+  const rows = (n: number) => `${fmtInt(n)} row${n === 1 ? ' has' : 's have'}`
+  const ty = (f?: string) => { const col = data.columns.find((x) => x.title === f); return col ? plainType(col) : null }
+  const colOf = (f?: string) => (f ? data.rows.map((r) => r[f]) : [])
+  const title = tm.title ?? tm.name
+  if (c.kind === 'label') {
+    if (tm.deptField) return { sample: `Values: ${distinctValues(data.rows, tm.deptField).map((x) => String(x[0] ?? '')).join(', ')}`, problems, warns, info }
+    return { sample: `All rows → ${tm.name || title}`, problems, warns, info }
+  }
+  const cell = cellOf(tm, c.key)
+  if (c.kind === 'date') {
+    if (!cell || !cell.field) { problems.push('Needed: without a Sale date this table is left out of every chart.'); return { sample: 'Not matched', problems, warns, info } }
+    const t = ty(cell.field), col = colOf(cell.field), fmt = cell.format
+    const conv = (v: unknown) => readDateValue(v, fmt)
+    let bad = 0, ex = -1, firstBad = -1, lo = Infinity, hi = -Infinity
+    const days = new Map<number, number>()
+    for (let i = col.length - 1; i >= 0; i--) {
+      const x = conv(col[i])
+      if (isNaN(x)) { bad++; if (firstBad < 0) firstBad = i; continue }
+      if (ex < 0) ex = i
+      if (x < lo) lo = x
+      if (x > hi) hi = x
+      const d = sod(x); days.set(d, (days.get(d) ?? 0) + 1)
+    }
+    const noTime = t === 'date' || (fmt ? textDateOnly(col) : isoDateOnly(col))
+    if (ex >= 0) { const x = conv(col[ex]); sample = fmt ? `e.g. ${q(col[ex])} → ${fmtDT(x, noTime)}` : `e.g. ${fmtDT(x, noTime)}` }
+    else sample = 'No date could be read'
+    if (ex >= 0) {
+      info.push(`Dates from ${dmy(lo, true)} to ${dmy(hi, true)} · ${fmtInt(days.size)} different day${days.size === 1 ? '' : 's'}`)
+      let top = 0, topDay = 0
+      for (const [d, k] of days) if (k > top) { top = k; topDay = d }
+      const good = col.length - bad
+      if (good >= 20 && top > good / 2) warns.push(`${fmtInt(top)} of ${fmtInt(good)} rows are on ${fmtDT(topDay, true)}: is that the day they were imported, not the day of the sale?`)
+    }
+    if (bad) problems.push(`${rows(bad)} a date that can't be read — ${bad === 1 ? 'it is' : 'they are'} left out, e.g. ${q(col[firstBad])}`)
+    if (noTime) warns.push('Dates only, no time: this table is left out of hourly and time-of-day charts.')
+    if (cell.guessed && fmt) {
+      const F = DATE_FORMAT_LABELS[fmt]
+      warns.push(`Check this date matches the one in your table: read as ${F}, ${fmt === 'ymd' ? '2026-05-06 means 6 May' : fmt === 'mdy' ? '05/06 means 6 May' : '05/06 means 5 June'}.`)
+    }
+    return { sample, problems, warns, info }
+  }
+  if (c.kind === 'money' || c.kind === 'number') {
+    const fmt = (v: number) => (isNaN(v) ? 'can’t be read' : c.kind === 'money' ? fmtMoney2(v) : fmtNumber(v))
+    const unread = (bad: number) => `${rows(bad)} ${c.kind === 'money' ? 'an amount' : 'a number'} that can't be read — ${bad === 1 ? 'it counts' : 'they count'} as 0 (and ${bad === 1 ? 'is' : 'are'} left out of an average)`
+    if (!cell) return { sample: `Not in this table: charts of ${c.label} leave this table out`, problems, warns, info }
+    if (cell.how === 'each') return { sample: 'Each row counts as 1', problems, warns, info }
+    if (cell.how === 'calc') {
+      const p = colOf(cell.field), qn = colOf(cell.qty), i = p.length - 1
+      let bad = 0
+      for (let k = 0; k < p.length; k++) if (isNaN(toNum(p[k]) * toNum(qn[k]))) bad++
+      if (bad) problems.push(unread(bad))
+      return { sample: i >= 0 ? `e.g. ${fmt(toNum(p[i]))} × ${raw1(qn[i])} → ${fmt(toNum(p[i]) * toNum(qn[i]))}` : '', problems, warns, info }
+    }
+    const t = ty(cell.field), col = colOf(cell.field)
+    let bad = 0
+    for (const v of col) if (isNaN(toNum(v))) bad++
+    const i = col.length - 1, raw = col[i], v = toNum(raw)
+    sample = i < 0 ? '' : t === 'text' ? `e.g. ${q(raw)} → ${fmt(v)}` : cell.cents ? `e.g. ${raw1(raw)} → ${fmt(v / 100)} (stored in cents)` : `e.g. ${raw1(raw)} → ${fmt(v)}`
+    if (bad) problems.push(unread(bad))
+    if (c.kind === 'money' && t !== 'text' && !cell.cents && looksCents(col)) warns.push(`Value looks like cents: ${String(raw)} → ${fmtMoney2(v / 100)}? Tick “Stored in cents (÷100)”.`)
+    if (c.kind === 'money' && cell.cents && cell.guessed && !isNaN(v)) warns.push(`Is a typical sale really about ${fmtMoney2(v / 100)}? If it is about ${fmtMoney2(v)}, untick “Stored in cents (÷100)”.`)
+    return { sample, problems, warns, info }
+  }
+  // choice
+  if (!cell || !cell.field) return { sample: `Not in this table: charts split by ${c.label} leave this table out`, problems, warns, info }
+  const d = distinctValues(data.rows, cell.field), un = d.filter(([v]) => !own(cell.values, String(v ?? '')))
+  sample = d.slice(0, 3).map(([v]) => `${q(v)} → ${own(cell.values, String(v ?? '')) || 'Other'}`).join(' · ')
+  if (un.length) warns.push(`Not matched, counted as Other: ${un.slice(0, 6).map(([v]) => q(v)).join(', ')}${un.length > 6 ? '…' : ''}`)
+  return { sample, problems, warns, info }
+}
+export const cellSample = (tm: TcTableMap, c: TcCommon, data: { columns: ColumnMeta[]; rows: NcRecord[] }) => cellReport(tm, c, data).sample
+export const cellProblems = (tm: TcTableMap, c: TcCommon, data: { columns: ColumnMeta[]; rows: NcRecord[] }) => { const r = cellReport(tm, c, data); return { problems: r.problems, warns: r.warns, info: r.info } }
+/** How a field's values look (for the sheet's drop-downs): the share readable as a number or a date, and how many different values. */
+export function fieldLooks(rows: NcRecord[], field: string): { num: number; date: number; distinct: number } {
+  const col = rows.map((r) => r[field]), fmt = guessFormat(col)
+  let k = 0, num = 0, date = 0
+  for (let i = col.length - 1; i >= 0 && k < 400; i--) {
+    const v = col[i]; if (v == null || String(v).trim() === '') continue
+    k++
+    if (!isNaN(toNum(v))) num++
+    if (!isNaN(readDateValue(v, typeof v === 'string' && /^\d{1,2}[/.-]/.test(v) ? fmt : undefined))) date++
+  }
+  return { num: k ? num / k : 0, date: k ? date / k : 0, distinct: distinctValues(rows, field).length }
+}
+
+// ======================================== departments ========================================
+export interface TcDept { name: string; color: string }
+/**
+ * Every department the app knows, in table order: a table that is one whole department gives its name and colour; a mixed
+ * table gives the values of its Department field (from the rows loaded for the chart's sources, and its colour list). A name
+ * taken from a field gets the colour of the same name.
+ */
+export function departmentsOf(fm: FieldMap, sources?: TcSource[], rowsBySource?: Record<string, NcRecord[] | undefined>): TcDept[] {
+  const list: { name: string; color: string }[] = [], byName = new Map<string, { name: string; color: string }>()
+  const add = (name: unknown, color?: string) => {
+    const nm = String(name ?? '').trim() || 'No department', k = nm.toLowerCase()
+    let d = byName.get(k)
+    if (!d) { d = { name: nm, color: '' }; list.push(d); byName.set(k, d) }
+    if (!d.color && color) d.color = color
+  }
+  for (const tm of fm.tables) if (!tm.deptField) add(tm.name, tm.color)
+  for (const tm of fm.tables) {
+    if (!tm.deptField) continue
+    for (const s of sources ?? []) {
+      if (tableKey(s) !== tableKey(tm)) continue
+      const rows = rowsBySource ? own(rowsBySource, s.id) : undefined
+      if (rows) for (const [v] of distinctValues(rows, tm.deptField)) add(v, own(tm.deptColors, String(v ?? '').trim()))
+    }
+    for (const [k, c] of Object.entries(tm.deptColors ?? {})) add(k, c)
+  }
+  for (const d of list) if (!d.color) { const free = TC_PALETTE.find((p) => !list.some((x) => x.color.toLowerCase() === p.hex.toLowerCase())); d.color = free ? free.hex : OTHER_COLOR }
+  return list
+}
+
+// ======================================== ranges: half-open [start, end); cut = min(end, now) ========================================
+export interface TcRangeInfo {
+  key: TcRange; start: number; end: number; cut: number; now: number; soFar: boolean
+  prev: TcShift; prevPhrase: string; prevSlot: string; days: number; error?: string
+}
+export function rangeOf(cfg: TimeChartConfig, nowD: Date | number): TcRangeInfo {
+  const now = ms(nowD), c = tcConfig(cfg), t0 = sod(now), tEnd = addDays(t0, 1), ws = c.weekStart
+  let start: number, end: number, prev: TcShift, prevPhrase: string, prevSlot: string
+  switch (c.range) {
+    case 'today': start = t0; end = tEnd; prev = { days: 1 }; prevPhrase = 'yesterday, up to the same time'; prevSlot = 'Yesterday'; break
+    case 'last7': start = addDays(t0, -6); end = tEnd; prev = { days: 7 }; prevPhrase = 'the 7 days before'; prevSlot = 'The days before'; break
+    case 'last30': start = addDays(t0, -29); end = tEnd; prev = { days: 30 }; prevPhrase = 'the 30 days before'; prevSlot = 'The days before'; break
+    case 'thisWeek': start = floorP(now, 'week', ws); end = tEnd; prev = { days: 7 }; prevPhrase = 'last week, same days'; prevSlot = 'Last week'; break
+    case 'thisMonth': start = floorP(now, 'month'); end = tEnd; prev = { months: 1 }; prevPhrase = 'last month, same days'; prevSlot = 'Last month'; break
+    case 'lastMonth': end = floorP(now, 'month'); start = stepP(end, 'month', -1); prev = { months: 1 }; prevPhrase = 'the month before'; prevSlot = 'The month before'; break
+    case 'last3m': start = stepP(floorP(now, 'month'), 'month', -2); end = tEnd; prev = { months: 3 }; prevPhrase = 'the 3 months before'; prevSlot = 'The months before'; break
+    case 'thisYear': start = floorP(now, 'year'); end = tEnd; prev = { months: 12 }; prevPhrase = 'last year to the same date'; prevSlot = 'Last year'; break
+    case 'last12m': start = stepP(floorP(now, 'month'), 'month', -11); end = tEnd; prev = { months: 12 }; prevPhrase = 'the 12 months before'; prevSlot = 'The months before'; break
+    case 'custom': {
+      const f = parseYMD(c.from), to = parseYMD(c.to)
+      const bad = (msg: string): TcRangeInfo => ({ key: 'custom', error: msg, start: t0, end: tEnd, cut: now, now, soFar: true, prev: { days: 1 }, prevPhrase: 'the days before', prevSlot: 'The days before', days: 1 })
+      if (f == null || to == null) return bad('Pick both a “From” and a “To” date.')
+      if (to < f) return bad('“From” must be on or before “To”.')
+      if (f > now) return bad('These dates are all in the future, so there is nothing to show yet.')
+      start = f; end = addDays(to, 1)
+      const nd = Math.round((end - start) / DAY)
+      prev = { days: nd }; prevPhrase = `the ${nd} day${nd === 1 ? '' : 's'} before`; prevSlot = 'The days before'
+      break
+    }
+    default: /* last12w: the current (unfinished) week plus the 11 full weeks before it */
+      start = addDays(floorP(now, 'week', ws), -77); end = tEnd; prev = { days: 84 }; prevPhrase = 'the 12 weeks before'; prevSlot = 'The weeks before'
+  }
+  return { key: c.range, start, end, cut: Math.min(end, now), now, soFar: now < end, prev, prevPhrase, prevSlot, days: Math.round((end - start) / DAY) }
+}
+function countSlots(r: TcRangeInfo, p: TcPeriod, ws: 0 | 1) {
+  if (p === 'weekday') return 7
+  if (p === 'hourOfDay') return 24
+  let n = 0
+  for (let t = floorP(r.start, p, ws); t < r.end && n <= 400; t = stepP(t, p)) n++
+  return n
+}
+/** By the length of the range; if that step would give more than 90 points, the next longer step that fits. */
+export function autoPeriod(r: TcRangeInfo, ws: 0 | 1 = 1): TcPeriod {
+  const d = r.days, pref: TcPeriod = d <= 2 ? 'hour' : d <= 31 ? 'day' : d <= 91 ? 'week' : d <= 731 ? 'month' : 'quarter'
+  const order: TcPeriod[] = ['hour', 'day', 'week', 'month', 'quarter', 'year']
+  for (const p of order.slice(order.indexOf(pref))) if (countSlots(r, p, ws) <= 90) return p
+  return 'year'
+}
+export function effectivePeriod(cfg: TimeChartConfig, r: TcRangeInfo): TcPeriod { const c = tcConfig(cfg); return c.periodAuto ? autoPeriod(r, c.weekStart) : c.period }
+export interface TcPeriodOption { value: TcPeriod; label: string; count: number; ok: boolean; reason: string }
+export function periodOptions(r: TcRangeInfo, ws: 0 | 1 = 1): TcPeriodOption[] {
+  return PERIOD_OPTIONS.map(({ value: v, label: l }) => {
+    const n = countSlots(r, v, ws)
+    let reason = ''
+    if (v === 'weekday') { if (r.days < 2) reason = 'Day of the week needs a range of 2 days or more' }
+    else if (v === 'hourOfDay') { /* always possible */ }
+    else if (n < 2) reason = v === 'year' ? 'Year needs a range that covers 2 calendar years' : `${l} needs a range that covers 2 ${l.toLowerCase()}s or more`
+    else if (n > 90) reason = v === 'hour' ? 'Hour is only for ranges up to 3 days' : `${l} would give ${n} points, too many to read. Pick a shorter range`
+    return { value: v, label: l, count: n, ok: !reason, reason }
+  })
+}
+/** A fixed step that doesn't fit the range (Day on a Monday for "This week so far") falls back to "Pick automatically". */
+export function fitPeriod(cfg: TimeChartConfig, now: Date | number): TcFull {
+  const c = tcConfig(cfg)
+  if (c.periodAuto) return c
+  const r = rangeOf(c, now); if (r.error) return c
+  const o = periodOptions(r, c.weekStart).find((x) => x.value === c.period)
+  return o && !o.ok ? { ...c, periodAuto: true } : c
+}
+export interface TcSlot { start: number; end: number; a: number; b: number; cut: number; future: boolean; partial: boolean; clipped: boolean; cat: number }
+/** Slots come from the range, never from the data, so empty periods still appear. */
+export function slotsOf(r: TcRangeInfo, p: TcPeriod, ws: 0 | 1 = 1): TcSlot[] {
+  const cat = (c: number): TcSlot => ({ cat: c, start: 0, end: 0, a: 0, b: 0, cut: 0, future: false, partial: false, clipped: false })
+  if (p === 'weekday') return Array.from({ length: 7 }, (_, i) => cat((ws + i) % 7))
+  if (p === 'hourOfDay') return Array.from({ length: 24 }, (_, i) => cat(i))
+  const out: TcSlot[] = [], now = r.now
+  for (let t = floorP(r.start, p, ws); t < r.end && out.length < 2000; t = stepP(t, p)) {
+    const nEnd = stepP(t, p), a = Math.max(t, r.start), b = Math.min(nEnd, r.end), future = a >= now
+    out.push({ cat: -1, start: t, end: nEnd, a, b, cut: Math.min(b, now), future, partial: !future && nEnd > now, clipped: t < r.start || nEnd > r.end })
+  }
+  return out
+}
+
+// ======================================== comparisons ========================================
+export interface TcComparison {
+  kind: 'prev' | 'lastYear'; shift: TcShift; style: TcCompareStyle; phrase: string; legend: string; slotName: string; short: string
+  overflow: boolean; range: { a: number; b: number }; wins: ({ a: number; b: number } | null)[] | null; cutText: string
+}
+/** For ranges whose "period before" is 12 months back (This year so far, Last 12 months), "Both" draws only the last-year line. */
+export function bothIsOne(cfg: TimeChartConfig, r: TcRangeInfo) { return tcConfig(cfg).compare === 'both' && !r.error && r.prev.months === 12 }
+function comparisons(c: TcFull, r: TcRangeInfo, period: TcPeriod, endT: number): TcComparison[] {
+  const out: TcComparison[] = [], st = c.compareStyle, next = COMPARE_STYLES[(COMPARE_STYLES.indexOf(st) + 1) % 3], one = bothIsOne(c, r)
+  const base = { overflow: false, range: { a: 0, b: 0 }, wins: null, cutText: '' }
+  if ((c.compare === 'prev' || c.compare === 'both') && !one) out.push({ ...base, kind: 'prev', shift: r.prev, style: st, phrase: r.prevPhrase, legend: cap(r.prevPhrase), slotName: r.prevSlot, short: 'period before' })
+  if (c.compare === 'lastYear' || c.compare === 'both') {
+    const byMonths = period === 'month' || period === 'quarter' || period === 'year', ly = LY[period] ?? LY.day
+    out.push({ ...base, kind: 'lastYear', shift: byMonths ? { months: 12 } : { days: 364 }, style: c.compare === 'both' && !one ? next : st, phrase: ly[0], legend: ly[2], slotName: ly[1], short: 'last year' })
+  }
+  // a month-shifted comparison that would stop on a day the earlier month doesn't have (the 29th–31st) takes all of that month
+  for (const x of out) {
+    x.overflow = !!x.shift.months && new Date(shiftFn(x.shift)(endT)).getDate() !== new Date(endT).getDate()
+    if (x.overflow && x.kind === 'prev' && r.key === 'thisMonth') { x.phrase = 'all of last month'; x.legend = 'All of last month' }
+    const M = shiftFn(x.shift)
+    x.range = { a: M(r.start), b: M(endT) }
+  }
+  return out
+}
+/** The unfinished period that "Leave it out" removes, or null. */
+function hiddenSlot(c: TcFull, r: TcRangeInfo, p: TcPeriod) {
+  if (c.partial !== 'hide' || p === 'weekday' || p === 'hourOfDay' || r.error) return null
+  const slots = slotsOf(r, p, c.weekStart); if (slots.length > 90) return null
+  const s = slots.find((x) => x.partial)
+  return s && slots.length > 1 ? s : null
+}
+function cutEnd(c: TcFull, r: TcRangeInfo, p: TcPeriod) { const h = hiddenSlot(c, r, p); return h ? h.a : r.cut }
+/** The comparison windows for these settings (prev / last year; like-for-like cut at the same point as now; overflow notes). */
+export function comparisonsOf(cfg: TimeChartConfig, r: TcRangeInfo, _now?: Date | number, period?: TcPeriod): TcComparison[] {
+  const c = tcConfig(cfg), p = period ?? effectivePeriod(c, r)
+  return comparisons(c, r, p, r.error ? r.cut : cutEnd(c, r, p))
+}
+/** The time window to fetch: this range and every comparison staff could switch to, widened by a day each side. */
+export function fetchWindow(cfg: TimeChartConfig, now: Date | number): { from: Date; to: Date } {
+  const c = tcConfig(cfg), r = rangeOf(c, now)
+  let a = r.start
+  const b = r.end
+  if (c.compare !== 'none' || c.viewerCompare) for (const s of [r.prev, { days: 364 }, { months: 12 }] as TcShift[]) a = Math.min(a, shiftFn(s)(r.start))
+  return { from: new Date(sod(addDays(a, -1))), to: new Date(sod(addDays(b, 1))) }
+}
+export function compareNotes(cfg: TimeChartConfig, now: Date | number): string[] {
+  const c = tcConfig(cfg), r = rangeOf(c, now); if (r.error) return []
+  const p = effectivePeriod(c, r), hid = hiddenSlot(c, r, p), endT = hid ? hid.a : r.cut
+  const out = comparisons(c, r, p, endT).map((x) => {
+    const M = shiftFn(x.shift), a = M(r.start), b = M(endT), span = fmtSpan(a, b - 1)
+    const how = x.kind === 'prev' ? '' : x.shift.days ? ', lined up so Mondays match Mondays (52 weeks back)' : ', by calendar month'
+    const tail = x.overflow ? `. That is all of ${MON[new Date(b - 1).getMonth()]}, which has fewer days`
+      : r.soFar && !hid ? `. It stops at ${fmtTime(b)} on ${wd(b)} ${dmy(b)}, the same point as now` : ''
+    return (x.kind === 'prev' ? `Compared with ${x.phrase}: ` : `${x.legend}: `) + span + how + tail + '.'
+  })
+  if (bothIsOne(c, r)) out.push('For this range the period before is last year, so one comparison line is drawn.')
+  return out
+}
+
+// ======================================== measures follow the map ========================================
+export interface TcUnit { money?: boolean; avg?: boolean; word?: string; integer?: boolean; pct?: boolean; index?: boolean }
+/** "What to measure": the starter measures plus a total for each added common field. */
+export function measureList(fm: FieldMap): { key: string; measure: TcMeasure; label: string }[] {
+  const money = commonOf(fm, 'money')?.label ?? 'Money taken', tickets = commonOf(fm, 'tickets')?.label ?? 'Tickets / places'
+  const out: { key: string; measure: TcMeasure; label: string }[] = [
+    { key: 'sum:money', measure: { agg: 'sum', common: 'money' }, label: `Total of ${money} (€)` },
+    { key: 'sum:tickets', measure: { agg: 'sum', common: 'tickets' }, label: `Total of ${tickets}` },
+    { key: 'count', measure: { agg: 'count' }, label: 'Number of sales (rows)' },
+    { key: 'avg:money', measure: { agg: 'avg', common: 'money' }, label: `Average ${money} per sale` },
+  ]
+  for (const c of fm.common) if (!c.builtIn && (c.kind === 'money' || c.kind === 'number')) out.push({ key: `sum:${c.key}`, measure: { agg: 'sum', common: c.key }, label: `Total of ${c.label}${c.kind === 'money' ? ' (€)' : ''}` })
+  return out
+}
+export function measureWord(m: TcMeasure, fm: FieldMap): string {
+  if (m.agg === 'count') return 'Number of sales'
+  const c = commonOf(fm, m.common)
+  if (!c) return measureKey(m)
+  return m.agg === 'avg' ? `Average ${c.label} per sale` : `Total of ${c.label}`
+}
+export function unitOf(m: TcMeasure, fm: FieldMap): TcUnit {
+  if (m.agg === 'count') return { word: 'sale', integer: true }
+  const c = commonOf(fm, m.common), money = !!c && c.kind === 'money'
+  if (m.agg === 'avg') return { money, avg: true }
+  return { money, word: m.common === 'tickets' ? 'ticket' : '', integer: m.common === 'tickets' }
+}
+export function unitWord(u: TcUnit) { return u.money ? '€' : u.word ? u.word + 's' : 'number' }
+export function showAsReason(cfg: TimeChartConfig, value?: TcShowAs): string {
+  const c = tcConfig(cfg), v = value ?? c.showAs
+  if (v !== 'share') return ''
+  if (c.measure.agg === 'avg') return 'Share of the total needs a total, not an average. Pick a “Total of …” or “Number of sales”.'
+  if (c.splitBy === 'none') return 'Share of the total needs more than one line: pick Department or Channel in “Split into lines by”.'
+  return ''
+}
+
+// ======================================== the chart's tables ========================================
+export interface TcInput {
+  cfg: TimeChartConfig; fieldMap: FieldMap | unknown
+  sources?: TcSource[]                                // default: cfg.sources
+  rows?: Record<string, NcRecord[] | undefined>      // by source id; missing = not loaded yet
+  truncated?: Record<string, boolean | undefined>
+  now: Date | number
+  view?: ViewerState
+}
+interface Resolved {
+  sid: string; name: string; rows: NcRecord[]; n: number; t: Float64Array; dow: Uint8Array; hr: Uint8Array; row: Int32Array
+  vals: Map<string, Float64Array>; ok: Map<string, Uint8Array>; unread: Map<string, number>
+  dept: Uint16Array; deptSet: number[]; choice: Map<string, Uint8Array>; bad: number; mixed: boolean; dateOnly: boolean
+}
+interface Src { src: TcSource; tm?: TcTableMap; name: string; rows?: NcRecord[]; truncated: boolean; res?: Resolved | null }
+interface Ctx { c: TcFull; fm: FieldMap; depts: TcDept[]; deptIx: Map<string, number>; srcs: Src[]; now: number }
+const resolveCache = new WeakMap<NcRecord[], Map<string, Resolved>>()
+function resolve(ctx: Ctx, s: Src): Resolved | null {
+  if (s.res !== undefined) return s.res
+  const tm = s.tm
+  if (!tm) return (s.res = null)
+  const rows = s.rows ?? []
+  const created = ctx.c.dateField === 'created', dc = cellOf(tm, 'date')
+  const key = JSON.stringify([tm, created, ctx.depts.map((d) => d.name), ctx.fm.common.map((c) => [c.key, c.kind, c.values])])
+  let cache = resolveCache.get(rows)
+  const hit = cache?.get(key)
+  if (hit) return (s.res = { ...hit, sid: s.src.id, name: s.name })
+  const N = rows.length, raw = new Float64Array(N)
+  const dField = created ? tm.createdField || 'CreatedAt' : dc && dc.how === 'field' ? dc.field : undefined
+  const fmt = created ? undefined : dc?.format
+  if (dField) for (let i = 0; i < N; i++) raw[i] = readDateValue(rows[i][dField], fmt)
+  else raw.fill(NaN)
+  const keep: number[] = []
+  let sorted = true
+  for (let i = 0; i < N; i++) if (!isNaN(raw[i])) { if (keep.length && raw[keep[keep.length - 1]] > raw[i]) sorted = false; keep.push(i) }
+  if (!sorted) keep.sort((a, b) => raw[a] - raw[b])
+  const n = keep.length, t = new Float64Array(n), dow = new Uint8Array(n), hr = new Uint8Array(n), row = Int32Array.from(keep)
+  for (let j = 0; j < n; j++) { t[j] = raw[keep[j]]; const d = new Date(t[j]); dow[j] = d.getDay(); hr[j] = d.getHours() }
+  // ok[j] = 1 when the value could be read (an unreadable one counts as 0 in a total, and is left out of an average)
+  const vals = new Map<string, Float64Array>(), ok = new Map<string, Uint8Array>(), unread = new Map<string, number>(), choice = new Map<string, Uint8Array>()
+  for (const c of ctx.fm.common) {
+    const cell = cellOf(tm, c.key)
+    if ((c.kind === 'money' || c.kind === 'number') && cell) {
+      const v = new Float64Array(n), k = new Uint8Array(n)
+      let bad = 0
+      for (let j = 0; j < n; j++) { const x = readNumber(cell, rows[keep[j]]); if (isFinite(x)) { v[j] = x; k[j] = 1 } else bad++ }
+      vals.set(c.key, v); ok.set(c.key, k); unread.set(c.key, bad)
+    } else if (c.kind === 'choice') {
+      const ch = new Uint8Array(n).fill(255), values = c.values ?? []   // index of the value, values.length = Other, 255 = not in this table
+      if (cell && cell.how === 'field' && cell.field) for (let j = 0; j < n; j++) { const v = readChoice(cell, rows[keep[j]]), ix = v ? values.indexOf(v) : -1; ch[j] = ix < 0 ? Math.min(values.length, 254) : ix }
+      choice.set(c.key, ch)
+    }
+  }
+  const dept = new Uint16Array(n), mixed = !!tm.deptField
+  const ixOf = (name: unknown) => ctx.deptIx.get((String(name ?? '').trim() || 'No department').toLowerCase()) ?? 0
+  if (mixed) { const f = tm.deptField as string; for (let j = 0; j < n; j++) dept[j] = ixOf(rows[keep[j]][f]) }
+  else dept.fill(ixOf(tm.name))
+  const deptSet = [...new Set(dept)].sort((a, b) => a - b)
+  let dateOnly = false
+  if (!created && dField) { const col = rows.slice(0, 400).map((r) => r[dField]); dateOnly = fmt ? textDateOnly(col) : isoDateOnly(col) }
+  const res: Resolved = { sid: s.src.id, name: s.name, rows, n, t, dow, hr, row, vals, ok, unread, dept, deptSet, choice, bad: N - n, mixed, dateOnly }
+  if (!cache) { cache = new Map(); resolveCache.set(rows, cache) }
+  if (cache.size > 8) cache.clear()
+  cache.set(key, res)
+  return (s.res = res)
+}
+function makeCtx(input: TcInput, c: TcFull): Ctx {
+  const fm = cleanFieldMap(input.fieldMap), sources = input.sources ?? c.sources
+  const depts = departmentsOf(fm, sources, input.rows)
+  const deptIx = new Map(depts.map((d, i) => [d.name.toLowerCase(), i]))
+  const srcs: Src[] = sources.map((src) => {
+    const tm = findTable(fm, src)
+    return { src, tm, name: tm?.title ?? (tm && !tm.deptField ? tm.name : undefined) ?? src.tableId, rows: input.rows ? own(input.rows, src.id) : undefined, truncated: !!(input.truncated && own(input.truncated, src.id)) }
+  })
+  return { c, fm, depts, deptIx, srcs, now: ms(input.now) }
+}
+/** The department filter of one source (mixed tables only) as 1/0 per department index, or null for "all". */
+function deptMask(ctx: Ctx, s: Src): Uint8Array | null {
+  if (!s.tm?.deptField || !Array.isArray(s.src.departments)) return null
+  const want = s.src.departments.map((x) => String(x).trim().toLowerCase())
+  return Uint8Array.from(ctx.depts, (d) => (want.includes(d.name.toLowerCase()) ? 1 : 0))
+}
+function tableDepts(ctx: Ctx, s: Src, R: Resolved) { const dm = deptMask(ctx, s); return R.mixed && dm ? R.deptSet.filter((k) => dm[k]) : R.deptSet }
+interface Plan { ids: string[]; use: Src[]; out: { id: string; text: string }[]; each: string[]; splitNote: string }
+function choiceSplit(c: TcFull, fm: FieldMap): TcCommon | undefined {
+  if (c.splitBy === 'none' || c.splitBy === 'department' || c.splitBy.startsWith('field:')) return undefined
+  const com = commonOf(fm, c.splitBy)
+  return com && com.kind === 'choice' ? com : undefined
+}
+function planTables(ctx: Ctx, period: TcPeriod): Plan {
+  const { c, fm } = ctx, m = c.measure, com = m.agg === 'count' ? undefined : commonOf(fm, m.common)
+  const use: Src[] = [], out: { id: string; text: string }[] = [], each: string[] = []
+  const hourly = period === 'hour' || period === 'hourOfDay', ch = choiceSplit(c, fm)
+  for (const s of ctx.srcs) {
+    const tm = s.tm, name = s.name, id = s.src.id
+    if (!tm) { out.push({ id, text: `${name} left out: it isn't in “Matching fields…” yet` }); continue }
+    if (c.dateField !== 'created' && !cellOf(tm, 'date')) { out.push({ id, text: `${name} left out: its Sale date isn't matched yet (see “Matching fields…”)` }); continue }
+    const mc = m.agg === 'count' ? undefined : cellOf(tm, m.common)
+    if (m.agg !== 'count' && !mc) { out.push({ id, text: `${name} left out: no ${com ? com.label : m.common}` }); continue }
+    if (ch && !cellOf(tm, ch.key)) { out.push({ id, text: `${name} left out: no ${ch.label}` }); continue }
+    const R = s.rows ? resolve(ctx, s) : null
+    if (hourly && R && R.dateOnly) { out.push({ id, text: `${name} has dates only, so it's left out of hourly charts` }); continue }
+    if (R && tm.deptField && deptMask(ctx, s) && !tableDepts(ctx, s, R).length) { out.push({ id, text: `${name} left out: none of its departments are ticked under it in “Tables in this chart”` }); continue }
+    if (mc && mc.how === 'each') each.push(id)
+    use.push(s)
+  }
+  const fs = c.splitBy.startsWith('field:') ? c.splitBy.slice(6) : ''
+  const hasField = (s: Src) => !!s.rows && s.rows.slice(0, 50).some((r) => Object.hasOwn(r, fs))
+  const splitNote = fs && (use.length !== 1 || (use[0].rows && !hasField(use[0]))) ? `“${fs}” is a field of one table, so it needs exactly that one table in the chart. Showing one line instead.` : ''
+  return { ids: ctx.srcs.map((s) => s.src.id), use, out, each, splitNote }
+}
+/** Per source: is it used, or why it is left out (from the settings and the map alone, before any rows are loaded). */
+export function coverage(fieldMap: FieldMap | unknown, cfg: TimeChartConfig, now: Date | number = Date.now()): { sourceId: string; tableId: string; name: string; ok: boolean; reason: string }[] {
+  const c = tcConfig(cfg), ctx = makeCtx({ cfg: c, fieldMap, now }, c), r = rangeOf(c, now), plan = planTables(ctx, c.periodAuto ? 'week' : effectivePeriod(c, r))
+  return ctx.srcs.map((s) => { const o = plan.out.find((x) => x.id === s.src.id); return { sourceId: s.src.id, tableId: s.src.tableId, name: s.name, ok: !o, reason: o ? o.text : '' } })
+}
+/** How many chosen tables have a measure ("— 3 of 5 tables"), and which count each row as 1. */
+export function measureCoverage(m: TcMeasure, cfg: TimeChartConfig, fieldMap: FieldMap | unknown): { n: number; of: number; each: string[]; missing: string[] } {
+  const c = tcConfig(cfg), fm = cleanFieldMap(fieldMap)
+  const ids = c.sources.filter((s) => { const tm = findTable(fm, s); return tm && cellOf(tm, 'date') })
+  if (m.agg === 'count') return { n: ids.length, of: ids.length, each: [], missing: [] }
+  const has = ids.filter((s) => cellOf(findTable(fm, s), m.common))
+  return { n: has.length, of: ids.length, each: has.filter((s) => cellOf(findTable(fm, s), m.common)?.how === 'each').map((s) => s.id), missing: ids.filter((s) => !has.includes(s)).map((s) => s.id) }
+}
+/** "Split into lines by": everything together, Department, each choice common field, and a one-table chart's own short fields. */
+export function splitOptions(fieldMap: FieldMap | unknown, cfg: TimeChartConfig, one?: { title: string; columns: ColumnMeta[]; rows?: NcRecord[] }): TcOpt<string>[] {
+  const fm = cleanFieldMap(fieldMap), c = tcConfig(cfg)
+  const out: TcOpt<string>[] = [{ value: 'none', label: SPLIT_LABELS.none }, { value: 'department', label: SPLIT_LABELS.department }]
+  for (const x of fm.common) if (x.kind === 'choice') out.push({ value: x.key, label: x.label })
+  if (one && c.sources.length === 1) for (const col of one.columns) {
+    const t = plainType(col)
+    if ((t === 'select' || t === 'text') && (!one.rows || distinctValues(one.rows, col.title).length <= 12)) out.push({ value: `field:${col.title}`, label: `${col.title} (a field of ${one.title})` })
+  }
+  if (!out.some((x) => x.value === c.splitBy)) out.push({ value: c.splitBy, label: `${c.splitBy.replace(/^field:/, '')} (needs exactly one table)` })
+  return out
+}
+
+// ======================================== aggregation (each table sorted by its date; binary search per window) ========================================
+function lowerBound(arr: Float64Array, x: number) { let lo = 0, hi = arr.length; while (lo < hi) { const mid = (lo + hi) >> 1; if (arr[mid] < x) lo = mid + 1; else hi = mid } return lo }
+type Win = { a: number; b: number } | null
+/* M: a row mask (1 = use the row) for the department filter and for values an average can't read; null = every row */
+function aggTime(R: Resolved, wins: Win[], of: (i: number) => number, vals: Float64Array | null, N: Float64Array, S: Float64Array, M: Uint8Array | null) {
+  const W = wins.length, T = R.t
+  for (let w = 0; w < W; w++) {
+    const win = wins[w]; if (!win || win.b <= win.a) continue
+    let i = lowerBound(T, win.a); const j = lowerBound(T, win.b)
+    if (M) { for (; i < j; i++) if (M[i]) { const k = of(i) * W + w; N[k]++; if (vals) S[k] += vals[i] } }
+    else if (vals) for (; i < j; i++) { const k = of(i) * W + w; N[k]++; S[k] += vals[i] }
+    else for (; i < j; i++) N[of(i) * W + w]++
+  }
+}
+function aggCat(R: Resolved, win: Win, of: (i: number) => number, vals: Float64Array | null, N: Float64Array, S: Float64Array, period: TcPeriod, pos: Int16Array, K: number, M: Uint8Array | null) {
+  if (!win || win.b <= win.a) return
+  const cat = period === 'weekday' ? R.dow : R.hr
+  let i = lowerBound(R.t, win.a); const j = lowerBound(R.t, win.b)
+  for (; i < j; i++) { if (M && !M[i]) continue; const p = pos[cat[i]]; if (p < 0) continue; const k = of(i) * K + p; N[k]++; if (vals) S[k] += vals[i] }
+}
+interface SplitPlan { kind: 'dept' | 'choice' | 'field' | 'none'; noun: string; nRaw: number; of: (R: Resolved) => (i: number) => number; names: string[]; colors: string[]; present: boolean[]; otherIfData: number }
+function splitPlan(ctx: Ctx, c: TcFull, use: Src[], res: Resolved[]): SplitPlan {
+  if (c.splitBy === 'department') {
+    const D = ctx.depts, present = D.map(() => false)
+    use.forEach((s, i) => tableDepts(ctx, s, res[i]).forEach((k) => { present[k] = true }))
+    return { kind: 'dept', noun: 'department', nRaw: D.length, of: (R) => (i) => R.dept[i], names: D.map((d) => d.name), colors: D.map((d) => d.color), present, otherIfData: -1 }
+  }
+  const ch = choiceSplit(c, ctx.fm)
+  if (ch) {
+    const vals = ch.values ?? [], nv = Math.min(vals.length, 254)
+    return { kind: 'choice', noun: ch.label.toLowerCase(), nRaw: nv + 1, of: (R) => { const a = R.choice.get(ch.key); return (i) => (!a || a[i] > nv ? nv : a[i]) },
+      names: [...vals.slice(0, nv), 'Other'], colors: [...vals.slice(0, nv).map((_, i) => TC_PALETTE[i % TC_PALETTE.length].hex), OTHER_COLOR], present: [...vals.slice(0, nv).map(() => true), false], otherIfData: nv }
+  }
+  const fs = c.splitBy.startsWith('field:') ? c.splitBy.slice(6) : ''
+  if (fs && res.length === 1) {
+    const R = res[0], dist = distinctValues(R.rows, fs)
+    if (dist.length) {
+      const names = dist.map((x) => String(x[0] ?? '')), map = new Map(names.map((v, i) => [v, i]))
+      return { kind: 'field', noun: fs.toLowerCase(), nRaw: names.length, of: () => (i) => map.get(String(R.rows[R.row[i]][fs] ?? '')) ?? 0, names, colors: names.map((_, i) => TC_PALETTE[i % TC_PALETTE.length].hex), present: names.map(() => true), otherIfData: -1 }
+    }
+  }
+  return { kind: 'none', noun: 'line', nRaw: 1, of: () => () => 0, names: ['All'], colors: [ONE_COLOR], present: [true], otherIfData: -1 }
+}
+
+// ======================================== the chart model ========================================
+export interface TcLine {
+  key: string; id: string; name: string; label: string; color: string
+  kind: 'current' | 'total'; isTotal: boolean; style: 'solid'
+  cur: (number | null)[]; values: (number | null)[]; cmp: (number | null)[][]
+  rawCur: (number | null)[]; rawCmp: (number | null)[][]
+  total: number | null; cmpTotals: (number | null)[]; share?: number | null; cmpShares?: (number | null)[]; indexNote?: string
+}
+/** One drawn series: a line's current values, one of its comparisons, or the total line. */
+export interface TcSeries { id: string; lineKey: string; name: string; color: string; kind: 'current' | 'comparison' | 'total'; compare?: 'prev' | 'lastYear'; style: 'solid' | TcCompareStyle; values: (number | null)[] }
+export interface TcChange { text: string; dir: number }
+export interface TcKpi { value: number | null; text: string; main: string; unit: string; label: string; changes: { kind: 'prev' | 'lastYear'; phrase: string; value: number | null; text: string; dir: number; isNew: boolean; line: string }[] }
+export interface TcLegendRow { key: string; name: string; color: string; isTotal: boolean; hidden: boolean; focused: boolean; totalText: string; change: TcChange | null; onlyInTable: boolean }
+export interface TcLegendKey { kind: 'cur' | 'prev' | 'lastYear' | 'clipped' | 'partial'; text: string; style: 'solid' | TcCompareStyle | 'part' | 'none'; color: string; mute: boolean }
+export interface TcSummaryPart { key: string; label: string; text: string }
+export interface TcTable { caption: string; head: string[]; rows: { label: string; note: string; so: boolean; cells: { text: string; sub?: string }[] }[]; foot: { label: string; cells: string[] } }
+export interface TcControls {
+  period: { value: TcPeriod; options: TcPeriod[] } | null
+  compare: { value: TcCompare; options: TcOpt<TcCompare>[] } | null
+  lines: boolean; plural: string; focusOnlyButton: boolean; tableButton: boolean
+}
+export interface TcSourceStat { sourceId: string; name: string; rows: number; inRange: number; badDates: number; truncated: boolean; used: boolean; loaded: boolean }
+export interface ChartModel {
+  state: 'ready' | 'empty' | 'too-many' | 'needs-setup'
+  message: string; count?: number
+  cfg: TcFull; design: TcFull; range: TcRangeInfo; period: TcPeriod; cats: boolean
+  measure: TcMeasure; base: TcUnit; unit: TcUnit; integer: boolean
+  showAs: TcShowAs; showAsNote: string
+  chartType: Exclude<TcChartType, 'auto'>; type: Exclude<TcChartType, 'auto'>
+  slots: TcSlot[]; labels: string[]; long: string[]; partialIdx: number; clippedIdx: number
+  lines: TcLine[]; series: TcSeries[]; cmps: TcComparison[]
+  split: SplitPlan['kind']; noun: string; plural: string
+  multiples: boolean; manyLines: boolean; lineCount: number
+  small: { key: string; name: string; color: string; totalText: string; change: TcChange | null }[] | null
+  indexBase?: { i: number; label: string; word: string }
+  headline: { value: number | null; n: number; cmp: { kind: 'prev' | 'lastYear'; phrase: string; value: number | null; change: TcChange }[] } | null
+  kpi: TcKpi | null
+  basedOn: { n: number; tables: number; from: number; to: number } | null
+  based: string
+  legend: { multi: boolean; caption: string; rows: TcLegendRow[]; key: TcLegendKey[] } | null
+  view: { focus: string; focusOnly: boolean; hidden: string[] }
+  visible: string[]                 // keys of the lines drawn (not hidden)
+  focusState: { text: string; showAll: boolean } | null
+  yTicks: number[]; yMax: number; yMin: number   // yMin < 0 only when something drawn is negative (refunds)
+  /** Per comparison: true when the 50,000-row cap cut rows the comparison needs (its change is not shown). */
+  cmpCut: boolean[]
+  notes: string[]                   // general notes under the chart (small charts, share, index, show-as, split)
+  leftOut: string[]                 // tables left out, data notes, truncation, unreadable values (the "data-chart-leftout" list)
+  info: string[]                    // for the settings panel: rows in range, unreadable dates, each-row-as-1…
+  partialNote: string; clippedNote: string; thisLabel: string; viewerNote: string
+  summary: { text: string; parts: (string | TcSummaryPart)[] }
+  compareNote: string[]
+  table: TcTable | null
+  controls: TcControls
+  sourceStats: TcSourceStat[]
+  format: (v: number | null | undefined) => string
+  axis: (v: number) => string
+  ms: number
+}
+
+function emptyModel(c: TcFull, design: TcFull, r: TcRangeInfo, period: TcPeriod, fm: FieldMap): ChartModel {
+  const base = unitOf(c.measure, fm)
+  return {
+    state: 'ready', message: '', cfg: c, design, range: r, period, cats: period === 'weekday' || period === 'hourOfDay', measure: c.measure, base, unit: base, integer: !!base.integer,
+    showAs: 'amount', showAsNote: '', chartType: 'line', type: 'line', slots: [], labels: [], long: [], partialIdx: -1, clippedIdx: -1, lines: [], series: [], cmps: [],
+    split: 'none', noun: 'line', plural: 'Lines', multiples: false, manyLines: false, lineCount: 0, small: null, headline: null, kpi: null, basedOn: null, based: 'Times in studio time',
+    legend: null, view: { focus: '', focusOnly: false, hidden: [] }, visible: [], focusState: null, yTicks: [0], yMax: 0, yMin: 0, cmpCut: [], notes: [], leftOut: [], info: [],
+    partialNote: '', clippedNote: '', thisLabel: '', viewerNote: '', summary: { text: '', parts: [] }, compareNote: [], table: null,
+    controls: { period: null, compare: null, lines: false, plural: 'Lines', focusOnlyButton: false, tableButton: false }, sourceStats: [],
+    format: (v) => fmtVal(v ?? null, base), axis: (v) => fmtAxis(v, base), ms: 0,
+  }
+}
+/** The design with the staff quick controls on top. */
+function withView(d: TcFull, view?: ViewerState): TcFull {
+  const c = { ...d }
+  if (view?.period) { c.period = view.period; c.periodAuto = false }
+  if (view?.compare) c.compare = view.compare
+  if (c.chartType === 'stacked' && c.compare !== 'none') c.chartType = 'auto'
+  return c
+}
+
+/** The whole chart, as plain data: everything the block draws. */
+export function buildChart(input: TcInput): ChartModel {
+  const t0 = typeof performance !== 'undefined' ? performance.now() : Date.now()
+  const design = tcConfig(input.cfg), c = withView(design, input.view), now = ms(input.now)
+  const ctx = makeCtx(input, c), fm = ctx.fm
+  const r = rangeOf(c, now), period = effectivePeriod(c, r), cats = period === 'weekday' || period === 'hourOfDay'
+  const meas = c.measure, base = unitOf(meas, fm), plan = planTables(ctx, period)
+  const model = emptyModel(c, design, r, period, fm)
+  const finish = () => { decorate(model, ctx, plan, input.view); model.ms = (typeof performance !== 'undefined' ? performance.now() : Date.now()) - t0; return model }
+  if (!ctx.srcs.length) { model.state = 'needs-setup'; model.message = 'Pick at least one table in “Tables in this chart”.'; return finish() }
+  if (r.error) { model.state = 'empty'; model.message = r.error; return finish() }
+  if (!plan.use.length) { model.state = 'needs-setup'; model.message = 'None of the chosen tables can be used for this chart (see the notes below).'; return finish() }
+  let slots = slotsOf(r, period, c.weekStart)
+  if (slots.length > 90) { model.state = 'too-many'; model.count = slots.length; model.message = `Too many points to draw (${slots.length}). Choose a longer step in “Show it by”, or a shorter “Time range”.`; return finish() }
+  let hidden = '', hiddenStart: number | null = null
+  if (!cats && c.partial === 'hide') { const p = slots.find((s) => s.partial); if (p && slots.length > 1) { hidden = partialText(p, period, now); hiddenStart = p.a; slots = slots.filter((s) => !s.partial) } }
+  const endT = hiddenStart ?? r.cut   // the big number, "Based on" and the comparison ranges stop where the chart stops
+  const W = slots.length
+  const use = plan.use.filter((s) => s.rows), res = use.map((s) => resolve(ctx, s) as Resolved)
+  const sp = splitPlan(ctx, plan.splitNote ? { ...c, splitBy: 'none' } : c, use, res)
+  const cmps = comparisons(c, r, period, endT)
+  // a table cut by the row cap (newest rows kept) has nothing before its oldest kept row: a comparison that reaches back past
+  // it would compare with a partial period, so its change is not shown and its points before then are left out
+  let cutT = -Infinity, cutName = '', cutRows = 0
+  res.forEach((R, ri) => { if (use[ri].truncated && R.n > 0 && R.t[0] > cutT) { cutT = R.t[0]; cutName = use[ri].name; cutRows = use[ri].rows?.length ?? 0 } })
+  const cmpCut = cmps.map((x) => cutT > x.range.a)
+  model.cmpCut = cmpCut
+  const curWins: Win[] | null = cats ? null : slots.map((s) => (s.future ? null : { a: s.a, b: s.cut }))
+  for (const x of cmps) {
+    const M = shiftFn(x.shift)
+    x.wins = cats ? null : slots.map((s) => { const a = M(s.a), b = M(s.future ? s.b : s.cut); return b > a ? { a, b } : null })
+    x.cutText = cutText(x, now)
+  }
+  const pos = new Int16Array(24).fill(-1)
+  if (cats) slots.forEach((s, i) => { pos[s.cat] = i })
+  const field = meas.agg === 'count' ? undefined : meas.common
+  const valsOf = (R: Resolved) => (field ? R.vals.get(field) ?? null : null)
+  // a row mask per table: the department filter (mixed tables only), and for an average the rows whose value can be read
+  const masks = new Map<Resolved, Uint8Array | null>()
+  res.forEach((R, ri) => {
+    const okv = meas.agg === 'avg' && field && R.unread.get(field) ? R.ok.get(field) ?? null : null, dm = R.mixed ? deptMask(ctx, use[ri]) : null
+    if (!okv && !dm) { masks.set(R, null); return }
+    const M = new Uint8Array(R.n)
+    for (let j = 0; j < R.n; j++) M[j] = (!okv || okv[j]) && (!dm || dm[R.dept[j]]) ? 1 : 0
+    masks.set(R, M)
+  })
+  const agg = (wins: Win[] | Win) => {
+    const N = new Float64Array(sp.nRaw * W), S = new Float64Array(sp.nRaw * W)
+    for (const R of res) { const of = sp.of(R), M = masks.get(R) ?? null; if (cats) aggCat(R, wins as Win, of, valsOf(R), N, S, period, pos, W, M); else aggTime(R, wins as Win[], of, valsOf(R), N, S, M) }
+    return { N, S }
+  }
+  const cur = agg(cats ? { a: r.start, b: r.cut } : (curWins as Win[]))
+  const cmpAgg = cmps.map((x) => agg(cats ? x.range : (x.wins as Win[])))
+  const val = (n: number, s: number): number | null => (meas.agg === 'count' ? n : meas.agg === 'sum' ? s : n ? s / n : null)
+  const cum = c.cumulative && !cats
+  const fold = (A: { N: Float64Array; S: Float64Array }, raw: number[]) => { const N = new Float64Array(W), S = new Float64Array(W); for (const k of raw) for (let w = 0; w < W; w++) { N[w] += A.N[k * W + w]; S[w] += A.S[k * W + w] } return { N, S } }
+  const series = (A: { N: Float64Array; S: Float64Array }, missing: (w: number) => boolean) => {
+    const out: (number | null)[] = new Array(W)
+    let cn = 0, cs = 0
+    for (let w = 0; w < W; w++) {
+      if (missing(w)) { out[w] = null; continue }
+      const n = A.N[w], s = A.S[w]
+      if (cum) { cn += n; cs += s; out[w] = val(cn, cs) }
+      else out[w] = n === 0 && (meas.agg === 'avg' || !c.zeros) ? null : val(n, s)
+    }
+    return out
+  }
+  const total = (A: { N: Float64Array; S: Float64Array }) => { let n = 0, s = 0; for (let w = 0; w < W; w++) { n += A.N[w]; s += A.S[w] } return val(n, s) }
+  // which raw values become lines: present ones (Other only with data); more than 6 → the top 5 + "Other" (grey)
+  const rawTot = (k: number) => { let x = 0; for (let w = 0; w < W; w++) x += meas.agg === 'count' ? cur.N[k * W + w] : cur.S[k * W + w]; return x }
+  const idx: number[] = []
+  for (let k = 0; k < sp.nRaw; k++) if (sp.present[k] || (k === sp.otherIfData && rawTot(k) > 0)) idx.push(k)
+  let groups: { name: string; color: string; raw: number[] }[]
+  if (idx.length > 6) {
+    const ord = [...idx].sort((a, b) => rawTot(b) - rawTot(a))
+    groups = ord.slice(0, 5).map((k) => ({ name: sp.names[k], color: sp.colors[k], raw: [k] }))
+    groups.push({ name: 'Other', color: OTHER_COLOR, raw: ord.slice(5) })
+  } else groups = idx.map((k) => ({ name: sp.names[k], color: sp.colors[k], raw: [k] }))
+  const mkLine = (g: { name: string; color: string; raw: number[] }, key: string, isTotal = false): TcLine => {
+    const LA = fold(cur, g.raw), CA = cmpAgg.map((A) => fold(A, g.raw))
+    const cv = series(LA, (w) => !cats && slots[w].future)
+    const cm = CA.map((A, ci) => series(A, (w) => (cats ? cmpCut[ci] : !(cmps[ci].wins as Win[])[w] || (cmpCut[ci] && (cmps[ci].wins as Win[])[w]!.a < cutT))))
+    return { key, id: key, name: g.name, label: g.name, color: g.color, kind: isTotal ? 'total' : 'current', isTotal, style: 'solid', cur: cv, values: cv, cmp: cm, rawCur: cv, rawCmp: cm, total: total(LA), cmpTotals: CA.map((A, ci) => (cmpCut[ci] ? null : total(A))) }
+  }
+  groups.forEach((g, gi) => model.lines.push(mkLine(g, String(gi))))
+  if (groups.length === 1 && sp.kind === 'none') model.lines[0].label = 'This period'
+  const why = showAsReason(c), showAs: TcShowAs = why ? 'amount' : c.showAs
+  model.showAs = showAs; model.showAsNote = why
+  if (c.totalLine && groups.length > 1 && showAs !== 'share') model.lines.push(mkLine({ name: sp.kind === 'dept' ? 'All departments' : sp.kind === 'choice' ? `All ${sp.noun}s` : 'All', color: TOTAL_COLOR, raw: idx }, 'total', true))
+  model.split = sp.kind; model.noun = sp.kind === 'dept' ? 'department' : sp.noun
+  model.plural = sp.kind === 'dept' ? 'Departments' : sp.kind === 'choice' ? cap(sp.noun) + 's' : 'Lines'
+  // the year goes on every label when the range crosses a year; only on the first label when just that (cut-short) first period starts in the year before
+  const lastY = new Date(r.cut - 1).getFullYear(), cross = new Date(r.start).getFullYear() !== lastY, firstCross = !cats && W > 0 && new Date(slots[0].start).getFullYear() !== lastY
+  const labelsOf = slots.map((s, i) => slotLabel(s, period, cross || (i === 0 && firstCross)))
+  // a first period that starts before the range (w/c 28 Sep when the range starts on 1 Oct) only has part of its days
+  const clippedIdx = !cats && W > 1 && slots[0].start < r.start ? 0 : -1
+  if (showAs === 'share') {
+    const parts = model.lines.filter((L) => !L.isTotal)
+    const den = (get: (L: TcLine) => (number | null)[]) => { const d = new Array<number>(W).fill(0); parts.forEach((L) => get(L).forEach((v, w) => { if (v != null) d[w] += v })); return d }
+    const dc = den((L) => L.rawCur), dcs = cmps.map((_, ci) => den((L) => L.rawCmp[ci])), sumT = parts.reduce((a, L) => a + (L.total ?? 0), 0)
+    const sumC = cmps.map((_, ci) => parts.reduce((a, L) => a + (L.cmpTotals[ci] ?? 0), 0))
+    for (const L of parts) {
+      L.cur = L.rawCur.map((v, w) => (v == null || !dc[w] ? null : (v / dc[w]) * 100))
+      L.cmp = L.rawCmp.map((a, ci) => a.map((v, w) => (v == null || !dcs[ci][w] ? null : (v / dcs[ci][w]) * 100)))
+      L.share = sumT ? ((L.total ?? 0) / sumT) * 100 : null
+      L.cmpShares = sumC.map((s, ci) => (s ? ((L.cmpTotals[ci] ?? 0) / s) * 100 : null))
+      L.values = L.cur
+    }
+    model.unit = { pct: true }
+  } else if (showAs === 'index') {
+    // every line is 100 in the same period: the first full one (a first period cut short by the range start is not a fair base)
+    const b0 = clippedIdx === 0 ? 1 : 0, bLabel = labelsOf[b0] || 'the first period', bWord = `the first ${b0 ? 'full ' : ''}${PERIOD_WORD[period]}`
+    const ix = (a: (number | null)[], L?: TcLine) => {
+      const b = a[b0]
+      if (b == null || !(b > 0)) { if (L) L.indexNote = `${sp.kind === 'none' ? 'This chart' : L.name} has nothing in ${bLabel} (${bWord}), so there is nothing to index from.`; return a.map(() => null) }
+      return a.map((v, w) => (v == null || w < b0 ? null : (v / b) * 100))
+    }
+    for (const L of model.lines) { L.cur = ix(L.rawCur, L); L.cmp = L.rawCmp.map((a) => ix(a)); L.values = L.cur }
+    model.unit = { index: true }; model.indexBase = { i: b0, label: bLabel, word: bWord }
+  }
+  model.integer = showAs === 'amount' && !!base.integer
+  // headline number: everything in the chart over the whole range vs the comparison range (cut like-for-like)
+  const one = () => 0
+  const head = (win: { a: number; b: number }) => { const N = new Float64Array(1), S = new Float64Array(1); for (const R of res) aggTime(R, [win], one, valsOf(R), N, S, masks.get(R) ?? null); return { n: N[0], v: val(N[0], S[0]) } }
+  const hc = head({ a: r.start, b: endT })
+  model.headline = { value: hc.v, n: hc.n, cmp: cmps.map((x, ci) => { const h = head(x.range); return cmpCut[ci] ? { kind: x.kind, phrase: x.phrase, value: null, change: { text: '', dir: 0 } } : { kind: x.kind, phrase: x.phrase, value: h.v, change: fmtChange(hc.v, h.v, base) } }) }
+  model.basedOn = { n: hc.n, tables: use.length, from: r.start, to: endT - 1 }
+  if (!hc.n) { model.state = 'empty'; model.message = 'No sales in this time range in the chosen tables yet.' }
+  let type: TcChartType = c.chartType
+  const hasTotal = model.lines.some((L) => L.isTotal)
+  // bars only for one line with no comparison over a few periods (and for days of the week / times of day)
+  if (type === 'auto') type = cats ? 'bars' : W <= 12 && !hasTotal && groups.length <= 1 && !cmps.length ? 'bars' : 'line'
+  if (type === 'stacked' && (cmps.length || showAs === 'index' || meas.agg === 'avg')) type = 'line'   // a comparison, an index or an average can't be stacked
+  if (type === 'stacked' && groups.length === 1) type = 'bars'
+  model.type = model.chartType = type
+  // overlapping by default; small charts when asked (or "Automatic" with more lines than "Most lines")
+  const nL = groups.length, limit = c.maxLines, count = nL * (1 + cmps.length)
+  model.lineCount = count
+  model.multiples = (type === 'line' || type === 'bars') && nL > 1 && (c.lines === 'small' || (c.lines === 'auto' && count > limit))
+  model.manyLines = (type === 'line' || type === 'bars') && !model.multiples && nL > 1 && cmps.length > 0 && count > limit
+  model.slots = slots; model.cmps = cmps; model.labels = labelsOf
+  model.long = slots.map((s) => slotLong(s, period))
+  model.partialIdx = cats ? -1 : slots.findIndex((s) => s.partial)
+  model.clippedIdx = clippedIdx
+  model.leftOut.push(...dataNotes(ctx, use, res, r, cmps, endT))
+  cmps.forEach((x, ci) => { if (cmpCut[ci]) model.leftOut.push(`Not enough rows were read to compare with ${x.phrase}: only the newest ${fmtInt(cutRows)} rows of ${cutName} were read, so its change is not shown and its points from before ${dmy(cutT, true)} are left out.`) })
+  if (type === 'stacked' && model.lines.some((L) => L.cur.some((v) => v != null && v < 0))) model.notes.push('Negative amounts (refunds) are not drawn in stacked bars; use “Show as table” to see them.')
+  model.clippedNote = clippedIdx === 0 ? `The first point covers ${fmtSpan(slots[0].a, slots[0].b - 1)} only` : ''
+  model.partialNote = hidden ? `${cap(hidden)} is left out until it's finished`
+    : model.partialIdx >= 0 ? `${model.partialIdx === W - 1 ? 'Last point' : 'The ' + labelsOf[model.partialIdx] + ' point'} is ${partialText(slots[model.partialIdx], period, now)}` : ''
+  model.thisLabel = thisLabel(r, now)
+  for (const L of model.lines) {
+    model.series.push({ id: L.key, lineKey: L.key, name: L.name, color: L.color, kind: L.isTotal ? 'total' : 'current', style: 'solid', values: L.cur })
+    cmps.forEach((x, ci) => model.series.push({ id: `${L.key}:${x.kind}`, lineKey: L.key, name: `${L.name} · ${x.legend}`, color: L.color, kind: 'comparison', compare: x.kind, style: x.style, values: L.cmp[ci] }))
+  }
+  return finish()
+}
+
+/** Notes about the data: a table that starts after the range or a comparison starts; departments with no sales; unreadable values. */
+function dataNotes(ctx: Ctx, use: Src[], res: Resolved[], r: TcRangeInfo, cmps: TcComparison[], endT: number): string[] {
+  const notes: string[] = [], need = Math.min(r.start, ...cmps.map((x) => x.range.a))
+  const list = (a: string[]) => (a.length > 1 ? a.slice(0, -1).join(', ') + ' and ' + a[a.length - 1] : a[0])
+  const ticked = new Set(ctx.srcs.map((s) => tableKey(s.src)))
+  res.forEach((R, ri) => {
+    if (use[ri].truncated) return     // its first row is where the row cap cut it, not its first sale (the truncation note says so)
+    if (!R.n || sod(R.t[0]) <= addDays(need, 7) || R.t[0] >= endT) return
+    const what = R.t[0] > r.start ? 'the chart' : 'the comparison'
+    for (const k of tableDepts(ctx, use[ri], R)) {
+      if (res.some((R2, i2) => R2 !== R && R2.n && R2.t[0] <= addDays(need, 7) && tableDepts(ctx, use[i2], R2).includes(k))) continue   // another table has it from early enough
+      const d = ctx.depts[k].name
+      // a table of the chart (rows loaded) that has older sales of this department, or one of the app's other tables that may have them
+      const inChart = ctx.srcs.find((s) => s !== use[ri] && s.tm && s.rows && (() => { const R2 = resolve(ctx, s); return !!R2 && R2.n > 0 && R2.t[0] < R.t[0] && R2.deptSet.includes(k) })())
+      const notTicked = ctx.fm.tables.filter((tm) => !ticked.has(tableKey(tm)))
+      const elsewhere = !inChart && (notTicked.find((tm) => !tm.deptField && tm.name.toLowerCase() === d.toLowerCase()) ?? notTicked.find((tm) => tm.deptField && Object.keys(tm.deptColors ?? {}).some((x) => x.toLowerCase() === d.toLowerCase())) ?? notTicked.find((tm) => tm.deptField))
+      if (inChart) { const nm = inChart.name; notes.push(`${R.name} starts on ${dmy(R.t[0], true)}; older ${d} sales are in “${nm}”, so ${what} before then is missing. Tick ${d} under “${nm}” in “Tables in this chart” to add them.`) }
+      else if (elsewhere) { const nm = elsewhere.title ?? elsewhere.name; notes.push(`${R.name} starts on ${dmy(R.t[0], true)}; older ${d} sales may be in “${nm}”, so ${what} before then may be missing. Tick “${nm}” in “Tables in this chart” to add them.`) }
+      else notes.push(`${R.name} starts on ${dmy(R.t[0], true)}, so ${what} has nothing from it before then.`)
+      break
+    }
+  })
+  // departments that come only from a mixed table that has none of their sales in this range (an old table that has ended)
+  res.forEach((R, ri) => {
+    if (!R.mixed) return
+    const ks = tableDepts(ctx, use[ri], R).filter((k) => !res.some((R2, i2) => R2 !== R && tableDepts(ctx, use[i2], R2).includes(k)))
+    if (!ks.length) return
+    const seen = new Set<number>()
+    for (let i = lowerBound(R.t, r.start), j = lowerBound(R.t, endT); i < j; i++) seen.add(R.dept[i])
+    const none = ks.filter((k) => !seen.has(k)).map((k) => ctx.depts[k].name), one = none.length === 1
+    if (none.length) notes.push(`${list(none)} ${one ? 'comes' : 'come'} only from “${R.name}” in this chart, which has none of ${one ? 'its' : 'their'} sales in this range${R.n ? ` (it ends on ${dmy(R.t[R.n - 1], true)})` : ''}, so ${one ? 'it shows' : 'they show'} as nothing. Untick ${one ? 'it' : 'them'} under “${R.name}”, or tick ${one ? 'its own table' : 'their own tables'}.`)
+  })
+  const m = ctx.c.measure, com = m.agg === 'count' ? undefined : commonOf(ctx.fm, m.common)
+  if (com) res.forEach((R, ri) => {
+    const okv = R.ok.get(com.key); if (!okv || !R.unread.get(com.key)) return
+    const dm = R.mixed ? deptMask(ctx, use[ri]) : null
+    let n = 0
+    for (let i = lowerBound(R.t, r.start), j = lowerBound(R.t, endT); i < j; i++) if (!okv[i] && (!dm || dm[R.dept[i]])) n++
+    if (n) notes.push(`${R.name}: ${fmtInt(n)} row${n === 1 ? ' has' : 's have'} ${com.label} that can't be read${m.agg === 'avg' ? `, so ${n === 1 ? 'it is' : 'they are'} left out of the average` : ` and count${n === 1 ? 's' : ''} as 0`} (see “Matching fields…”).`)
+  })
+  return notes
+}
+
+/** Everything the block shows around the drawing: viewer state, headline, legend, notes, table, summary, controls. */
+function decorate(model: ChartModel, ctx: Ctx, plan: Plan, viewIn?: ViewerState) {
+  const c = model.cfg, design = model.design, r = model.range, b = model.base, now = ctx.now, ready = model.state === 'ready'
+  const multi = model.lines.length > 1, names = model.lines.map((L) => L.name)
+  const hidden = (viewIn?.hidden ?? []).filter((n) => names.includes(n))
+  const vis = model.lines.filter((L) => !hidden.includes(L.name)), visKeys = vis.map((L) => L.key)
+  const focusOnly = !!model.manyLines && (viewIn?.focusOnly ?? c.compareFocusOnly)
+  let focus = viewIn?.focus !== undefined ? viewIn.focus : design.focus || ''
+  if (!multi || model.multiples || !vis.some((L) => L.name === focus)) focus = ''
+  if (!focus && focusOnly && viewIn?.focus === undefined) focus = (vis.find((L) => !L.isTotal) ?? { name: '' }).name   // until someone picks: the first department
+  model.view = { focus, focusOnly, hidden }; model.visible = visKeys
+  const noun = model.noun || 'department', plural = model.plural
+  model.format = (v) => fmtVal(v ?? null, model.unit)
+  model.axis = (v) => fmtAxis(v, model.unit)
+  // headline number (always the amounts, for everything in the chart)
+  if (model.headline) {
+    const hv = fmtVal(model.headline.value, b), sp = hv.indexOf(' ')
+    model.kpi = {
+      value: model.headline.value, text: hv, main: sp > 0 ? hv.slice(0, sp) : hv, unit: sp > 0 ? hv.slice(sp + 1) : '',
+      label: cap(rangePhrase(c, r)) + (multi ? (hidden.length ? ` · all ${noun}s, including hidden ones` : ' · all lines together') : ''),
+      changes: model.headline.cmp.map((h) => ({ kind: h.kind, phrase: h.phrase, value: h.value, text: h.change.text, dir: h.change.dir, isNew: h.change.text === 'New',
+        line: h.change.text === 'New' ? `New · nothing in ${h.phrase}` : `${h.change.text || '–'} vs ${h.phrase}` })),
+    }
+  }
+  // staff quick controls
+  const dr = rangeOf(design, now), designPeriod = effectivePeriod(design, dr), catDesign = designPeriod === 'weekday' || designPeriod === 'hourOfDay'
+  let periodCtl: TcControls['period'] = null
+  if (design.viewerPeriod && !catDesign && !r.error) {
+    const po = periodOptions(r, c.weekStart), fit = (['day', 'week', 'month'] as TcPeriod[]).filter((v) => po.find((x) => x.value === v)?.ok)
+    if (fit.length >= 2) periodCtl = { value: model.period, options: fit }
+  }
+  let compareCtl: TcControls['compare'] = null
+  if (design.viewerCompare) {
+    const shown: TcCompare = bothIsOne(c, r) ? 'lastYear' : c.compare
+    const list: TcOpt<TcCompare>[] = [{ value: 'none', label: 'Off' }, { value: 'prev', label: 'Period before' }, { value: 'lastYear', label: 'Last year' }]
+    if (design.compare === 'both' && !bothIsOne(design, dr)) list.push({ value: 'both', label: 'Both' })
+    compareCtl = { value: shown, options: list }
+  }
+  model.controls = { period: periodCtl, compare: compareCtl, lines: multi && ready && design.viewerLines, plural, focusOnlyButton: !!model.manyLines && ready && model.type !== 'table', tableButton: model.type !== 'table' && ready }
+  model.viewerNote = viewIn?.period && viewIn.period !== designPeriod ? `Showing by ${PERIOD_WORD[model.period]} (changed on this page)` : ''
+  // legend in words
+  if (ready && model.type !== 'table') {
+    const ink = multi ? 'var(--ink)' : ONE_COLOR, keyItems: TcLegendKey[] = []
+    if ((model.type !== 'stacked' || !multi) && (!multi || model.cmps.length)) keyItems.push({ kind: 'cur', style: 'solid', color: ink, mute: false, text: `${multi ? 'Solid: this period' : 'This period'} (${model.thisLabel})` })
+    model.cmps.forEach((x) => keyItems.push({ kind: x.kind, style: x.style, color: ink, mute: false, text: x.legend + (focusOnly ? (focus ? ` (${focus} only)` : ` (click a ${noun} to show it)`) : '') }))
+    if (model.clippedNote && c.partial !== 'normal') keyItems.push({ kind: 'clipped', style: 'part', color: ink, mute: true, text: model.clippedNote })
+    if (model.partialNote) keyItems.push({ kind: 'partial', style: model.partialIdx >= 0 && c.partial === 'mark' ? 'part' : 'none', color: ink, mute: true, text: model.partialNote })
+    const c0 = model.cmps[0], share = model.showAs === 'share'
+    const rows: TcLegendRow[] = multi ? model.lines.map((L) => {
+      const ch = c0 ? fmtChange(L.total, L.cmpTotals[0], b) : null
+      const tv = fmtVal(L.total, b) + (share && L.share != null ? ` · ${fmtVal(L.share, { pct: true })} of all` : '') + (model.showAs === 'index' && L.indexNote ? ' · no index (see below)' : '')
+      return { key: L.key, name: L.name, color: L.color, isTotal: L.isTotal, hidden: hidden.includes(L.name), focused: focus === L.name, totalText: tv, change: ch && ch.text ? ch : null, onlyInTable: L.isTotal && model.type !== 'line' }
+    }) : []
+    const caption = multi ? `Total for ${rangePhrase(c, r)}${c0 ? `, and the change vs ${c0.phrase}` : ''}${model.multiples ? '' : `. Click a ${noun} to focus it`}.` : ''
+    model.legend = { multi, caption, rows, key: keyItems }
+    if (multi) {
+      const s: string[] = []
+      if (focus) s.push(`Focused on ${focus}.`)
+      if (focusOnly) s.push(focus ? `${model.cmps.map((x) => x.legend).join(' and ')} shown for ${focus} only — click a ${noun} to switch.` : `Click a ${noun} to show its ${model.cmps.map((x) => x.legend.toLowerCase()).join(' and ')} line.`)
+      if (hidden.length) s.push(`Hidden: ${hidden.join(', ')}.`)
+      model.focusState = { text: s.join(' '), showAll: !!focus || hidden.length > 0 }
+    }
+  }
+  // the y scale for what is drawn
+  if (ready && model.slots.length) {
+    const yv = model.multiples ? { focus: '', focusOnly: false } : { focus, focusOnly }
+    model.yMax = yMaxFor(model, visKeys, yv)
+    model.yMin = yMinFor(model, visKeys, yv)
+    model.yTicks = niceTicks(model.yMax, model.integer, model.yMin)
+  }
+  if (ready && model.multiples) {
+    const c0 = model.cmps[0]
+    model.small = vis.filter((L) => !L.isTotal || model.type === 'line').map((L) => {
+      const ch = c0 ? fmtChange(L.total, L.cmpTotals[0], b) : null
+      return { key: L.key, name: L.name, color: L.color, totalText: fmtVal(L.total, b), change: ch && ch.text ? ch : null }
+    })
+  }
+  // notes
+  if (ready) {
+    if (model.multiples) model.notes.push(`One small chart per ${noun}, so the lines stay readable. All use the same scale.`)
+    if (model.showAs === 'share') model.notes.push(`Each ${noun} as a % of all of them in that period, so ${noun}s of different size compare fairly.`)
+    if (model.showAs === 'index' && model.indexBase) {
+      const ib = model.indexBase
+      model.notes.push(`Every line is 100 in ${ib.label} (${ib.word}): 120 means 20% more than then.${ib.i ? ` The first point is left out because it covers ${fmtSpan(model.slots[0].a, model.slots[0].b - 1)} only.` : ''}`)
+      model.lines.forEach((L) => { if (L.indexNote) model.notes.push(L.indexNote) })
+    }
+  }
+  if (model.showAsNote) model.notes.push(model.showAsNote)
+  if (plan.splitNote) model.notes.push(plan.splitNote)
+  // left out, truncation, per-table counts
+  const outTexts = plan.out.map((o) => o.text)
+  const trunc: string[] = [], info: string[] = []
+  const mc = c.measure.agg === 'count' ? undefined : commonOf(ctx.fm, c.measure.common)
+  for (const id of plan.each) { const s = ctx.srcs.find((x) => x.src.id === id); if (s) info.push(`${s.tm && !s.tm.deptField ? s.tm.name : s.name} counts each row as 1 for “${mc ? mc.label : ''}”.`) }
+  for (const s of ctx.srcs) {
+    const R = s.tm && s.rows ? resolve(ctx, s) : null
+    const inRange = R && !r.error ? lowerBound(R.t, r.cut) - lowerBound(R.t, r.start) : 0
+    const used = plan.use.includes(s)
+    model.sourceStats.push({ sourceId: s.src.id, name: s.name, rows: s.rows?.length ?? 0, inRange, badDates: R ? R.bad : 0, truncated: s.truncated, used, loaded: !!s.rows })
+    if (!R || !used) continue
+    if (s.truncated) {
+      const oldest = R.n ? R.t[0] : NaN, need = Math.min(r.start, ...model.cmps.map((x) => x.range.a))
+      trunc.push(`Only the newest ${fmtInt(s.rows?.length ?? 0)} rows of ${s.name} were used${!isNaN(oldest) && oldest > need ? `, so anything before ${dmy(oldest, true)} is missing` : ''}.`)
+    }
+    if (!r.error && !inRange) info.push(`${s.name} has no rows in this range.`)
+    if (R.bad && c.dateField !== 'created') info.push(`${s.name}: ${fmtInt(R.bad)} row${R.bad === 1 ? ' has' : 's have'} a date that can't be read and ${R.bad === 1 ? 'is' : 'are'} left out.`)
+  }
+  const dataN = model.leftOut.splice(0)
+  model.leftOut.push(...outTexts, ...dataN, ...trunc)
+  model.info = [...info, ...dataN]
+  const bo = model.basedOn
+  model.based = bo ? `Based on ${fmtInt(bo.n)} sale${bo.n === 1 ? '' : 's'} from ${bo.tables} table${bo.tables === 1 ? '' : 's'}, ${fmtSpan(bo.from, bo.to)} · Times in studio time${c.dateField === 'created' ? ' · Using the Created date' : ''}` : 'Times in studio time'
+  const parts = summaryPartsCtx(ctx, plan)
+  model.summary = { parts, text: summaryText(parts) }
+  model.compareNote = c.compare === 'none' ? ['No comparison line.'] : compareNotes(c, now)
+  if (ready && model.slots.length && model.lines.length) model.table = tableOf(model, visKeys, ctx.fm)
+}
+
+/** The top of the y scale for the lines that are drawn (hidden ones don't count; comparisons only where they are drawn). */
+export function yMaxFor(model: ChartModel, keys: string[], view?: { focus: string; focusOnly: boolean }): number {
+  let m = 0
+  const upd = (v: number | null) => { if (v != null && v > m) m = v }, Ls = model.lines.filter((L) => keys.includes(L.key))
+  if (model.type === 'stacked') { for (let w = 0; w < model.slots.length; w++) { let s = 0; Ls.forEach((L) => { if (!L.isTotal) s += L.cur[w] ?? 0 }); upd(s) } return m }
+  for (const L of Ls) { if (L.isTotal && model.type !== 'line') continue; L.cur.forEach(upd); if (!view || !view.focusOnly || L.name === view.focus) L.cmp.forEach((a) => a.forEach(upd)) }
+  return m
+}
+/** The bottom of the y scale: 0, or the lowest drawn value when something is negative (refunds). Stacked bars stay at 0. */
+export function yMinFor(model: ChartModel, keys: string[], view?: { focus: string; focusOnly: boolean }): number {
+  let m = 0
+  if (model.type === 'stacked') return 0
+  const upd = (v: number | null) => { if (v != null && v < m) m = v }, Ls = model.lines.filter((L) => keys.includes(L.key))
+  for (const L of Ls) { if (L.isTotal && model.type !== 'line') continue; L.cur.forEach(upd); if (!view || !view.focusOnly || L.name === view.focus) L.cmp.forEach((a) => a.forEach(upd)) }
+  return m
+}
+function tableOf(model: ChartModel, keys: string[], fm: FieldMap): TcTable {
+  const u = model.unit, b = model.base, cm = model.cmps, multi = model.lines.length > 1
+  const cols: { L: TcLine; ci: number; head: string }[] = []
+  keys.map((k) => model.lines.find((L) => L.key === k)).forEach((L) => { if (!L) return; cols.push({ L, ci: -1, head: multi ? L.name : 'This period' }); cm.forEach((x, ci) => cols.push({ L, ci, head: (multi ? L.name + ' · ' : '') + x.legend })) })
+  const what = model.showAs === 'share' ? 'Share of the total (%)' : model.showAs === 'index' ? 'Index (first full period = 100)' : `${measureWord(model.measure, fm)} (${unitWord(b)})`
+  const caption = `${what} ${model.cfg.cumulative && !model.cats ? 'as a running total' : 'per ' + PERIOD_WORD[model.period]}${model.showAs !== 'amount' ? ` · the ${b.avg ? 'Average' : 'Total'} row is in ${unitWord(b)}` : ''}`
+  const rows = model.slots.map((s, i) => {
+    const lfl = s.partial ? likeForLike(model, i) : ''
+    const note = s.partial ? `so far${lfl ? '; ' + lfl : ''}` : s.future ? 'not yet' : i === model.clippedIdx ? `${fmtSpan(s.a, s.b - 1)} only` : ''
+    return { label: model.long[i], note, so: s.partial || s.future, cells: cols.map((x) => (x.ci < 0 ? { text: s.future ? '–' : fmtVal(x.L.cur[i], u, true) } : { text: fmtVal(x.L.cmp[x.ci][i], u, true), sub: cmpWhen(model, cm[x.ci], i) })) }
+  })
+  const foot = { label: `${b.avg ? 'Average' : 'Total'}${model.showAs !== 'amount' ? ` (${unitWord(b)})` : ''}`, cells: cols.map((x) => fmtVal(x.ci < 0 ? x.L.total : x.L.cmpTotals[x.ci], b, true)) }
+  return { caption, head: ['Period', ...cols.map((x) => x.head)], rows, foot }
+}
+
+// ======================================== tooltips and point labels (for the block) ========================================
+export interface TcTip {
+  head: string; tags: string[]; single: boolean; dates: string; like: string
+  rows: { key: string; name: string; color: string; value: string; raw: string; on: boolean; isTotal: boolean; cmps: { name: string; style: TcCompareStyle; value: string; change: TcChange }[] }[]
+}
+function changeAt(model: ChartModel, L: TcLine, ci: number, i: number) { return model.showAs === 'share' ? fmtChange(L.cur[i], L.cmp[ci][i], model.unit) : fmtChange(L.rawCur[i], L.rawCmp[ci][i], model.base) }
+function rawNote(model: ChartModel, L: TcLine, i: number) { return model.showAs !== 'amount' && L.rawCur[i] != null ? ` (${fmtVal(L.rawCur[i], model.base)})` : '' }
+/** ONE tooltip for a period: every line drawn there, biggest first, each with its comparison and change. */
+export function tooltipOf(model: ChartModel, keys: string[], i: number, hl?: string): TcTip {
+  const s = model.slots[i], u = model.unit, cm = model.cmps
+  const tags: string[] = []
+  if (s.partial) tags.push('(so far)')
+  if (s.future) tags.push('(not yet)')
+  if (i === model.clippedIdx) tags.push(`(${fmtSpan(s.a, s.b - 1)} only)`)
+  const Ls = keys.map((k) => model.lines.find((L) => L.key === k)).filter((L): L is TcLine => !!L)
+  const single = model.lines.length === 1
+  const val = (L: TcLine) => (L.cur[i] == null ? -1 : (L.cur[i] as number))
+  const order = single ? Ls : [...Ls.filter((L) => !L.isTotal).sort((a, b) => val(b) - val(a)), ...Ls.filter((L) => L.isTotal)]
+  const rows = order.map((L) => ({
+    key: L.key, name: single ? L.label : L.name, color: L.color, value: s.future ? 'not yet' : fmtVal(L.cur[i], u), raw: rawNote(model, L, i), on: L.name === hl, isTotal: L.isTotal,
+    cmps: cm.map((x, ci) => ({ name: single ? `${x.slotName} (${cmpWhen(model, x, i)})` : x.short, style: x.style, value: fmtVal(L.cmp[ci][i], u), change: changeAt(model, L, ci, i) })),
+  }))
+  return { head: model.long[i], tags, single, dates: !single && cm.length ? cm.map((x) => `${cap(x.short)}: ${cmpWhen(model, x, i)}`).join(' · ') : '', like: s.partial ? likeForLike(model, i) : '', rows }
+}
+/** The aria-label of one point. */
+export function pointLabel(model: ChartModel, key: string, i: number): string {
+  const L = model.lines.find((x) => x.key === key), s = model.slots[i], u = model.unit
+  if (!L || !s) return ''
+  let t = `${model.long[i]}${s.partial ? ' (so far)' : ''}${i === model.clippedIdx ? ` (${fmtSpan(s.a, s.b - 1)} only)` : ''} · ${L.label}: ${s.future ? 'not yet' : fmtVal(L.cur[i], u) + rawNote(model, L, i)}`
+  model.cmps.forEach((x, ci) => { const v = L.cmp[ci][i], ch = changeAt(model, L, ci, i); t += ` · ${x.slotName} (${cmpWhen(model, x, i)}): ${fmtVal(v, u)}${ch.text ? ' · ' + ch.text : ''}` })
+  const lfl = s.partial ? likeForLike(model, i) : ''
+  if (lfl) t += ` · Like for like: ${lfl}`
+  return t
+}
+export function cmpWhen(model: ChartModel, x: TcComparison, i: number): string {
+  if (model.cats) return fmtSpan(x.range.a, x.range.b - 1)
+  const w = x.wins?.[i]; if (!w) return 'no matching day'
+  // "w/c …" only for a whole week that starts on a week start; a month-shifted or cut-short window shows its real days
+  if (i === model.clippedIdx && model.period !== 'hour' && model.period !== 'day') return fmtSpan(w.a, w.b - 1)
+  if (model.period === 'week' && (w.a !== floorP(w.a, 'week', model.cfg.weekStart) || !x.shift.days)) return fmtSpan(w.a, w.b - 1)
+  return whenLabel(w.a, model.period, model.cfg.weekStart)
+}
+/** The like-for-like note for an unfinished period: "both up to Fri 3pm", or one cut per comparison. */
+export function likeForLike(model: ChartModel, i: number): string {
+  const cs = model.cmps.filter((x) => x.cutText && (model.cats || (x.wins && x.wins[i])))
+  if (!cs.length) return ''
+  if (model.cmps.length === 1) return `both up to ${cs[0].cutText}`
+  return cs.map((x) => `${x.slotName} up to ${x.cutText}`).join(' · ')
+}
+
+// ======================================== formatting ========================================
+const trim1 = (x: number) => x.toFixed(1).replace(/\.0$/, '')
+export function fmtInt(v: number) { const s = String(Math.round(Math.abs(v))).replace(/\B(?=(\d{3})+(?!\d))/g, ','); return (v < -0.5 ? '−' : '') + s }
+export function fmtNumber(v: number) { return Math.abs(v - Math.round(v)) < 0.05 ? fmtInt(v) : (v < 0 ? '−' : '') + trim1(Math.abs(v)) }
+/** A value in its unit (long form): €1,240 · 3 tickets · 45% · 112. */
+export function fmtVal(v: number | null | undefined, u: TcUnit, plain?: boolean): string {
+  if (v == null || !isFinite(v)) return '–'
+  if (u.pct) return (v > 0 && v < 1 ? trim1(v) : String(Math.round(v))) + '%'
+  if (u.index) return String(Math.round(v))
+  if (u.money) return u.avg ? fmtMoney2(v) : (v < -0.5 ? '−' : '') + '€' + fmtInt(Math.abs(v))
+  const s = u.avg ? trim1(v) : fmtNumber(v)
+  return s + (plain || !u.word ? '' : ' ' + u.word + (Math.round(v) === 1 ? '' : 's'))
+}
+/** A value on the axis or an end label (short form): €1.2k, 340, 45%. */
+export function fmtAxis(v: number, u: TcUnit): string {
+  if (u.pct) return Math.round(v) + '%'
+  if (u.index) return String(Math.round(v))
+  const a = Math.abs(v)
+  let s: string
+  if (a >= 1e6) s = trim1(v / 1e6) + 'm'
+  else if (a >= 1000) s = (a >= 1e5 ? String(Math.round(v / 1000)) : trim1(v / 1000)) + 'k'
+  else s = Number.isInteger(v) ? String(v) : trim1(v)
+  return (u.money ? '€' : '') + s
+}
+/** % change: previous 0 → "New"; small counts → the difference; a share → the difference in points; else whole % with an arrow. */
+export function fmtChange(cur: number | null | undefined, prev: number | null | undefined, u: TcUnit): TcChange {
+  if (cur == null || prev == null) return { text: '', dir: 0 }
+  if (u.pct) { const d = Math.round(cur - prev); return d === 0 ? { text: 'No change', dir: 0 } : { text: (d > 0 ? '▲ ' : '▼ ') + Math.abs(d) + ' point' + (Math.abs(d) === 1 ? '' : 's'), dir: Math.sign(d) } }
+  if (prev === 0) return cur === 0 ? { text: 'No change', dir: 0 } : { text: 'New', dir: 1 }
+  if (u.word && !u.avg && Math.abs(cur) < 10 && Math.abs(prev) < 10) {
+    const d = Math.round(cur - prev)
+    return d === 0 ? { text: 'No change', dir: 0 } : { text: (d > 0 ? '+' : '−') + Math.abs(d) + ' ' + u.word + (Math.abs(d) === 1 ? '' : 's'), dir: Math.sign(d) }
+  }
+  // divided by the size of the previous value, so less refund (−€3,280 → −€1,640) is up, not down
+  const pct = Math.round(((cur - prev) / Math.abs(prev)) * 100)
+  if (pct === 0) return { text: 'No change (0%)', dir: 0 }
+  return { text: (pct > 0 ? '▲ ' : '▼ ') + Math.abs(pct) + '%', dir: Math.sign(pct) }
+}
+/** The y axis ticks from 0 (or from below 0 when `min` is negative) up to at least `max`. */
+export function niceTicks(max: number, integer?: boolean, min = 0): number[] {
+  if (!(min < 0)) min = 0
+  if (!(max > 0)) max = min < 0 ? 0 : integer ? 4 : 1
+  const raw = (max - min) / 4, mag = Math.pow(10, Math.floor(Math.log10(raw)))
+  const fs = integer && mag < 10 ? [1, 2, 5, 10] : [1, 2, 2.5, 5, 10]
+  let step = fs.map((f) => f * mag).find((s) => s >= raw - 1e-12) ?? 10 * mag
+  if (integer) step = Math.max(1, Math.round(step))
+  const top = Math.ceil(max / step - 1e-9) * step, bot = Math.floor(min / step + 1e-9) * step, out: number[] = []
+  for (let k = 0; bot + k * step <= top + 1e-9; k++) out.push(+(bot + k * step).toFixed(6) || 0)
+  return out
+}
+export function fmtHour(h: number) { h = ((h % 24) + 24) % 24; return (h % 12 || 12) + (h < 12 ? 'am' : 'pm') }
+export function fmtTime(t: number) { const d = new Date(t), h = d.getHours(), m = d.getMinutes(); return (h % 12 || 12) + (m ? ':' + pad2(m) : '') + (h < 12 ? 'am' : 'pm') }
+export function dmy(t: number, withYear?: boolean) { const d = new Date(t); return d.getDate() + ' ' + MON[d.getMonth()] + (withYear ? ' ' + d.getFullYear() : '') }
+function wd(t: number) { return WDS[new Date(t).getDay()] }
+function ordinal(n: number) { const s = n % 100 >= 11 && n % 100 <= 13 ? 'th' : ['th', 'st', 'nd', 'rd'][n % 10] || 'th'; return n + s }
+export function fmtSpan(a: number, b: number) {
+  const A = new Date(a), B = new Date(b)
+  if (sod(a) === sod(b)) return `${wd(a)} ${dmy(a, true)}`
+  if (A.getFullYear() === B.getFullYear()) return A.getMonth() === B.getMonth() ? `${A.getDate()}–${dmy(b, true)}` : `${dmy(a)} – ${dmy(b, true)}`
+  return `${dmy(a, true)} – ${dmy(b, true)}`
+}
+export function slotLabel(s: TcSlot, p: TcPeriod, crossYear?: boolean): string {
+  if (p === 'weekday') return WDS[s.cat]
+  if (p === 'hourOfDay') return fmtHour(s.cat)
+  const d = new Date(s.start), q = d.getMonth() - (d.getMonth() % 3)
+  switch (p) {
+    case 'hour': return d.getHours() === 0 ? `${wd(s.start)} ${dmy(s.start)}` : fmtHour(d.getHours())
+    case 'day': return `${wd(s.start)} ${dmy(s.start, crossYear)}`
+    case 'week': return `w/c ${dmy(s.start, crossYear)}`
+    case 'month': return `${MON[d.getMonth()]} ${d.getFullYear()}`
+    case 'quarter': return `${MON[q]}–${MON[q + 2]} ${d.getFullYear()}`
+    default: return String(d.getFullYear())
+  }
+}
+export function slotLong(s: TcSlot, p: TcPeriod): string {
+  if (p === 'weekday') return WD_LONG[s.cat] + 's'
+  if (p === 'hourOfDay') return `${fmtHour(s.cat)}–${fmtHour(s.cat + 1)}`
+  const d = new Date(s.start)
+  switch (p) {
+    case 'hour': return `${wd(s.start)} ${dmy(s.start, true)}, ${fmtHour(d.getHours())}`
+    case 'day': return `${wd(s.start)} ${dmy(s.start, true)}`
+    case 'week': return `w/c ${dmy(s.start, true)}`
+    default: return slotLabel(s, p, true)
+  }
+}
+function whenLabel(a: number, p: TcPeriod, ws: 0 | 1) {
+  const d = new Date(a), q = d.getMonth() - (d.getMonth() % 3)
+  switch (p) {
+    case 'hour': return `${wd(a)} ${dmy(a, true)}, ${fmtHour(d.getHours())}`
+    case 'day': return `${wd(a)} ${dmy(a, true)}`
+    case 'week': return `w/c ${dmy(floorP(a, 'week', ws), true)}`
+    case 'month': return `${MON[d.getMonth()]} ${d.getFullYear()}`
+    case 'quarter': return `${MON[q]}–${MON[q + 2]} ${d.getFullYear()}`
+    default: return String(d.getFullYear())
+  }
+}
+function partialText(s: TcSlot, p: TcPeriod, now: number) {
+  switch (p) {
+    case 'hour': return `this hour so far (to ${fmtTime(now)})`
+    case 'day': return `today so far (to ${fmtTime(now)})`
+    case 'week': { const a = wd(s.a), b = wd(now); return `this week so far (${a === b ? a + ' to ' + fmtTime(now) : a + ' – ' + b + ' ' + fmtTime(now)})` }
+    case 'month': return `this month so far (${new Date(s.a).getDate()}–${dmy(now)})`
+    case 'quarter': return `this quarter so far (to ${dmy(now)})`
+    case 'year': return `this year so far (to ${dmy(now)})`
+    default: return 'so far'
+  }
+}
+function cutText(x: TcComparison, now: number) {
+  if (x.overflow) return ''   // the earlier month has no such day: all of it is used
+  if (x.shift.months) return `the ${ordinal(new Date(now).getDate())} at ${fmtTime(now)}`
+  return `${wd(now)} ${fmtTime(now)}`
+}
+function thisLabel(r: TcRangeInfo, now: number) {
+  const last = r.cut - 1, to = dmy(last, new Date(last).getFullYear() !== new Date(now).getFullYear())
+  switch (r.key) {
+    case 'last7': return `7 days to ${to}`
+    case 'last30': return `30 days to ${to}`
+    case 'last12w': return `12 weeks to ${to}`
+    case 'last3m': return `3 months to ${to}`
+    case 'last12m': return `12 months to ${to}`
+    case 'today': return `today, to ${fmtTime(now)}`
+    case 'lastMonth': { const d = new Date(r.start); return `${MON[d.getMonth()]} ${d.getFullYear()}` }
+    default: return fmtSpan(r.start, last)
+  }
+}
+export function rangePhrase(cfg: TimeChartConfig, r: TcRangeInfo): string {
+  const c = tcConfig(cfg)
+  return c.range === 'custom' ? (r.error ? 'custom dates (not set yet)' : fmtSpan(r.start, r.end - 1)) : RANGE_PHRASE[c.range]
+}
+
+// ======================================== the summary sentence (each bold part is a chip in the builder) ========================================
+function lineCountFor(ctx: Ctx, plan: Plan): number {
+  const c = ctx.c
+  if (plan.splitNote) return 1
+  if (c.splitBy === 'department') { const s = new Set<number>(); plan.use.forEach((x) => { const R = x.rows ? resolve(ctx, x) : null; if (R) tableDepts(ctx, x, R).forEach((k) => s.add(k)); else if (x.tm && !x.tm.deptField) s.add(ctx.deptIx.get(x.tm.name.toLowerCase()) ?? -1) }); return Math.min(6, s.size) }
+  const ch = choiceSplit(c, ctx.fm)
+  if (ch) return (ch.values ?? []).length
+  if (c.splitBy.startsWith('field:') && plan.use.length === 1 && plan.use[0].rows) return Math.min(6, distinctValues(plan.use[0].rows, c.splitBy.slice(6)).length)
+  return 1
+}
+function summaryPartsCtx(ctx: Ctx, plan: Plan): (string | TcSummaryPart)[] {
+  const c = ctx.c, now = ctx.now, r = rangeOf(c, now), p = effectivePeriod(c, r), parts: (string | TcSummaryPart)[] = [], cats = p === 'weekday' || p === 'hourOfDay'
+  const chip = (key: string, label: string, text: string) => parts.push({ key, label, text })
+  const split = !plan.splitNote && c.splitBy !== 'none', showAs = showAsReason(c) ? 'amount' : c.showAs
+  parts.push('Showing '); chip('measure', 'What to measure', measureWord(c.measure, ctx.fm))
+  parts.push(' by '); chip('period', 'Show it by', PERIOD_WORD[p] + (c.periodAuto ? ' (picked automatically)' : ''))
+  parts.push(' for '); chip('range', 'Time range', rangePhrase(c, r))
+  const n = plan.use.length
+  // when the department filter leaves some departments of a mixed table out, the sentence names the departments the chart does have
+  let only = ''
+  const narrowed = plan.use.some((s) => { const R = s.rows ? resolve(ctx, s) : null; return !!R && R.mixed && !!deptMask(ctx, s) && tableDepts(ctx, s, R).length < R.deptSet.length })
+  if (narrowed) {
+    const ks = new Set<number>()
+    plan.use.forEach((s) => { const R = s.rows ? resolve(ctx, s) : null; if (R) tableDepts(ctx, s, R).forEach((k) => ks.add(k)) })
+    const names = [...ks].sort((a, b) => a - b).map((k) => ctx.depts[k].name)
+    only = ` (${names.length > 1 ? names.slice(0, -1).join(', ') + ' and ' + names[names.length - 1] : names[0] || 'no department'} only)`
+  }
+  parts.push(' from '); chip('tables', 'Tables in this chart', (n === 1 ? plan.use[0].name : `${n} tables`) + only)
+  if (split) {
+    const ch = choiceSplit(c, ctx.fm)
+    const word = c.splitBy === 'department' ? 'department' : ch ? ch.label.toLowerCase() : c.splitBy.replace(/^field:/, '')
+    parts.push(', one line per '); chip('splitBy', 'Split into lines by', word)
+    parts.push(' ('); chip('lines', 'Lines for each department', LINES_PHRASE[c.lines]); parts.push(')')
+    if (c.totalLine && showAs !== 'share') { parts.push(', with '); chip('totalLine', 'Add a total line (all departments)', 'a total line') }
+  } else { parts.push(', '); chip('splitBy', 'Split into lines by', 'everything together') }
+  if (showAs === 'share') { parts.push(', as '); chip('showAs', 'Show as', 'share of the total (%)') }
+  else if (showAs === 'index') { parts.push(', as '); chip('showAs', 'Show as', 'an index (first full period = 100)') }
+  const cm = r.error ? comparisons(c, r, p, r.cut) : comparisons(c, r, p, cutEnd(c, r, p))
+  if (cm.length) {
+    parts.push(', compared with '); chip('compare', 'Compare with', cm.map((x) => x.phrase).join(' and ')); parts.push(' (' + cm.map((x) => x.style).join(' and ') + ')')
+    const lc = lineCountFor(ctx, plan), many = split && lc > 1 && lc * (1 + cm.length) > c.maxLines && c.lines === 'overlay' && c.chartType !== 'table' && c.chartType !== 'stacked'
+    if (many && c.compareFocusOnly) { parts.push(' '); chip('compareFocusOnly', 'Show the comparison only for the focused department', 'for the focused department only') }
+  } else { parts.push(', '); chip('compare', 'Compare with', 'with no comparison') }
+  if (c.cumulative && !cats) { parts.push(', as a '); chip('cumulative', 'Running total (is it on track?)', 'running total') }
+  if (c.chartType !== 'auto') { parts.push(', drawn as '); chip('chartType', 'Chart type', c.chartType === 'bars' && !split && !cm.length ? 'bars' : CHART_WORD[c.chartType]) }
+  if (c.dateField === 'created') { parts.push(', using the '); chip('dateField', 'Date field', 'Created date') }
+  parts.push('.')
+  return parts
+}
+export function summaryText(parts: (string | TcSummaryPart)[]) { return parts.map((p) => (typeof p === 'string' ? p : p.text)).join('') }
+/** The summary sentence with its chips, for the settings panel (rows are optional: without them mixed tables count as all their departments). */
+export function summaryOf(input: TcInput): { text: string; parts: (string | TcSummaryPart)[] } {
+  const c = tcConfig(input.cfg), ctx = makeCtx(input, c), r = rangeOf(c, ctx.now), plan = planTables(ctx, effectivePeriod(c, r))
+  const parts = summaryPartsCtx(ctx, plan)
+  return { parts, text: summaryText(parts) }
+}
