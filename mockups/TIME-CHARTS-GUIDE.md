@@ -370,7 +370,7 @@ The “Describe your chart” box reads the request with a fixed list of phrases
 These are the outputs of the mockup's own parser for the twelve spec sentences (seven from the first version, five for several tables), applied to a fresh chart with the demo's “Matching fields”. The page's self-test checks them, plus 16 sentences that once went wrong or test newer words (for example “takings last 7 days vs previous 7 days”, “takings from 10 Dec to 20 Dec”, “everything except gift vouchers” and “compare workshops, last year”), and shows “✓ Parser self-test: 28/28 passed”.
 - Dates and figures depend on today. These were worked out for **Friday 18 Dec 2026, 3pm**.
 - “A fresh chart” means the defaults, as after “Apply” on a new element. The builder tab opens on “Departments compared, weekly” instead, which keeps a few settings through “Apply” (for example “Department focused at first”: Classes, when the request names Classes); see “Apply resets the what settings” above.
-- Each JSON is the `config` part of what “Copy design” shows, without the keys that are the same in every example: `"dateField":"Sold"`, `"weekStart":"mon"`, `"partial":"mark"`, `"zeros":true`, `"maxLines":5`, `"viewerPeriod":true`, `"viewerCompare":true`, `"compareFocusOnly":true` and `"focus":null`.
+- Each JSON is the `config` part of what the **mockup's** “Copy design” shows (the builder writes the same settings in its own form, but accepts these as they are; see “The design-file route” below), without the keys that are the same in every example: `"dateField":"Sold"`, `"weekStart":"mon"`, `"partial":"mark"`, `"zeros":true`, `"maxLines":5`, `"viewerPeriod":true`, `"viewerCompare":true`, `"compareFocusOnly":true` and `"focus":null`.
 - `"tables":"ALL"` below stands for the list of all six table ids: `["class_bookings","workshop_tickets","open_studio_passes","event_tickets","gift_vouchers","old_ticket_sales"]`. The real JSON has the list.
 
 **1. “Ticket sales by department per week for the last 12 weeks, compared with the same weeks last year”**
@@ -488,84 +488,119 @@ To check another sentence without touching the chart, use the “Try it” box o
 
 ### The design-file route (the JSON config)
 
-“Copy design (for an AI or a design file)” shows the current settings in a read-only box (`textarea[data-chart-design="out"]`) and copies them to the clipboard when it can. It has the chart's `config` and, beside it, the app's shared **`fieldMap`** (“Matching fields”). The staff chart “Departments compared, weekly” as a whole element, **without** `fieldMap` (the usual way to paste one: the current “Matching fields” are kept):
+“Copy design (for an AI or a design file)” shows the current settings in a read-only box (`textarea[data-chart-design="out"]`) and copies them to the clipboard when it can. The text has the element's `type`, `title` and `config`, and the app's shared **`fieldMap`** (“Matching fields”) beside them.
+
+**The builder and the mockup write this text differently.** This section shows the builder's form. The builder's “Paste design” also accepts the mockup's `config` keys (`"tables"` as a list of table ids, a top-level `"departments"` list, `"dateField":"Sold"`, `"splitBy":"Department"`, `"weekStart":"mon"`), so the worked examples above paste once `"tables":"ALL"` is replaced by the real list of six table ids, as the note above them says. Left as `"ALL"`, they fail with “"tables" must be a list of tables from “Matching fields”: …”. It does **not** accept the mockup's `fieldMap`: the mockup wrote `tables` as an object keyed by table id. Pasting that gives “Matching fields: "fieldMap" needs "common" (a list) and "tables" (a list).” and changes nothing.
+
+**Start from your own app's text.** Click “Copy design” on any chart of the app first and work from what it shows. A real app's tables have their database ids, not the demo's readable names: on NocoDB generated ones such as `m3x9…`, on Postgres the table name. Tables outside the app's default database also have a `connectionId`.
+
+**A chart's design.** This is the staff chart “Departments compared, weekly” from the demo, as the builder shows it, **without** `fieldMap`. Leaving `fieldMap` out is the usual way to paste a chart, because the current “Matching fields” are then kept:
 
 ```json
 { "type": "timechart", "title": "Departments compared, weekly",
-  "config": { "tables": ["class_bookings", "workshop_tickets", "open_studio_passes", "event_tickets", "gift_vouchers"],
-    "departments": null, "measure": { "agg": "sum", "common": "money" }, "dateField": "Sold", "range": "last12w", "from": null, "to": null,
-    "period": "week", "periodAuto": false, "splitBy": "Department", "lines": "overlay", "totalLine": false,
-    "showAs": "amount", "compare": "lastYear", "compareFocusOnly": true, "focus": "Classes", "compareStyle": "dashed",
-    "chartType": "line", "weekStart": "mon", "partial": "mark", "cumulative": false, "zeros": true, "maxLines": 5,
-    "viewerPeriod": true, "viewerCompare": true } }
+  "config": {
+    "sources": [ { "id": "class_bookings", "tableId": "class_bookings" }, { "id": "workshop_tickets", "tableId": "workshop_tickets" },
+      { "id": "open_studio_passes", "tableId": "open_studio_passes" }, { "id": "event_tickets", "tableId": "event_tickets" },
+      { "id": "gift_vouchers", "tableId": "gift_vouchers" } ],
+    "measure": { "agg": "sum", "common": "money" }, "dateField": "sale", "range": "last12w", "period": "week", "periodAuto": false,
+    "splitBy": "department", "lines": "overlay", "totalLine": false, "showAs": "amount", "compare": "lastYear", "compareFocusOnly": true,
+    "focus": "Classes", "compareStyle": "dashed", "chartType": "line", "weekStart": 1, "partial": "mark", "cumulative": false,
+    "zeros": true, "maxLines": 5, "viewerPeriod": true, "viewerCompare": true, "viewerLines": true } }
 ```
 
-**The shape of `fieldMap` — for reading only, do not paste this.** It is shortened to two tables; a pasted `fieldMap` must list **all six**, or it is refused (“Matching fields: "tables" must list every table of the app; missing: …”).
+This chart leaves out the old-system table. To add a mixed table (one with a Department field) limited to some departments, add a source with a `departments` list: `{ "id": "old_ticket_sales", "tableId": "old_ticket_sales", "departments": ["Classes", "Workshops"] }`. An `id` is any short text that is unique in the chart. A source of a table outside the default database also carries its `"connectionId"`: keep it exactly as “Copy design” shows it, and don't add one where it shows none.
+
+**The shape of `fieldMap` (“Matching fields”), for reading.** This is the demo's map, shortened to three of its six tables. “Copy design” also shows `"builtIn": true` on the five starter fields; it is ignored when pasted. Don't paste it as it is: a pasted `fieldMap` replaces the whole map, so it has to list **every** table of the app (see “Using a design”, step 4).
 
 ```json
-{ "common": [ { "id": "date", "name": "Sale date", "kind": "date", "required": true },
-    { "id": "money", "name": "Money taken", "kind": "money" },
-    { "id": "tickets", "name": "Tickets / places", "kind": "number" },
-    { "id": "channel", "name": "Channel", "kind": "choice", "values": ["Online", "Desk"] },
-    { "id": "department", "name": "Department", "kind": "label" } ],
-  "tables": {
-    "workshop_tickets": { "date": { "field": "Sold at" }, "money": { "price": "Ticket price", "quantity": "Quantity" },
-      "tickets": { "field": "Quantity" }, "channel": { "field": "Channel", "values": { "Online": "Online", "Desk": "Desk" } },
-      "department": { "name": "Workshops", "color": "orange" } },
-    "gift_vouchers": { "date": { "field": "Issued" }, "money": { "field": "Value", "cents": true, "guessed": true },
-      "tickets": null, "channel": { "field": "Sold by", "values": { "Online": "Online", "Desk": "Desk" } },
-      "department": { "name": "Gift vouchers", "color": "pink" } } } }
+{ "common": [
+    { "key": "date", "label": "Sale date", "kind": "date" },
+    { "key": "money", "label": "Money taken", "kind": "money" },
+    { "key": "tickets", "label": "Tickets / places", "kind": "number" },
+    { "key": "channel", "label": "Channel", "kind": "choice", "values": ["Online", "Desk"] },
+    { "key": "department", "label": "Department", "kind": "label" } ],
+  "tables": [
+    { "tableId": "workshop_tickets", "title": "Workshop tickets", "name": "Workshops", "color": "#e8590c", "createdField": "CreatedAt", "confirmed": true,
+      "cells": {
+        "date": { "how": "field", "field": "Sold at" },
+        "money": { "how": "calc", "field": "Ticket price", "qty": "Quantity" },
+        "tickets": { "how": "field", "field": "Quantity" },
+        "channel": { "how": "field", "field": "Channel", "values": { "Online": "Online", "Desk": "Desk" } } } },
+    { "tableId": "gift_vouchers", "title": "Gift vouchers", "name": "Gift vouchers", "color": "#c2255c", "createdField": "CreatedAt",
+      "cells": {
+        "date": { "how": "field", "field": "Issued" },
+        "money": { "how": "field", "field": "Value", "cents": true, "guessed": true },
+        "tickets": { "how": "none" },
+        "channel": { "how": "field", "field": "Sold by", "values": { "Online": "Online", "Desk": "Desk" } } } },
+    { "tableId": "old_ticket_sales", "title": "All ticket sales (old system)", "name": "All ticket sales (old system)", "color": "#7b8496",
+      "deptField": "Department", "createdField": "CreatedAt", "confirmed": true,
+      "cells": {
+        "date": { "how": "field", "field": "Sold" },
+        "money": { "how": "field", "field": "Amount" },
+        "tickets": { "how": "field", "field": "Tickets" } } } ] }
 ```
 
 **Allowed values in `config`:**
 
 | Key | Values |
 | --- | --- |
-| `tables` | a list of table ids that are in the field map: `class_bookings`, `workshop_tickets`, `open_studio_passes`, `event_tickets`, `gift_vouchers`, `old_ticket_sales`. Left out: every table with a Sale date matched |
-| `departments` | `null` (every department), or a list of department names, for example `["Classes","Workshops"]`. It limits **only** tables with a Department field (the old-system table); a whole-department table is chosen in `tables`. Names are matched without regard to case |
-| `measure` | `{"agg":"sum","common":"money"}`, `{"agg":"sum","common":"tickets"}`, `{"agg":"count"}` or `{"agg":"avg","common":"money"}`, or `{"agg":"sum","common":"<id>"}` for an added common field |
-| `dateField` | `Sold` (the matched Sale date), `Created` |
-| `range` | `today`, `last7`, `last30`, `thisWeek`, `last12w`, `thisMonth`, `lastMonth`, `last3m`, `thisYear`, `last12m`, `custom` (`from`/`to` as `YYYY-MM-DD`, else `null`) |
+| `sources` | a list of `{ "id", "tableId", "connectionId", "departments" }`. `tableId` (with `connectionId` for a table outside the default database) must be a table in “Matching fields”. `id` is optional (one is made). `departments` is optional and only matters for a table with a Department field: a list of department names, matched without regard to case. Left out: every table in “Matching fields” that has a `date` cell (a table whose `date` is `{ "how": "none" }` is included too, and the chart then leaves it out with the note “… left out: its Sale date isn't matched yet”). The mockup's `"tables": ["<table id>", …]` and a top-level `"departments": [...]` (given to every table with a Department field) are still accepted |
+| `measure` | `{"agg":"sum","common":"money"}`, `{"agg":"sum","common":"tickets"}`, `{"agg":"count"}` or `{"agg":"avg","common":"money"}`, or `{"agg":"sum","common":"<key>"}` for an added common field of kind `money` or `number` (not `choice`). `avg` works only with `money` |
+| `dateField` | `sale` (the matched Sale date) or `created` (the mockup's `Sold` and `Created` are also accepted) |
+| `range` | `today`, `last7`, `last30`, `thisWeek`, `last12w`, `thisMonth`, `lastMonth`, `last3m`, `thisYear`, `last12m`, `custom` (then `from` and `to` are needed, as `YYYY-MM-DD`) |
 | `period` | `hour`, `day`, `week`, `month`, `quarter`, `year`, `weekday`, `hourOfDay` |
-| `splitBy` | `none`, `Department`, `Channel`, or `field:<field name>` for a field of the one table in `tables` |
+| `splitBy` | `none`, `department`, `channel` (or the key of an added choice field), or `field:<field name>` for a field of the one table in `sources` (`Department` and `Channel` are also accepted) |
 | `lines` | `overlay`, `small`, `auto` |
 | `showAs` | `amount`, `share`, `index` |
 | `compare` | `none`, `prev`, `lastYear`, `both` |
 | `focus` | a department name, or `null` |
 | `compareStyle` | `dashed`, `dotted`, `faded` |
 | `chartType` | `auto`, `line`, `bars`, `stacked`, `table` |
-| `weekStart` | `mon`, `sun` |
+| `weekStart` | `1` (Monday) or `0` (Sunday) (`"mon"` and `"sun"` are also accepted) |
 | `partial` | `mark`, `hide`, `normal` |
-| `maxLines` | the numbers 3, 5 or 8 |
-| `periodAuto`, `totalLine`, `compareFocusOnly`, `cumulative`, `zeros`, `viewerPeriod`, `viewerCompare` | `true` or `false` |
+| `maxLines` | a whole number from 2 to 12 (the panel offers 3, 5 and 8) |
+| `refreshSec` | `30`, `60` or `300` (“Live updates”: a check every 30 s, 1 minute or 5 minutes), or `null` for instant updates |
+| `describe` | the text of “Describe your chart” (optional; see “Using a design”, step 6) |
+| `periodAuto`, `totalLine`, `compareFocusOnly`, `cumulative`, `zeros`, `viewerPeriod`, `viewerCompare`, `viewerLines` | `true` or `false` |
 
 **Allowed values in `fieldMap`:**
-- `common`: the five starter fields must stay, with their `id` and `kind` (`date`, `money`, `tickets` (kind `number`), `channel` (kind `choice`), `department` (kind `label`)). Their `name` may change. Added fields need an `id`, a `name` and `kind` `money` or `number`.
-- `tables`: one object per table id; one cell per common field id. `null` means “Not in this table”. `"guessed": true` marks “Guessed — check”.
-  - date: `{"field": "<date, date-and-time or text field>"}`, plus `"format"` (`DD/MM/YYYY HH:MM`, `YYYY-MM-DD` or `MM/DD/YYYY`) for a text field
-  - money or number: `{"field": "<field>"}` with optional `"cents": true` · `{"price": "<field>", "quantity": "<field>"}` · `{"each": true}` (numbers only: count each row as 1)
-  - choice: `{"field": "<field>", "values": {"<value in the table>": "Online" | "Desk" | "Other"}}`
-  - label: `{"name": "<department>", "color": "blue" | "orange" | "green" | "purple" | "pink" | "teal"}` or `{"field": "<field>"}`
+- `common` is a list. The five starter fields always stay, with their `key` and `kind`: `date` (kind `date`), `money` (`money`), `tickets` (`number`), `channel` (`choice`), `department` (`label`). Their `label` may change, and so may the channel's `values`. An added field needs a `key` (letters, numbers, `_` or `-`), a `label` and a `kind` of `money`, `number` or `choice`; a `choice` also needs `values`.
+- `tables` is a list, one object per table:
+  - `tableId`, plus `connectionId` for a table outside the default database, exactly as “Copy design” shows them;
+  - `title`, the table's own name;
+  - `name`, its department, and `color`, a colour written `#rrggbb`. The six colours of the panel are Blue `#166ee1`, Orange `#e8590c`, Green `#2f9e44`, Purple `#7048e8`, Pink `#c2255c` and Teal `#0c8599`;
+  - `deptField`: the field the departments come from, for a mixed table. Its departments' colours go in `deptColors`, `{ "<department>": "#rrggbb" }`;
+  - `createdField`: the table's Created field (used when `dateField` is `created`);
+  - `confirmed`: `true` once “Looks right” was clicked for the table;
+  - `cells`: one entry per common field `key`.
+- A cell is one of these:
+  - a field: `{ "how": "field", "field": "<field>" }`
+    - for a date written as text, add `"format"`: `dmy` (DD/MM/YYYY HH:MM), `ymd` (YYYY-MM-DD) or `mdy` (MM/DD/YYYY);
+    - for money stored in cents, add `"cents": true`;
+    - for a choice, add `"values": { "<value in the table>": "Online" | "Desk" | … }`.
+  - price × quantity (money only): `{ "how": "calc", "field": "<price field>", "qty": "<quantity field>" }`
+  - count each row as 1 (numbers only): `{ "how": "each" }`
+  - “Not in this table”: `{ "how": "none" }`, or leave the cell out.
+  - Any cell can add `"guessed": true`, which shows it as “Guessed — check”.
 
 **Using a design:**
 1. Paste it into “Paste design” (`textarea[data-chart-design="in"]`) and click “Use this design”.
-2. It worked only if `p[data-design-err]` is hidden and `[data-design-status]` reads “Design applied…” (“Design applied, and Matching fields replaced…” when it had a `fieldMap`). If something is wrong, the reasons appear in `p[data-design-err]` and nothing changes. Some examples:
-   - unknown keys (“Unknown setting "colour".”)
-   - a string `"5"` for `maxLines`
+2. It worked only if there is no `p[data-design-err]` and `[data-design-status]` reads “Design applied…” (“Design applied, and Matching fields replaced…” when its `fieldMap` differed from the current one). If something is wrong, the reasons appear in `p[data-design-err]` and nothing changes. Some examples:
+   - unknown keys inside `config` (“Unknown setting "colour".”). Only keys inside `config` are checked: beside `config`, only `type`, `title` and `fieldMap` are read, and any other key there (a misspelled `"fieldmap"`, say) is ignored without an error. When you paste a `fieldMap`, confirm the status says “…and Matching fields replaced”
+   - a string `"5"` for `maxLines`, or a number outside 2–12
+   - `refreshSec` other than 30, 60, 300 or `null`
    - the old `{"agg":"sum","field":"Amount"}` measure
-   - a table id that isn't in the map
+   - a table in `sources` that isn't in “Matching fields” (when the design has its own `fieldMap`, a table that isn't in that `fieldMap`: the current one is not looked at)
    - `stacked` together with a comparison, `"showAs":"index"` or an average
-   - a department name in `departments` that no table has
    - `custom` without `from`/`to`
-   - in `fieldMap`: a table of the app missing from `tables`, `"cents": "yes"`, a missing starter field, an added field of kind `choice`, or a colour that isn't in the list (each starts with “Matching fields: ”)
-3. Missing keys get the defaults. Paste only `config` and the Title you typed is kept; paste the whole element and its `"title"` is used.
-4. **Leave `fieldMap` out to keep the current one.** A pasted `fieldMap` replaces “Matching fields” for every chart in the app. Paste one only when the owner asked for it; it must list **every** table. If a design can't be applied for any other reason, nothing changes and `p[data-design-err]` says “That design could not be applied, so nothing was changed.”
-5. It also clears the old “Describe your chart” result (status line, amber boxes), which no longer applies.
-6. “Undo apply” puts the old settings (and the old “Matching fields”) back.
+   - in `fieldMap`: `common` or `tables` that isn't a list (the mockup's form), a table with no `tableId`, a common field with no `key`, or a `kind` that isn't one of the five (each starts with “Matching fields: ”)
+3. **Some mistakes in `fieldMap` are not reported; they are quietly repaired.** A cell with a `how` it doesn't know, `"cents": "yes"` (only `true` counts), an unknown `format`, a colour not written `#rrggbb` (a panel colour is given instead), an added field of kind `date` or `label`, and a cell for a common field that doesn't exist are all dropped or reset. After pasting a `fieldMap`, open “Matching fields…” and check it.
+4. **Leave `fieldMap` out to keep the current one.** A pasted `fieldMap` replaces “Matching fields” for **every chart in the app**, and it is not checked against the app's tables: a table left out of it disappears from “Matching fields”, with its matched fields, department and colour. Nothing warns when you paste. Afterwards every chart that reads it shows “\<table\> left out: it isn't in “Matching fields…” yet” in `[data-chart-leftout-list]`, and lists it under “Tables in this chart” with “Guess its fields”, which guesses its fields again from scratch. Paste one only when the owner asked for it, start from “Copy design”, and keep every table. Pasting the same map back changes nothing.
+5. Missing `config` keys get the defaults. Paste only `config` and the Title you typed is kept; paste the whole element and its `"title"` is used.
+6. It also clears the old “Describe your chart” result (status line, amber boxes), which no longer applies. The text in the box is not changed: a pasted `describe` shows there only after the element is selected again, and clicking into the box and out again writes its old text back.
+7. “Undo apply” (`[data-chart-action="undo"]`) puts back the settings, Title and “Matching fields” from just before the paste. It keeps one step only: a later “Apply”, Quick start card, “Matching fields…” → “Done” or “+ Add a table” replaces it, and settings changed by hand after the paste are undone too. After Undo the status still reads “Design applied…”, so check the settings themselves.
 
-**In the real builder:**
-- The block would sit in a page's `blocks` list in an app design file (AIRTABLE-BUILD-GUIDE.md, Part D, Route 2), with `"span": 12`. The field map would sit once at the app level, not in each block (see Part 4).
-- A builder that doesn't know `timechart` yet keeps the block when it imports and saves. It shows the block as “Unknown element” and does not draw it.
+**In an app design file.** The element sits in a page's `blocks` list (AIRTABLE-BUILD-GUIDE.md, Part D, Route 2) as `{ "type": "timechart", "title": …, "span": 12, "config": { "timechart": { …the config above… } } }`. The field map sits once at the app level, as `layout.fieldMap`, not in each block. Write a file in the builder's form only (`sources`, with `departments` on each source): the mockup's `"tables"` and a top-level `"departments"` are understood only by “Paste design”, and in a file they are dropped, so the chart has no tables. Nothing in a file is checked, so a wrong value quietly becomes the default. Safest: paste the config into “Paste design” on a test chart, then take it from “Copy design”. A builder that doesn't know `timechart` yet keeps the block when it imports and saves; it shows the block as “Unknown element” and does not draw it.
 
 ### Gotchas
 
@@ -612,7 +647,7 @@ To check another sentence without touching the chart, use the “Try it” box o
 
 | What | Selector |
 | --- | --- |
-| Settings | `[data-chart-setting="title|tables|describe|measure|dateField|range|from|to|period|periodAuto|splitBy|lines|totalLine|showAs|compare|compareFocusOnly|focus|compareStyle|chartType|weekStart|partial|cumulative|zeros|maxLines|viewerPeriod|viewerCompare"]` |
+| Settings | `[data-chart-setting="title|tables|describe|measure|dateField|range|from|to|period|periodAuto|splitBy|lines|totalLine|showAs|compare|compareFocusOnly|focus|compareStyle|chartType|weekStart|partial|cumulative|zeros|maxLines|viewerPeriod|viewerCompare|viewerLines|refreshSec"]` (the last two are builder only) |
 | Radio groups | the `<fieldset>` carries the hook; each radio is `fieldset[data-chart-setting="<key>"] input[data-value="<value>"]` (`period`, `lines`, `showAs`, `compare`, `compareStyle`, `chartType`). In the builder the radios' `name` is `tc-<element id>-<key>`, so don't select by `name` |
 | Tables in this chart | `[data-tables-list] input[data-value="<tableId>"]` (in the builder `value` is `<connection>|<tableId>`), row counts `[data-count="<tableId>"]`, departments under a mixed table `[data-tables-depts="<tableId>"] input[data-chart-dept="<department>"]` (aria-label “\<department\> from \<table\>”), notes `[data-chart-leftout-list] li` |
 | Actions | `[data-chart-action="apply|undo|tables-all|tables-none|fieldmap|copy-design|use-design|try"]` |
@@ -751,7 +786,7 @@ The real element ports the mockup's core (maths, field map, parser, demo data) t
 - “Let staff pick which departments to show” (`viewerLines`), next to the other staff switches.
 - “Guess its fields”: shown under a ticked table that isn't in “Matching fields” yet. “+ Add a table” does the same for a new table.
 - The Title box is the builder's usual one at the top of the panel, with `data-chart-setting="title"` and the accessible name “Title”.
-- In the JSON, the date field is `dateField: 'sale' | 'created'` (“Date field”), `measure` is `{ "agg": "sum", "common": "money" }` (the mockup's `"sum:money"`), `splitBy` is `"department"` or a common field's key, `weekStart` is `1` (Monday) or `0` (Sunday), and `sources` replaces `tables`. “Paste design” still accepts the mockup's `tables` list and a top-level `departments` list.
+- In the JSON, the date field is `dateField: 'sale' | 'created'` (“Date field”), `measure` is `{ "agg": "sum", "common": "money" }` (the mockup's `"sum:money"`), `splitBy` is `"department"` or a common field's key, `weekStart` is `1` (Monday) or `0` (Sunday), and `sources` replaces `tables`. “Paste design” still accepts the mockup's `tables` list and a top-level `departments` list, but not the mockup's `fieldMap`, which has a different form (Part 3, “The design-file route”, shows the builder's).
 
 **Hooks that differ in the builder.** Most hooks are the mockup's, but these are not (Part 3 gives both forms):
 - The chart card: `[data-chart-card="<element id>"]`, not `"builder"`. The selected element is `section.block.sel` (its `data-block` is the same id), so use `section.block.sel [data-chart-card]`.

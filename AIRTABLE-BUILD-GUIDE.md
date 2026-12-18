@@ -512,7 +512,8 @@ Then read the window: it lists the app with a tick box and an editable name, “
 **Rules that keep the import from blanking the builder** (each was tested):
 
 - `pages[].blocks[]` is required on every page; every block has `id`, `type`, `title`, `span` (2–12), `config` (an object; `{}` is fine for grid/kanban/gallery/number/bar/text/divider). A page's `group` is its side-bar section.
-- `type` is one of `grid kanban gallery number bar text button divider calendar supersum review form`. An unknown type is kept but shown as a placeholder.
+- `type` is one of `grid kanban gallery number bar text button divider calendar supersum review form timeline notes timechart`. An unknown type is kept but shown as a placeholder.
+- Chart over time: `config.timechart.sources` is a list of `{ id, tableId, connectionId?, departments? }`, and the app's “Matching fields” go once in `layout.fieldMap` (see `mockups/TIME-CHARTS-GUIDE.md`, Part 3, “The design-file route”, for both forms). Both are remapped on import like other tables.
 - Calendar: `config.calendar.sources` **must be an array**, and every source **must have** `fill`, `border` and `text` objects each with a `mode` (`fixed` + `color`, `field` + `field`, `option` + `field` + `map`, `same` for border, `auto` for text, `none`). Missing → blank screen when the element is selected.
 - Record review: `config.review.sources` must be an array (badges optional).
 - Super sum: `config.supersum.figures` must be an array (`mode: "code"` + `code`, or `mode: "builder"` + `terms`).
