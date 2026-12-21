@@ -15,6 +15,7 @@ import { go as routerGo, Link } from './router'
 import { cssVarsFor, fontLinkFor, logoSrc, themeClass } from './theme'
 import type { AppLayout, Filter, NcRecord } from './types'
 import './css/theme.css'
+import { shownBlocks } from './page-layout-core'
 
 export const DEFAULT_COLOR = '#166ee1'
 export const DEFAULT_ICON = '📋'
@@ -101,7 +102,7 @@ export function AppFrame({ layout, pageId, onPage, pageTo, actions, footer, appI
         ) : (
           <div className="view-canvas">
             {page?.blocks.length === 0 && <div className="empty big">This page is empty.</div>}
-            {page?.blocks.map((b) => (
+            {page && shownBlocks(page.blocks).map((b) => (
               <LiveBlock key={(page?.id ?? '') + ':' + b.id} block={b} pageName={page.name} popupViews={layout.popupViews ?? []} onRows={onRows} getRows={getRows} />
             ))}
           </div>

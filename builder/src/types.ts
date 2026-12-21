@@ -247,6 +247,7 @@ export interface BlockConfig {
   actions?: ActionButton[]   // n8n automation buttons
   actionsPos?: 'first' | 'last'   // grid: where the Actions column sits (default last)
   recordViewId?: string      // use a saved popup view (AppLayout.popupViews) instead of `record`
+  height?: number            // px: board, gallery, timeline, bar chart (scroll inside), calendar (day height), chart over time (drawing). See height-core.ts
   refreshSec?: number        // live updates: undefined = instant (the server tells us; its rate is set per connection), a number = check that often, 0 = off
   button?: ActionButton      // 'button' block: the page-level button
   align?: 'left' | 'center' | 'right'   // 'button' block alignment
@@ -470,6 +471,7 @@ export interface Block {
   type: BlockType
   title: string
   span: number               // 1..12 columns
+  newRow?: boolean           // starts a new row on the page (drawn from column 1), so the rows arranged by drag and drop stay put
   tableId?: string
   viewId?: string            // optional NocoDB view: inherits that view's own filters/sorts
   config: BlockConfig

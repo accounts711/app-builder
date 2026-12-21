@@ -50,3 +50,7 @@
   .tl-head .tl-d span { display: none; }
   .tl-span { padding: 0 4px; }
 }
+
+/* a height set in the panel: the rows scroll, the days stay at the top */
+.tl-body.fixed-h { overflow: auto; }
+.tl-body.fixed-h .tl-head { position: sticky; top: 0; z-index: 3; }

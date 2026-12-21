@@ -1,6 +1,7 @@
 import { useMemo, useState } from 'react'
 import type { CSSProperties } from 'react'
 import { buildEntries, dayKey, isWeekend, layoutRows, rangeLabel, startOfDay, textOn, tooltipOf, weekdayName, windowFor } from './timeline-core'
+import { heightPx } from './height-core'
 import type { Block, ColumnMeta, NcRecord } from './types'
 import './css/timeline.css'
 
@@ -38,7 +39,7 @@ export function TimelineBlock({ block, rows, columns, onOpen }: { block: Block; 
         <small className="tl-count">{entries.length} record{entries.length === 1 ? '' : 's'}</small>
       </div>
 
-      <div className={'tl-body' + (grouped ? ' grouped' : '')}>
+      <div className={'tl-body' + (grouped ? ' grouped' : '') + (heightPx(block) ? ' fixed-h' : '')} style={heightPx(block) ? { height: heightPx(block) } : undefined}>
         <div className="tl-head">
           {grouped && <div className="tl-corner">{cfg.groupField}</div>}
           <div className="tl-days">

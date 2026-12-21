@@ -7,6 +7,7 @@ import { ConnContext } from './attachments'
 import { addDays, buildEntries, CAL_PALETTE, cleanColor, dayKey, groupByDay, startOfDay, timeLabel } from './calendar'
 import type { Entry } from './calendar'
 import { canHide, displayName, perDay, startsHidden } from './calendar-core'
+import { heightOf } from './height-core'
 import { cellText, showText } from './data'
 import { ActionCtx, canEditBlock, EditCtx, makeEditApi, sourceAsBlock } from './editing'
 import { startLive } from './live'
@@ -316,7 +317,7 @@ export function CalendarBlock({ block, popupViews }: { block: Block; popupViews:
           })}
         </div>
       ) : (
-        <div className="cal-grid" style={{ gridTemplateColumns: `repeat(${cols}, minmax(0, 1fr))` }}>
+        <div className="cal-grid" style={{ gridTemplateColumns: `repeat(${cols}, minmax(0, 1fr))`, ...(heightOf(block).value ? { ['--cal-day-h' as string]: `${heightOf(block).value}px` } : {}) }}>
           {weekdayNames.map((n, i) => <div key={i} className="cal-wd">{n}</div>)}
           {days.map(dayCell)}
         </div>

@@ -113,8 +113,6 @@ export function GridInspector({ block, columns, onChange }: {
           </label>
           <label>Font size<input type="number" min={10} max={24} value={s.fontSize ?? ''} onChange={(e) => setS({ fontSize: e.target.value ? +e.target.value : undefined })} /></label>
           <label>Corner radius<input type="number" min={0} max={32} value={s.radius ?? ''} onChange={(e) => setS({ radius: e.target.value ? +e.target.value : undefined })} /></label>
-          <label className="check"><input type="checkbox" checked={!!s.fillHeight} onChange={(e) => setS({ fillHeight: e.target.checked || undefined })} />Fill the screen height (for a page that is just this list)</label>
-          {!s.fillHeight && <label>Max height (px)<input type="number" min={120} value={s.maxHeight ?? ''} placeholder="360" onChange={(e) => setS({ maxHeight: e.target.value ? +e.target.value : undefined })} /></label>}
           <label>Rows per page (0 = all)<input type="number" min={0} value={s.pageSize ?? 0} onChange={(e) => setS({ pageSize: +e.target.value })} /></label>
           {([['striped', 'Striped rows'], ['showRowNumbers', 'Row numbers'], ['search', 'Search box'], ['freezeFirst', 'Freeze first column (stays put when scrolling sideways)']] as const).map(([k, l]) => (
             <label key={k} className="check"><input type="checkbox" checked={!!s[k]} onChange={(e) => setS({ [k]: e.target.checked })} />{l}</label>

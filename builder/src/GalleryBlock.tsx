@@ -4,6 +4,7 @@ import { BulkBar, BulkHead, CardTick, useSelection } from './BulkBar'
 import { groupRows } from './data'
 import type { EditApi } from './editing'
 import { CardButtons, CardLines, GroupLabel, cardTitle } from './KanbanBlock'
+import { heightPx } from './height-core'
 import { sectionOrder, toggled } from './kanban-core'
 import type { Block, ColumnMeta, NcRecord } from './types'
 import './css/boards.css'
@@ -64,7 +65,7 @@ export function GalleryBlock({ block, rows, columns, onOpen }: {
   return (
     <div className="board">
       {bulk && <BulkHead total={shown.length} picked={picked} onAll={() => sel.setAll(shown.map((r) => r[keyField!]))} onNone={sel.clear} />}
-      {body}
+      {heightPx(block) ? <div className="fixed-h-scroll" style={{ height: heightPx(block) }}>{body}</div> : body}
       {bulk && <BulkBar block={block} rows={shown} selected={sel.set} keyField={keyField!} onClear={sel.clear} />}
     </div>
   )

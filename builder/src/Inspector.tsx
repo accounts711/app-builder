@@ -19,6 +19,7 @@ import { GalleryInspector, KanbanInspector } from './KanbanInspector'
 import { TextInspector } from './TextInspector'
 import { TileInspector } from './TileInspector'
 import { GridInspector } from './GridInspector'
+import { HEIGHTS, heightOf, withFill, withHeight } from './height-core'
 import { RecordInspector } from './RecordView'
 import { BLOCK_LABELS, isKnownBlockType } from './types'
 import type { Agg, Block, BlockConfig, ColumnMeta, NcRecord, PopupView, TableMeta, ViewMeta } from './types'
@@ -94,6 +95,7 @@ function KnownInspector({ block, tables, columns, views, siblings, pages, popupV
       <label>Width: {block.span}/12
         <input type="range" min={2} max={12} value={block.span} onChange={(e) => set({ span: +e.target.value })} />
       </label>
+      <HeightControl block={block} onChange={onChange} />
 
       {block.type === 'divider' ? (
         <small className="hint">A line that separates sections. Use Custom CSS below to restyle it.</small>
@@ -231,6 +233,36 @@ function KnownInspector({ block, tables, columns, views, siblings, pages, popupV
             onChange={(e) => setC({ css: e.target.value || undefined })} />
         </div>
       </details>
+    </div>
+  )
+}
+
+/** The height slider under "Width", for elements that have one (height-core.ts says which, and what it does for each). */
+function HeightControl({ block, onChange }: { block: Block; onChange: (b: Block) => void }) {
+  const spec = HEIGHTS[block.type]
+  if (!spec) return null
+  const { value, fill } = heightOf(block)
+  const shown = value ?? spec.def
+  const auto = shown === undefined
+  return (
+    <div className="height-ctl" data-height-control={block.type}>
+      {spec.fill && (
+        <label className="check"><input type="checkbox" checked={fill} onChange={(e) => onChange(withFill(block, e.target.checked))} />Fill the screen height (a page that is just this element)</label>
+      )}
+      {!fill && (
+        <>
+          <label>{spec.label}: {auto ? 'Automatic' : `${shown}px`}{value === undefined && !auto ? ' (standard)' : ''}
+            <input type="range" min={spec.min} max={spec.max} step={spec.step} aria-label={spec.label}
+              value={Math.max(spec.min, Math.min(spec.max, shown ?? Math.round((spec.min + spec.max) / 2 / spec.step) * spec.step))}
+              className={auto ? 'auto' : undefined}
+              onChange={(e) => onChange(withHeight(block, +e.target.value))} />
+          </label>
+          <span className="height-row">
+            <small className="hint">{spec.hint}</small>
+            {value !== undefined && <button type="button" className="linkbtn" onClick={() => onChange(withHeight(block, undefined))}>{spec.def === undefined ? 'Automatic' : 'Standard'}</button>}
+          </span>
+        </>
+      )}
     </div>
   )
 }

@@ -13,6 +13,7 @@ import { Inspector } from './Inspector'
 import { PortalFrame } from './PortalFrame'
 import { PortalInspector } from './PortalInspector'
 import { LiveBlock } from './LiveBlock'
+import { dropBlock, moveBlock, removeBlock } from './page-layout-core'
 import { cleanGroup, groupKey, groupNames, moveGroup, movePage, navItems, placePage, renameGroup, setGroup } from './nav-core'
 import { NavGroup, useFolded } from './NavGroup'
 import { getColumns, listTables, listViews } from './nocodb'
@@ -137,11 +138,7 @@ export function Builder({ appId }: { appId: number | 'new' }) {
     const b = newBlock(type, tables[0]?.id)
     editBlocks((bs) => [...bs, b]); setSelId(b.id)
   }
-  const move = (id: string, d: -1 | 1) => editBlocks((bs) => {
-    const i = bs.findIndex((b) => b.id === id), j = i + d
-    if (j < 0 || j >= bs.length) return bs
-    const c = [...bs]; [c[i], c[j]] = [c[j], c[i]]; return c
-  })
+  const move = (id: string, d: -1 | 1) => editBlocks((bs) => moveBlock(bs, id, d))
   const addPage = (name: string, blocks: Block[], portal?: PortalConfig) => {
     const p: Page = { id: uid(), name, blocks, ...(portal ? { portal } : {}) }
     edit((ps) => [...ps, p]); setPageId(p.id); setSelId(undefined)
@@ -349,7 +346,7 @@ export function Builder({ appId }: { appId: number | 'new' }) {
               </div>
             ) : (
               <>
-              <div className="view-canvas editing">
+              <div className="view-canvas editing" onDragOver={(e) => e.preventDefault()} onDrop={(e) => { e.preventDefault(); setDragId(undefined) }}>
                 {page.blocks.length === 0 && <div className="empty big">This page is empty.<br />Use “+ Add element” at the bottom left to start.</div>}
                 {page.blocks.map((b) => (
                   <LiveBlock key={b.id} block={b} pageName={page.name} popupViews={popupViews} onRows={onRows} getRows={getRows}
@@ -359,18 +356,17 @@ export function Builder({ appId }: { appId: number | 'new' }) {
                       onMove: (d) => move(b.id, d),
                       onDragStart: () => setDragId(b.id),
                       onDragEnd: () => setDragId(undefined),
-                      // only an element dragged by its header on this page moves; other drops (a picture, text, a file) do nothing
-                      onDropOn: () => {
+                      dropTarget: !!dragId && dragId !== b.id,
+                      // only an element dragged by its header on this page moves; other drops (a picture, text, a file) do nothing.
+                      // On another element's left or right edge it goes beside it (sharing its row); on its top or bottom half, into a row
+                      // of its own above or below that row (page-layout-core.ts).
+                      onDropOn: (side) => {
                         const id = dragId
                         setDragId(undefined)
                         if (!id || id === b.id) return
-                        editBlocks((bs) => {
-                          const from = bs.findIndex((x) => x.id === id), to = bs.findIndex((x) => x.id === b.id)
-                          if (from < 0 || to < 0) return bs
-                          const n = [...bs]; const [m] = n.splice(from, 1); n.splice(to, 0, m); return n
-                        })
+                        editBlocks((bs) => dropBlock(bs, id, b.id, side))
                       },
-                      onDelete: () => { editBlocks((bs) => bs.filter((x) => x.id !== b.id)); setSelId(undefined) },
+                      onDelete: () => { editBlocks((bs) => removeBlock(bs, b.id)); setSelId(undefined) },
                     }} />
                 ))}
               </div>
@@ -393,7 +389,7 @@ export function Builder({ appId }: { appId: number | 'new' }) {
                 <div className="props-empty">
                   <h3>Properties</h3>
                   <p className="hint">Select an element on the page to change its table, fields, filters and look.</p>
-                  <p className="hint">Drag an element by its handle to reorder it. Use <b>Preview</b> to see it as your team will.</p>
+                  <p className="hint">Drag an element by its handle (⋮⋮). Drop it on the left or right edge of another element to put the two side by side, or on its top or bottom half to put it above or below. Use <b>Preview</b> to see it as your team will.</p>
                 </div>
               )}
           </aside>

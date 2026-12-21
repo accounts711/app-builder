@@ -69,7 +69,13 @@ fieldset { border: 1px solid var(--line); border-radius: 6px; max-height: 180px;
 legend { color: var(--mute); font-size: 12px; }
 
 /* --- grid inspector, modal, pager --- */
-.block.over { outline: 2px dashed var(--accent); }
+.block.over { outline: 2px dashed color-mix(in srgb, var(--accent) 55%, transparent); }
+/* where a dragged element will land: a thick bar on the edge it goes to (beside = left/right, own row = top/bottom) */
+.block.over::after { content: ''; position: absolute; z-index: 5; background: var(--accent); border-radius: 3px; pointer-events: none; box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent) 25%, transparent); }
+.block.drop-left::after { left: -8px; top: 0; bottom: 0; width: 5px; }
+.block.drop-right::after { right: -8px; top: 0; bottom: 0; width: 5px; }
+.block.drop-above::after { top: -8px; left: 0; right: 0; height: 5px; }
+.block.drop-below::after { bottom: -8px; left: 0; right: 0; height: 5px; }
 .block header[draggable] { cursor: grab; }
 .aside-wide { width: 340px; }
 .shell { grid-template-columns: 230px 1fr 340px; }
@@ -515,8 +521,8 @@ td.flash, .ed-val.flash { animation: savedflash 1.2s ease-out; }
 .cal-sw { display: inline-block; width: 14px; height: 14px; border-radius: 4px; flex: none; vertical-align: -2px; }
 .cal-grid { display: grid; border-top: 1px solid var(--line); border-left: 1px solid var(--line); }
 .cal-wd { padding: 6px 8px; font-size: 12px; font-weight: 600; color: var(--mute); border-right: 1px solid var(--line); border-bottom: 1px solid var(--line); background: color-mix(in srgb, var(--ink) 3%, var(--panel)); }
-.cal-day { min-height: 104px; padding: 4px; border-right: 1px solid var(--line); border-bottom: 1px solid var(--line); display: flex; flex-direction: column; gap: 3px; min-width: 0; }
-.cal-day.tall { min-height: 260px; }
+.cal-day { min-height: var(--cal-day-h, 104px); padding: 4px; border-right: 1px solid var(--line); border-bottom: 1px solid var(--line); display: flex; flex-direction: column; gap: 3px; min-width: 0; }
+.cal-day.tall { min-height: calc(var(--cal-day-h, 104px) * 2.5); }
 .cal-day.other { background: color-mix(in srgb, var(--ink) 3%, var(--panel)); }
 .cal-day.other .cal-num { opacity: .5; }
 .cal-num { font-size: 12px; color: var(--mute); padding: 0 2px; }
@@ -581,7 +587,7 @@ td.flash, .ed-val.flash { animation: savedflash 1.2s ease-out; }
 .calsrc fieldset, .calsrc .colorbox { max-height: none; overflow: visible; }
 .calsrc fieldset { display: flex; flex-direction: column; gap: 8px; }
 .cal { container-type: inline-size; }
-@container (max-width: 640px) { .cal-chip .cal-time { display: none; } .cal-day { min-height: 82px; } }
+@container (max-width: 640px) { .cal-chip .cal-time { display: none; } .cal-day { min-height: var(--cal-day-h, 82px); } }
 
 /* ---------- Super sum ---------- */
 .ss { display: flex; flex-direction: column; gap: 6px; container-type: inline-size; }
@@ -1041,3 +1047,14 @@ fieldset.radios { display: flex; flex-direction: column; gap: 6px; }
 fieldset.radios .check { align-items: flex-start; }
 fieldset.radios .check input { margin-top: 3px; flex: none; }
 fieldset.radios .check > span small { display: block; font-size: 12px; line-height: 1.35; margin-top: 1px; }
+
+/* a height set in the panel ("Height" under Width, height-core.ts): the content scrolls inside */
+.kanban.fixed-h, .bars.fixed-h, .fixed-h-scroll { overflow: auto; }
+.kanban.fixed-h > .lane { min-height: 100%; box-sizing: border-box; }   /* every column is at least as tall as the board, so each is a full-height drop spot */
+.bars.fixed-h { padding-right: 4px; }
+.inspector .height-ctl { display: flex; flex-direction: column; gap: 4px; }
+.inspector .height-ctl .height-row { display: flex; align-items: flex-start; justify-content: space-between; gap: 8px; }
+.inspector .height-ctl .height-row .linkbtn { padding: 0 2px; font-size: 12px; white-space: nowrap; }
+.inspector .height-ctl input[type=range].auto { opacity: .55; }
+/* a day height set in the panel applies to narrow calendars on a wide screen too, but a phone keeps its compact month */
+@media (max-width: 700px) { .cal-grid .cal-day:not(.tall) { min-height: 70px; } }

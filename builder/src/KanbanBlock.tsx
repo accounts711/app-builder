@@ -4,6 +4,7 @@ import { Thumbs, firstImage, isAttachmentValue, linkAtt } from './attachments'
 import { BulkBar, BulkHead, CardTick, useSelection } from './BulkBar'
 import { cellText, groupRows, showText } from './data'
 import type { EditApi } from './editing'
+import { heightPx } from './height-core'
 import { EMPTY_LANE, laneOrder, laneValue } from './kanban-core'
 import { LINKABLE_TYPES, linksIn } from './link-core'
 import { notify } from './n8n'
@@ -98,7 +99,7 @@ export function KanbanBlock({ block, rows, columns, onOpen, editing }: {
   return (
     <div className="board">
       {bulk && <BulkHead total={shown.length} picked={picked} onAll={() => sel.setAll(shown.map((r) => r[keyField!]))} onNone={sel.clear} />}
-      <div className="kanban">
+      <div className={'kanban' + (heightPx(block) ? ' fixed-h' : '')} style={heightPx(block) ? { height: heightPx(block) } : undefined}>
         {lanes.map((k) => {
           const rs = groups.get(k) ?? []
           const sh = soft(col?.colors?.[k])

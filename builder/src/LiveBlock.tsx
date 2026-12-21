@@ -1,4 +1,5 @@
 import { useCallback, useContext, useEffect, useMemo, useState } from 'react'
+import { gridColumnOf, sideAt, type DropSide } from './page-layout-core'
 import { PageButton } from './Actions'
 import { ConnContext } from './attachments'
 import { updateRecord } from './api'
@@ -85,7 +86,9 @@ export interface EditProps {
   onDelete: () => void
   onDragStart: () => void
   onDragEnd?: () => void
-  onDropOn: () => void
+  /** Another element of this page is being dragged, so this one shows where it would land. */
+  dropTarget?: boolean
+  onDropOn: (side: DropSide) => void
 }
 
 /** Per-block custom CSS, nested under the block so `.grid th { ... }` or `background: #fff` both work. */
@@ -103,7 +106,7 @@ interface LiveBlockProps {
 /** An element type this version has never heard of (the design came from a newer builder): kept exactly as it is, not drawn. */
 function UnknownBlock({ block, edit }: { block: Block; edit?: EditProps }) {
   return (
-    <section data-block={block.id} className={'block' + (edit ? ' editable' : '') + (edit?.selected ? ' sel' : '')} style={{ gridColumn: `span ${block.span || 12}` }}
+    <section data-block={block.id} className={'block' + (block.newRow ? ' row-start' : '') + (edit ? ' editable' : '') + (edit?.selected ? ' sel' : '')} style={{ gridColumn: gridColumnOf({ span: block.span || 12, newRow: block.newRow }), ['--span' as string]: block.span || 12 }}
       onClick={edit ? (e) => { e.stopPropagation(); edit.onSelect() } : undefined}>
       {edit && (
         <header>
@@ -136,7 +139,10 @@ function KnownLiveBlock({ block, pageName, popupViews, edit, onRows, getRows }: 
   const [loading, setLoading] = useState(!!block.tableId && block.type !== 'form')
   const [total, setTotal] = useState<number>()   // the server's own count for a count tile (so the row limit cannot cap it)
   const [open, setOpen] = useState<NcRecord>()
-  const [over, setOver] = useState(false)
+  const [over, setOver] = useState<DropSide>()
+  const dropTarget = !!edit?.dropTarget
+  const sideOf = (e: React.DragEvent<HTMLElement>) => { const r = e.currentTarget.getBoundingClientRect(); return sideAt(e.clientX - r.left, e.clientY - r.top, r.width, r.height) }
+  useEffect(() => { if (!dropTarget) setOver(undefined) }, [dropTarget])   // a drag that ended elsewhere leaves no marker behind
   const [bar, setBar] = useState<BarState>(emptyBar)
   const [synced, setSynced] = useState<Date>()
   // A filter handed over by a tile on another page ("open Pieces with Stage = Painted"): once the columns show this table has
@@ -230,12 +236,19 @@ function KnownLiveBlock({ block, pageName, popupViews, edit, onRows, getRows }: 
     <ConnContext.Provider value={block.connectionId}>
     <ActionCtx.Provider value={actionScope}>
     <section data-block={block.id}
-      className={'block' + (bare ? ' bare' : '') + (edit ? ' editable' : '') + (edit?.selected ? ' sel' : '') + (over ? ' over' : '')}
-      style={{ gridColumn: `span ${block.span}`, ['--span' as string]: block.span }}
+      className={'block' + (block.newRow ? ' row-start' : '') + (bare ? ' bare' : '') + (edit ? ' editable' : '') + (edit?.selected ? ' sel' : '') + (over && edit?.dropTarget ? ' over drop-' + over : '')}
+      style={{ gridColumn: gridColumnOf(block), ['--span' as string]: block.span }}
       onClick={edit ? (e) => { e.stopPropagation(); edit.onSelect() } : undefined}
-      onDragOver={edit ? (e) => { e.preventDefault(); setOver(true) } : undefined}
-      onDragLeave={edit ? () => setOver(false) : undefined}
-      onDrop={edit ? (e) => { e.preventDefault(); setOver(false); edit.onDropOn() } : undefined}>
+      // every drag over an element in the editor is caught, so a file or link dropped by mistake can't open in the tab; only an
+      // element of this page being dragged shows where it would land, and the side is read from the drop itself (not a render behind)
+      onDragOver={edit ? (e) => {
+        e.preventDefault()
+        if (!edit.dropTarget) { e.dataTransfer.dropEffect = 'none'; return }
+        const side = sideOf(e)
+        if (side !== over) setOver(side)
+      } : undefined}
+      onDragLeave={edit ? (e) => { if (!e.currentTarget.contains(e.relatedTarget as Node | null)) setOver(undefined) } : undefined}
+      onDrop={edit ? (e) => { e.preventDefault(); setOver(undefined); if (edit.dropTarget) edit.onDropOn(sideOf(e)) } : undefined}>
       <BlockCss block={block} />
       {open && (
         <RelatedEditCtx.Provider value={{ blockId: block.id, allowed }}>
@@ -245,7 +258,7 @@ function KnownLiveBlock({ block, pageName, popupViews, edit, onRows, getRows }: 
         </RelatedEditCtx.Provider>
       )}
       {(edit || (!bare && block.title)) && (
-        <header draggable={!!edit} onDragStart={edit?.onDragStart} onDragEnd={edit?.onDragEnd} title={edit ? 'Drag to move this element' : undefined}>
+        <header draggable={!!edit} onDragStart={edit ? (e) => { e.dataTransfer.effectAllowed = 'move'; e.dataTransfer.setData('text/plain', block.title || block.id); edit.onDragStart() } : undefined} onDragEnd={edit?.onDragEnd} title={edit ? 'Drag to move this element' : undefined}>
           <span>{edit ? '⋮⋮' : ''}{!bare && <> {block.title}</>}</span>
           {live}
           {editing && <span className="editchip" title={`${editing.click === 'single' ? 'Click' : 'Double-click'} a value to edit it. Changes save straight to the database.`}>✎ Editable</span>}

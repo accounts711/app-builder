@@ -2,6 +2,7 @@
 // year to compare. The maths is in timechart-core.ts (buildChart); this file loads the rows, keeps them live, and draws the
 // model like the approved mockup's staff card: headline, summary, quick controls, a legend in words, an SVG chart with one
 // tooltip per period (mouse and keyboard), small multiples, "Show as table", notes and "Based on…".
+import { heightPx } from './height-core'
 import { memo, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import type { FocusEvent as ReactFocusEvent, KeyboardEvent as ReactKeyboardEvent, MouseEvent as ReactMouseEvent, ReactNode, RefObject } from 'react'
 import './css/charts.css'
@@ -106,9 +107,11 @@ interface Stop { key: string; i: number }
 interface SvgProps {
   model: ChartModel; keys: string[]; W: number; small: boolean; view: { focus: string; focusOnly: boolean }; yTop: number; yBot: number
   title: string; panel: string; dark: boolean; hl: Hl | null; stop: Stop | null; ring: Stop | null; guideX: number | null
+  /** The chart height set in the panel ("Chart height"); small charts are half of it. Undefined = automatic. */
+  fixedH?: number
 }
 /** The SVG chart for one panel: every visible line overlapping, or one line of the small multiples. */
-const ChartSvg = memo(function ChartSvg({ model, keys, W, small, view, yTop, yBot, title, panel, dark, hl, stop, ring, guideX }: SvgProps) {
+const ChartSvg = memo(function ChartSvg({ model, keys, W, small, view, yTop, yBot, title, panel, dark, hl, stop, ring, guideX, fixedH }: SvgProps) {
   const col = (c: string) => (dark ? darkColor(c) : c)
   const type = model.type, n = model.slots.length, cm = model.cmps, u = model.unit, cfg = model.cfg
   const Ls = keys.map((k) => lineOf(model, k)).filter((L): L is TcLine => !!L && !(L.isTotal && type !== 'line'))
@@ -119,7 +122,7 @@ const ChartSvg = memo(function ChartSvg({ model, keys, W, small, view, yTop, yBo
   const soFar = (i: number) => (i >= 0 && i === model.partialIdx && model.showAs !== 'share' && cfg.partial === 'mark' ? ' so far' : '')
   const endText = (L: TcLine) => { const i = lastIdx(L); return endName(L) + fmtAxis(i < 0 ? 0 : L.cur[i] ?? 0, u) + soFar(i) }
   const endW = named || short ? Math.min(named ? 190 : 130, Math.max(0, ...Ls.map((L) => endText(L).length)) * 6.6 + 20) : (small ? 46 : 58) + (Ls.some((L) => soFar(lastIdx(L))) ? 40 : 0)
-  const H = small ? 170 : Math.round(Math.min(340, Math.max(240, W * 0.34)))
+  const H = fixedH ? (small ? Math.max(120, Math.round(fixedH / 2)) : fixedH) : small ? 170 : Math.round(Math.min(340, Math.max(240, W * 0.34)))
   const m = { l: small ? 42 : 50, r: type === 'line' ? endW : 10, t: 14, b: 26 }
   const pw = Math.max(40, W - m.l - m.r), ph = H - m.t - m.b
   // the scale starts at 0, or below it when something drawn is negative (refunds); bars grow from the 0 line
@@ -588,7 +591,7 @@ export function TimeChartBlock({ block, fieldMap: fmProp }: { block: Block; fiel
           return (
             <figure className="sm" key={s.key}>
               <figcaption><i style={{ background: col(s.color) }} />{s.name}<span>{s.totalText}{s.change && <> · <b className={'chg ' + chg(s.change.dir)}>{s.change.text}</b></>}</span></figcaption>
-              <ChartSvg model={model} keys={[s.key]} W={pw} small view={all} yTop={model.yMax} yBot={model.yMin} title={block.title} panel={panel} dark={dark} hl={hl}
+              <ChartSvg model={model} keys={[s.key]} W={pw} small fixedH={heightPx(block)} view={all} yTop={model.yMax} yBot={model.yMin} title={block.title} panel={panel} dark={dark} hl={hl}
                 stop={stops[panel] ?? null} ring={ring?.panel === panel ? ring : null} guideX={tip?.panel === panel && !isNaN(tip.gx) ? tip.gx : null} />
             </figure>
           )
@@ -596,7 +599,7 @@ export function TimeChartBlock({ block, fieldMap: fmProp }: { block: Block; fiel
       </div>
     )
   } else {
-    body = <ChartSvg model={model} keys={model.visible} W={innerW} small={false} view={model.view} yTop={model.yMax} yBot={model.yMin} title={block.title} panel="main" dark={dark} hl={hl}
+    body = <ChartSvg model={model} keys={model.visible} W={innerW} small={false} fixedH={heightPx(block)} view={model.view} yTop={model.yMax} yBot={model.yMin} title={block.title} panel="main" dark={dark} hl={hl}
       stop={stops.main ?? null} ring={ring?.panel === 'main' ? ring : null} guideX={tip?.panel === 'main' && !isNaN(tip.gx) ? tip.gx : null} />
   }
   const drawn = state === 'ready' && model.visible.length > 0 && !firstLoad

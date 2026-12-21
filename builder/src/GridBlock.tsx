@@ -1,4 +1,5 @@
 import { useLayoutEffect, useMemo, useRef, useState } from 'react'
+import { heightPx } from './height-core'
 import { ActionBtn } from './Actions'
 import { isAttachmentValue, linkAtt, Thumbs } from './attachments'
 import { BulkBar, useSelection } from './BulkBar'
@@ -239,7 +240,7 @@ export function GridBlock({ block, rows, columns, onOpen, editing }: {
   return (
     <div style={{ fontSize: s.fontSize, color: s.textColor, borderRadius: s.radius, overflow: 'hidden' }}>
       {s.search && <input className="grid-search" placeholder="Search…" value={q} onChange={(e) => { setQ(e.target.value); setPage(0) }} />}
-      <div className="scroll" ref={scrollRef} style={s.fillHeight ? { height: fillH, maxHeight: fillH } : { maxHeight: s.maxHeight ?? 360 }}>
+      <div className="scroll" ref={scrollRef} style={s.fillHeight ? { height: fillH, maxHeight: fillH } : { maxHeight: heightPx(block) }}>
         <table ref={tableRef} className="grid" style={{ width: '100%' }}>
           {s.showHeader !== false && (
             <thead>

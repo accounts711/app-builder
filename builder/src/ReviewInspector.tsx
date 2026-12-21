@@ -268,8 +268,6 @@ export function ReviewInspector({ block, popupViews, onViewsChange, onChange }: 
           <label className="check"><input type="checkbox" checked={rv.allowHide ?? true} onChange={(e) => setRv({ allowHide: e.target.checked })} />People can hide/show a table with its chip</label>
           <label className="check"><input type="checkbox" checked={rv.badgeLabels ?? true} onChange={(e) => setRv({ badgeLabels: e.target.checked })} />Name each badge in the record panel</label>
           <label>List width: {rv.listWidth ?? 320}px<input type="range" min={220} max={520} step={10} value={rv.listWidth ?? 320} onChange={(e) => setRv({ listWidth: +e.target.value })} /></label>
-          <label className="check"><input type="checkbox" checked={rv.fill ?? false} onChange={(e) => setRv({ fill: e.target.checked })} />Fill the screen height (a full-page record review)</label>
-          {!rv.fill && <label>Height: {rv.height ?? 560}px<input type="range" min={320} max={1000} step={20} value={rv.height ?? 560} onChange={(e) => setRv({ height: +e.target.value })} /></label>}
           <label className="check"><input type="checkbox" checked={c.history ?? false} onChange={(e) => setC({ history: e.target.checked || undefined })} />Show each record's edit history on the side (who changed what)</label>
           {c.history && <label className="check"><input type="checkbox" checked={c.historyNocodb ?? false} onChange={(e) => setC({ historyNocodb: e.target.checked || undefined })} />Also show changes made in NocoDB itself</label>}
           {c.history && c.historyNocodb && <small className="hint">This shows the email address of whoever changed it in NocoDB. NocoDB connections only; use Settings → Test record history to check that your NocoDB allows it.</small>}

@@ -27,6 +27,7 @@
    (LiveBlock sets --span to the element's width). The nav collapses into a row the same way it always has. */
 @media (max-width: 800px) {
   .themed.nostack .view-canvas .block { grid-column: span var(--span, 12) !important; }
+  .themed.nostack .view-canvas .block.row-start { grid-column: 1 / span var(--span, 12) !important; }   /* a row start (newRow) keeps column 1 */
   .themed .nav-head .navname { -webkit-line-clamp: 1; }
   .themed .nav-logo { max-height: 28px; margin: 0 8px 0 0; }
   .themed .nav-head.haslogo { flex-wrap: nowrap; }

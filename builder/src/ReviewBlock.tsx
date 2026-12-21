@@ -1,4 +1,5 @@
 import { useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react'
+import { heightPx } from './height-core'
 import type { CSSProperties } from 'react'
 import { updateRecord } from './api'
 import { ConnContext, firstImage } from './attachments'
@@ -173,7 +174,7 @@ export function ReviewBlock({ block, popupViews }: { block: Block; popupViews: P
 
   const errors = sources.filter((s) => data[s.id]?.err)
   const showBadgeLabels = cfg?.badgeLabels !== false
-  const style = { height: cfg?.fill ? 'max(440px, calc(100vh - 150px))' : cfg?.height ?? 560, '--rv-list': `${cfg?.listWidth ?? 320}px` } as CSSProperties
+  const style = { height: cfg?.fill ? 'max(440px, calc(100vh - 150px))' : heightPx(block), '--rv-list': `${cfg?.listWidth ?? 320}px` } as CSSProperties
   const multi = sources.filter((s) => !hidden.has(s.id)).length > 1
 
   const card = (it: Item) => {

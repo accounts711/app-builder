@@ -1,4 +1,5 @@
 import { useContext } from 'react'
+import { heightPx } from './height-core'
 import type { KeyboardEvent } from 'react'
 import { aggregate, fmt, groupRows } from './data'
 import type { EditApi } from './editing'
@@ -94,7 +95,7 @@ export function BlockView({ block, rows, columns, onOpen, editing, loading, tota
       const data = [...groupRows(rows, c.groupBy)].map(([k, rs]) => [k, aggregate(rs, c.agg ?? 'count', c.field)] as const)
       const max = Math.max(1, ...data.map((d) => d[1]))
       return (
-        <div className="bars">
+        <div className={'bars' + (heightPx(block) ? ' fixed-h' : '')} style={heightPx(block) ? { height: heightPx(block) } : undefined}>
           {data.map(([k, v]) => (
             <div className="bar-row" key={k}>
               <span className="bar-k">{k}</span>
