@@ -12,6 +12,11 @@ export interface HeightSpec {
   hint: string
   /** The element can also fill the screen height (a page that is just this element). */
   fill?: boolean
+  /**
+   * The height is the whole element's box (title included), not its content: 'center' puts what is inside in the middle (a number,
+   * a button, a line), 'top' keeps it at the top and scrolls when it is longer.
+   */
+  box?: 'center' | 'top'
 }
 
 export const HEIGHTS: Partial<Record<BlockType, HeightSpec>> = {
@@ -22,6 +27,12 @@ export const HEIGHTS: Partial<Record<BlockType, HeightSpec>> = {
   timeline: { label: 'Height', min: 160, max: 1200, step: 20, hint: 'Automatic: as tall as all the rows. With a height, the timeline is that tall, the rows scroll inside and the days stay at the top.' },
   bar: { label: 'Height', min: 120, max: 1000, step: 20, hint: 'Automatic: one bar per value, all shown. With a height, the chart is that tall and the bars scroll inside.' },
   calendar: { label: 'Day height', min: 60, max: 300, step: 4, def: 104, hint: 'How tall each day of a month is. In week view a day is 2½ times this.' },
+  number: { label: 'Height', min: 60, max: 600, step: 10, box: 'center', hint: 'Automatic: as tall as the number. With a height, the tile is that tall with the number in the middle: handy for lining tiles up with what is beside them.' },
+  supersum: { label: 'Height', min: 60, max: 800, step: 10, box: 'center', hint: 'Automatic: as tall as its figures. With a height, the element is that tall with the figures in the middle.' },
+  text: { label: 'Height', min: 40, max: 1200, step: 10, box: 'top', hint: 'Automatic: as tall as the text. With a height, the box is that tall and longer text scrolls inside.' },
+  button: { label: 'Height', min: 40, max: 400, step: 10, box: 'center', hint: 'Automatic: as tall as the button. With a height, the button sits in the middle of that space.' },
+  form: { label: 'Height', min: 160, max: 1600, step: 20, box: 'top', hint: 'Automatic: as tall as all its fields. With a height, the form is that tall and scrolls inside.' },
+  divider: { label: 'Space', min: 8, max: 300, step: 4, box: 'center', hint: 'Automatic: a thin gap. With a height, the line has that much space around it.' },
   timechart: { label: 'Chart height', min: 160, max: 700, step: 10, hint: 'Automatic: about a third of the chart’s width. Small charts (one each) are half this.' },
 }
 
@@ -67,4 +78,11 @@ export function withFill<T extends Pick<Block, 'type' | 'config'>>(b: T, fill: b
   if (b.type === 'grid') return { ...b, config: { ...c, style: { ...c.style, fillHeight: fill || undefined } } }
   if (b.type === 'review') return { ...b, config: { ...c, review: { sources: [], ...c.review, fill } } }
   return b
+}
+
+/** For elements whose height is their whole box (HeightSpec.box): the height to draw and where the content sits; undefined = automatic. */
+export function boxHeight(b: Pick<Block, 'type' | 'config'>): { px: number; align: 'center' | 'top' } | undefined {
+  const s = HEIGHTS[b.type]
+  const px = s?.box ? heightOf(b).value : undefined
+  return s?.box && px ? { px, align: s.box } : undefined
 }

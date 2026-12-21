@@ -1058,3 +1058,19 @@ fieldset.radios .check > span small { display: block; font-size: 12px; line-heig
 .inspector .height-ctl input[type=range].auto { opacity: .55; }
 /* a day height set in the panel applies to narrow calendars on a wide screen too, but a phone keeps its compact month */
 @media (max-width: 700px) { .cal-grid .cal-day:not(.tall) { min-height: 70px; } }
+/* a height for the whole element (number tiles, super sums, text, buttons, forms, dividers): the title stays at the top and the
+   content fills the rest, in the middle or from the top, scrolling inside when it is longer. No clipping on the element itself,
+   so the drag marker and a bare element's editing tools still show; "safe center" falls back to the top when content doesn't fit,
+   so nothing is cut off above the scroll. */
+.view-canvas .block.box-h { display: flex; flex-direction: column; }
+.view-canvas .block.box-h > header { flex: none; }
+.view-canvas .block.box-h > :last-child { flex: 1 1 auto; min-height: 0; overflow: auto; padding: 3px; margin: -3px; }   /* room for focus rings */
+.view-canvas .block.box-h.box-center > :last-child { display: flex; flex-direction: column; justify-content: safe center; }
+.view-canvas .block.box-h.box-center > .pb-wrap:last-child { flex-direction: row; align-items: center; }   /* the button keeps its left / centre / right */
+.view-canvas .block.box-h.box-center > hr.divider:last-child { flex: none; margin: auto 0; overflow: visible; padding: 0; }
+.view-canvas .block.bare.editable.box-h { min-height: 40px; }   /* room for a bare element's editing tools */
+/* phones stack every element full width, so a height chosen to line up with a neighbour no longer applies (unless the theme keeps widths) */
+@media (max-width: 800px) {
+  .view-canvas .block.box-h { height: auto !important; }
+  .themed.nostack .view-canvas .block.box-h { height: var(--box-h) !important; }
+}

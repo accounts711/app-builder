@@ -747,7 +747,7 @@ export function PageButton({ block, getRows, pageName }: { block: Block; getRows
   if (!b) return <div className="empty">Set a label and webhook →</div>
   const from = block.config.sendFrom
   return (
-    <div style={{ display: 'flex', justifyContent: justify }}>
+    <div className="pb-wrap" style={{ display: 'flex', justifyContent: justify }}>
       <button
         className="action-btn page-btn"
         disabled={busy}

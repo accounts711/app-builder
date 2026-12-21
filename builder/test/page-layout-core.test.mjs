@@ -165,7 +165,7 @@ test('heights: defaults, clamping, back to Automatic, and elements without one',
   assert.equal(heightOf({ type: 'gallery', config: { height: '300' } }).value, undefined)
   assert.equal(withHeight({ type: 'gallery', config: { height: 300, x: 1 } }, undefined).config.height, undefined)
   assert.equal(withHeight({ type: 'gallery', config: { height: 300, x: 1 } }, undefined).config.x, 1)
-  const text = { type: 'text', config: { text: 'hi' } }
+  const text = { type: 'notes', config: { text: 'hi' } }   // editor notes have no height
   assert.equal(withHeight(text, 300), text)
   assert.deepEqual(heightOf(text), { fill: false })
 })
@@ -197,4 +197,16 @@ test('people using the app: a hidden editor note that starts a row passes the ro
   assert.deepEqual(shownBlocks([{ id: 'n', span: 4, type: 'notes' }, { id: 'y', span: 4 }]).map((b) => [b.id, !!b.newRow]), [['y', false]])
   const same = [{ id: 'a', span: 6 }, { id: 'b', span: 6, newRow: true }]
   assert.deepEqual(shownBlocks(same), same)
+})
+
+test('heights for the whole element: tiles, super sums, text, buttons, forms and dividers', async () => {
+  const { boxHeight } = await import('../src/height-core.ts')
+  assert.equal(boxHeight({ type: 'number', config: {} }), undefined)
+  assert.deepEqual(boxHeight({ type: 'number', config: { height: 180 } }), { px: 180, align: 'center' })
+  assert.deepEqual(boxHeight({ type: 'supersum', config: { height: 240 } }), { px: 240, align: 'center' })
+  assert.deepEqual(boxHeight({ type: 'text', config: { height: 300 } }), { px: 300, align: 'top' })
+  assert.deepEqual(boxHeight({ type: 'form', config: { height: 900 } }), { px: 900, align: 'top' })
+  assert.deepEqual(boxHeight({ type: 'divider', config: { height: 40 } }), { px: 40, align: 'center' })
+  assert.equal(boxHeight({ type: 'kanban', config: { height: 400 } }), undefined)   // content height, drawn by the board itself
+  assert.equal(withHeight({ type: 'button', config: {} }, 10).config.height, HEIGHTS.button.min)
 })

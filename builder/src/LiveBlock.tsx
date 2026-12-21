@@ -1,5 +1,6 @@
 import { useCallback, useContext, useEffect, useMemo, useState } from 'react'
 import { gridColumnOf, sideAt, type DropSide } from './page-layout-core'
+import { boxHeight } from './height-core'
 import { PageButton } from './Actions'
 import { ConnContext } from './attachments'
 import { updateRecord } from './api'
@@ -227,6 +228,7 @@ function KnownLiveBlock({ block, pageName, popupViews, edit, onRows, getRows }: 
   }), [block.id, keyField, load, step])
 
   const bare = ['text', 'divider', 'button', 'notes'].includes(block.type)
+  const box = boxHeight(block)   // tiles, super sums, text, buttons, forms, dividers: a height for the whole element (height-core.ts)
   if (block.type === 'notes' && !edit) return null   // notes are for whoever edits the app; people using it never see them
   const live = block.tableId && block.type !== 'form' && sec !== 0 && !err && (
     <span className="live" title={`Live: ${sec === undefined ? 'updates as soon as the database changes' : `checks every ${sec}s`}${synced ? ` · last loaded ${synced.toLocaleTimeString()}` : ''}`}>●</span>
@@ -236,8 +238,8 @@ function KnownLiveBlock({ block, pageName, popupViews, edit, onRows, getRows }: 
     <ConnContext.Provider value={block.connectionId}>
     <ActionCtx.Provider value={actionScope}>
     <section data-block={block.id}
-      className={'block' + (block.newRow ? ' row-start' : '') + (bare ? ' bare' : '') + (edit ? ' editable' : '') + (edit?.selected ? ' sel' : '') + (over && edit?.dropTarget ? ' over drop-' + over : '')}
-      style={{ gridColumn: gridColumnOf(block), ['--span' as string]: block.span }}
+      className={'block' + (block.newRow ? ' row-start' : '') + (box ? ' box-h box-' + box.align : '') + (bare ? ' bare' : '') + (edit ? ' editable' : '') + (edit?.selected ? ' sel' : '') + (over && edit?.dropTarget ? ' over drop-' + over : '')}
+      style={{ gridColumn: gridColumnOf(block), ['--span' as string]: block.span, ...(box ? { height: box.px, ['--box-h' as string]: `${box.px}px` } : {}) }}
       onClick={edit ? (e) => { e.stopPropagation(); edit.onSelect() } : undefined}
       // every drag over an element in the editor is caught, so a file or link dropped by mistake can't open in the tab; only an
       // element of this page being dragged shows where it would land, and the side is read from the drop itself (not a render behind)
