@@ -4,7 +4,7 @@
 import { existsSync } from 'node:fs'
 import { fileURLToPath } from 'node:url'
 const STUBS = {
-  api: 'export async function errorText(r, what) { return what + " " + r.status + " " + (await r.text()) }\nexport async function getBaseIds() { return [] }',
+  api: 'export async function errorText(r, what) { return what + " " + r.status + " " + (await r.text()) }\nexport async function getBaseIds() { return [] }\nexport async function getConnections() { return [] }',
   attachments: 'export const firstImage = () => undefined',
 }
 export function resolve(spec, ctx, next) {

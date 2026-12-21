@@ -1,3 +1,4 @@
+import { useEffect, useRef } from 'react'
 import { DateValueInput, WithinInput } from './DateInputs'
 import { FILTER_OPS, NO_VALUE_OPS, OP_LABELS } from './types'
 import type { ColumnMeta, Filter, FilterOp } from './types'
@@ -26,7 +27,7 @@ export function FilterOpValue({ f, col, onChange }: { f: { op: FilterOp; value?:
   const ops = opsFor(col)
   const list = ops.includes(f.op) ? ops : [f.op, ...ops]
   const choices = col?.options ?? []
-  const vals = f.values ?? []
+  const vals = Array.isArray(f.values) ? f.values.map(String) : []
   const dated = isDateCol(col)
   // A date field's value is compared as a day (exact or relative), so the filter says so: `date: true`.
   const set = (p: { op?: FilterOp; value?: string; values?: string[] }) => onChange(dated ? { ...p, date: true } : p)
@@ -77,22 +78,26 @@ const DATE_NAME = (title: string) => title.split(/[\s_\-./]+|(?<=[a-z])(?=[A-Z])
  */
 export function textDateHint(col: ColumnMeta | undefined, value?: string): string | undefined {
   if (!col || !TEXT_TYPES.includes(col.uidt)) return undefined
-  if (!DATE_NAME(col.title) && !DATE_LIKE.test((value ?? '').trim())) return undefined
+  if (!DATE_NAME(col.title) && !DATE_LIKE.test(String(value ?? '').trim())) return undefined
   return `“${col.title}” is a text field, so it is compared as text. To filter by date (is today, is within, before or after), make it a Date field in the database (in NocoDB: Edit field → Date).`
 }
 
 /** The row for one filter in a list of fixed filters (AND): field, operator, value, and the "or" group editor. */
 export function FilterRow({ f, columns, onChange, onRemove, allowGroup }: { f: Filter; columns: ColumnMeta[]; onChange: (f: Filter) => void; onRemove: () => void; allowGroup?: boolean }) {
   const names = columns.map((x) => x.title)
+  const groupBox = useRef<HTMLFieldSetElement>(null)
+  const added = useRef(false)
+  const count = f.any?.length ?? 0
+  useEffect(() => { if (added.current) { added.current = false; showLast(groupBox.current, ':scope > .frow') } }, [count])
   if (f.any) {
     return (
-      <fieldset className="forgroup">
+      <fieldset className="forgroup" ref={groupBox}>
         <legend>Any of these (OR)</legend>
         {f.any.map((x, i) => (
           <FilterRow key={i} f={x} columns={columns} onChange={(n) => onChange({ ...f, any: f.any!.map((y, j) => (j === i ? n : y)) })} onRemove={() => onChange({ ...f, any: f.any!.filter((_, j) => j !== i) })} />
         ))}
         <div className="row">
-          <button type="button" onClick={() => onChange({ ...f, any: [...f.any!, { field: names[0] ?? '', op: 'eq', value: '' }] })}>+ Or…</button>
+          <button type="button" onClick={() => { added.current = true; onChange({ ...f, any: [...f.any!, { field: '', op: 'eq', value: '' }] }) }}>+ Or…</button>
           <button type="button" onClick={onRemove}>Remove group</button>
         </div>
       </fieldset>
@@ -119,15 +124,26 @@ export function FilterRow({ f, columns, onChange, onRemove, allowGroup }: { f: F
   )
 }
 
+/** After "+ Filter" / "+ Or…": the new row (the last one) is scrolled into view and its field picker focused. */
+function showLast(box: HTMLElement | null, rows: string) {
+  const all = box?.querySelectorAll<HTMLElement>(rows)
+  const last = all?.[all.length - 1]
+  if (!last) return
+  last.scrollIntoView({ block: 'nearest' })
+  last.querySelector<HTMLElement>('select, input')?.focus({ preventScroll: true })
+}
+
 /** A whole list of fixed filters (AND) with an add button. */
 export function FiltersEditor({ filters, columns, onChange, legend = 'Fixed filters (all must match)', hint }: { filters: Filter[]; columns: ColumnMeta[]; onChange: (f: Filter[]) => void; legend?: string; hint?: string }) {
-  const names = columns.map((x) => x.title)
+  const box = useRef<HTMLFieldSetElement>(null)
+  const added = useRef(false)
+  useEffect(() => { if (added.current) { added.current = false; showLast(box.current, ':scope > .frow, :scope > .forgroup') } }, [filters.length])
   return (
-    <fieldset><legend>{legend}</legend>
+    <fieldset className="filters" ref={box}><legend>{legend}</legend>
       {filters.map((f, i) => (
         <FilterRow key={i} f={f} columns={columns} allowGroup onChange={(n) => onChange(filters.map((x, j) => (j === i ? n : x)))} onRemove={() => onChange(filters.filter((_, j) => j !== i))} />
       ))}
-      <button type="button" onClick={() => onChange([...filters, { field: names[0] ?? '', op: 'eq', value: '' }])}>+ Filter</button>
+      <button type="button" onClick={() => { added.current = true; onChange([...filters, { field: '', op: 'eq', value: '' }]) }}>+ Filter</button>
       <small className="hint">{hint ?? 'Applied by the database before rows are loaded.'} Dates can be relative, like Airtable: “today”, “one week ago”, a number of days ago or from now, or an exact date; “is within” the past or next week, month, year or number of days. They follow today’s date. “Is any of” takes several choices; “or” groups filters where any one may match.</small>
     </fieldset>
   )

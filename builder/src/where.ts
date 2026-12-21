@@ -26,11 +26,15 @@ export function parseWhere(src: unknown): WhereNode {
     let op: 'and' | 'or' | undefined
     for (;;) {
       ws()
-      const m = s.startsWith('~and', i) ? 'and' : s.startsWith('~or', i) ? 'or' : undefined
+      // Two brackets side by side, ((A)~or(B))((C)~or(D)), mean "and", as NocoDB reads them (the builder sends that form
+      // when two "or" groups have no ordinary filter to go between them).
+      const prev = kids[kids.length - 1]
+      const side = s[i] === '(' && (prev.t === 'and' || prev.t === 'or' || (prev.t === 'not' && prev.kid.t !== 'cond'))   // only after a real group
+      const m = side ? 'and' : s.startsWith('~and', i) ? 'and' : s.startsWith('~or', i) ? 'or' : undefined
       if (!m) break
       if (op && op !== m) fail('Use brackets when mixing ~and and ~or, like ((A)~or(B))~and(C)')
       op = m
-      i += m === 'and' ? 4 : 3
+      if (!side) i += m === 'and' ? 4 : 3
       kids.push(term())
     }
     return kids.length === 1 ? kids[0] : { t: op!, kids }
@@ -63,7 +67,9 @@ export function parseWhere(src: unknown): WhereNode {
     if (a < 0) fail('A condition needs three parts: (Field,operator,value)')
     const field = body.slice(0, a).trim()
     const op = (b < 0 ? body.slice(a + 1) : body.slice(a + 1, b)).trim()
-    let value = b < 0 ? '' : body.slice(b + 1)
+    // Typed code "(Status, eq, Ready)" means Ready, not " Ready" (the builder then sends it without the space). The server
+    // copy keeps values as written: it reads what the builder sends, where a leading space can be part of the value.
+    let value = b < 0 ? '' : body.slice(b + 1).replace(/^\s+/, '')
     if (!field) fail('A condition is missing its field name')
     if (!WHERE_OPS.includes(op)) fail(`Unknown operator "${op}". Use one of: ${WHERE_OPS.join(', ')}`)
     if (b < 0 && op !== 'eq' && op !== 'neq') fail(`"${field},${op}" needs a value: (${field},${op},value)`)

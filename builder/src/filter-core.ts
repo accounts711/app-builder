@@ -2,6 +2,8 @@
 // turning them into NocoDB filter code, and testing a record against them (demo data, grid rules, badges).
 // Only other pure files at run time, so tests can load this file directly.
 import type { Filter, FilterOp } from './types'
+import { FilterCodeError, nocoWhere, nocoProblem } from './nocodb-where.ts'
+import { parseWhere, type WhereNode } from './where.ts'
 
 const p2 = (n: number) => String(n).padStart(2, '0')
 export const ymd = (d: Date) => `${d.getFullYear()}-${p2(d.getMonth() + 1)}-${p2(d.getDate())}`
@@ -36,7 +38,7 @@ const NOCODB_SUBS: Record<string, string> = {
   onemonthago: 'one_month_ago', onemonthfromnow: 'one_month_from_now', daysago: 'days_ago', daysfromnow: 'days_from_now', exactdate: 'exact',
 }
 export function dateMode(value?: string): { mode: string; days?: string; date?: string } {
-  const v = (value ?? '').trim()
+  const v = String(value ?? '').trim()
   const low = v.toLowerCase()
   if (FIXED_MODES.has(low)) return { mode: low }
   const m = low.match(/^(days_ago|days_from_now):(\d*)$/)
@@ -93,11 +95,16 @@ const DAY_OPS = new Set<FilterOp>(['eq', 'neq', 'lt', 'gt', 'lte', 'gte'])
 export const isDayFilter = (f: Filter) => DAY_OPS.has(f.op) && !!f.date
 
 const DATE_TYPES = new Set(['Date', 'DateTime', 'CreatedTime', 'LastModifiedTime'])
-/** Filters (and "or" groups) on the table's date fields get `date: true`; others lose it. Unchanged when no fields are known. */
+/**
+ * Filters (and "or" groups) on the table's date fields get `date: true`; others lose it. Filters on multiple-choice fields get
+ * `multi: true` (only for this query), so "is any of" is sent the way NocoDB matches several ticked choices. Unchanged when no
+ * fields are known.
+ */
 export function markDateFilters(filters: Filter[] | undefined, cols: { title: string; uidt?: string }[]): Filter[] | undefined {
   if (!filters?.length || !cols.length) return filters
   const dated = new Set(cols.filter((c) => DATE_TYPES.has(c.uidt ?? '')).map((c) => c.title))
-  const mark = (f: Filter): Filter => f.any ? { ...f, any: f.any.map(mark) } : { ...f, date: dated.has(f.field) || undefined }
+  const multi = new Set(cols.filter((c) => c.uidt === 'MultiSelect').map((c) => c.title))
+  const mark = (f: Filter): Filter => f.any ? { ...f, any: f.any.map(mark) } : { ...f, date: dated.has(f.field) || undefined, multi: multi.has(f.field) || undefined }
   return filters.map(mark)
 }
 
@@ -157,15 +164,21 @@ export function filterActive(f: Filter): boolean {
   if (f.op === 'anyof' || f.op === 'noneof') return (f.values?.length ?? 0) > 0
   if (f.op === 'within') return !!presetRange(f.value ?? '')
   if (isDayFilter(f)) return !!resolveDay(f.value)
-  return f.value !== undefined && f.value !== ''
+  return f.value != null && String(f.value).trim() !== ''
 }
 
-/** One filter as NocoDB filter code, e.g. (Status,eq,Paid). Groups become ((A)~or(B)). Empty string when the filter is not active. */
-export function filterWhere(f: Filter, now = new Date()): string {
-  if (!filterActive(f)) return ''
+const cond = (field: string, op: string, value = '', sub?: string): WhereNode => (sub ? { t: 'cond', field, op, value, sub } : { t: 'cond', field, op, value })
+const dayCond = (field: string, op: string, d: string) => cond(field, op, d, 'exactDate')
+
+/**
+ * One filter as a filter-code tree (see filterWhere). Undefined when the filter is not active. `nocodb` false = for a Postgres
+ * connection, whose reader (server/where.mjs) takes the forms the builder has always sent.
+ */
+export function filterNode(f: Filter, now = new Date(), nocodb = true): WhereNode | undefined {
+  if (!filterActive(f)) return undefined
   if (f.any) {
-    const parts = f.any.map((x) => filterWhere(x, now)).filter(Boolean)
-    return parts.length > 1 ? `(${parts.map((p) => `(${p})`).join('~or')})` : parts[0] ?? ''
+    const kids = f.any.map((x) => filterNode(x, now, nocodb)).filter((x): x is WhereNode => !!x)
+    return kids.length > 1 ? { t: 'or', kids } : kids[0]
   }
   const F = f.field
   if (isDayFilter(f)) {
@@ -173,40 +186,86 @@ export function filterWhere(f: Filter, now = new Date()): string {
     const d = resolveDay(f.value, now)!
     const [y, mo, da] = d.split('-').map(Number)
     const next = ymd(addDays(new Date(y, mo - 1, da), 1))
-    const from = `(${F},gte,exactDate,${d})`, before = `(${F},lt,exactDate,${d})`, upTo = `(${F},lt,exactDate,${next})`, after = `(${F},gte,exactDate,${next})`
     switch (f.op) {
-      case 'eq': return `(${from}~and${upTo})`
-      case 'neq': return `((${F},is,blank)~or${before}~or${after})` // like Airtable, an empty date "is not" any day
-      case 'lt': return before
-      case 'gt': return after
-      case 'lte': return upTo
-      case 'gte': return from
+      case 'eq': return { t: 'and', kids: [dayCond(F, 'gte', d), dayCond(F, 'lt', next)] }
+      case 'neq': return { t: 'or', kids: [cond(F, 'is', 'blank'), dayCond(F, 'lt', d), dayCond(F, 'gte', next)] } // like Airtable, an empty date "is not" any day
+      case 'lt': return dayCond(F, 'lt', d)
+      case 'gt': return dayCond(F, 'gte', next)
+      case 'lte': return dayCond(F, 'lt', next)
+      case 'gte': return dayCond(F, 'gte', d)
     }
   }
+  const vals = (Array.isArray(f.values) ? f.values : []).map(String)
   switch (f.op) {
-    case 'blank': return `(${F},is,blank)`
-    case 'notblank': return `(${F},is,notblank)`
-    case 'checked': return `(${F},eq,true)`
-    case 'unchecked': return `(${F},neq,true)`
-    case 'anyof': return `(${F},in,${(f.values ?? []).join(',')})`
-    case 'noneof': return `~not(${F},in,${(f.values ?? []).join(',')})`
+    case 'blank': return cond(F, 'is', 'blank')
+    case 'notblank': return cond(F, 'is', 'notblank')
+    case 'checked': return cond(F, 'eq', 'true')
+    case 'unchecked': return cond(F, 'neq', 'true')
+    case 'anyof': {
+      if (!nocodb) return cond(F, 'in', vals.join(','))
+      // NocoDB splits the list at commas, so a choice with a comma in it is asked for on its own. A multiple-choice field
+      // needs NocoDB's "has any of" (anyof); everything else is matched exactly with "in".
+      if (vals.some((v) => v.includes(','))) return vals.length > 1 ? { t: 'or', kids: vals.map((v) => cond(F, 'eq', v)) } : cond(F, 'eq', vals[0])
+      return cond(F, f.multi ? 'anyof' : 'in', vals.join(','))
+    }
+    case 'noneof': {
+      if (!nocodb) return { t: 'not', kid: cond(F, 'in', vals.join(',')) }
+      if (f.multi && !vals.some((v) => v.includes(','))) return cond(F, 'nanyof', vals.join(','))   // empty cells count as "none of"
+      return vals.length > 1 ? { t: 'and', kids: vals.map((v) => cond(F, 'neq', v)) } : cond(F, 'neq', vals[0])   // neq keeps empty cells too
+    }
     case 'within': {
       const [from, to] = presetRange(f.value ?? '', now)!
-      const lo = from === '0001-01-01' ? '' : `(${F},gte,exactDate,${from})`
-      const hi = to === '9999-12-31' ? '' : `(${F},lt,exactDate,${to})`
-      return lo && hi ? `(${lo}~and${hi})` : lo || hi
+      const lo = from === '0001-01-01' ? undefined : dayCond(F, 'gte', from)
+      const hi = to === '9999-12-31' ? undefined : dayCond(F, 'lt', to)
+      return lo && hi ? { t: 'and', kids: [lo, hi] } : lo ?? hi
     }
-    default: return `(${F},${f.op},${f.value})`
+    default: return cond(F, f.op, String(f.value))
   }
 }
 
-/** A list of filters (AND) as filter code, with optional hand-written code added. */
-export function filtersWhere(filters: Filter[] = [], code?: string, now = new Date()): string {
-  const built = filters.map((f) => filterWhere(f, now)).filter(Boolean).join('~and')
-  const extra = code?.trim()
-  if (!extra) return built
-  return built ? `(${built})~and(${extra})` : extra
+/** One filter as NocoDB filter code, e.g. (Status,eq,Paid). Groups become ((A)~or(B)). Empty string when the filter is not active. */
+export function filterWhere(f: Filter, now = new Date()): string {
+  const n = filterNode(f, now)
+  return n ? nocoWhere(n) : ''
 }
+
+/** A tree as filter code for the Postgres reader (server/where.mjs), a real grammar: every group in its own brackets. */
+function plainWhere(n: WhereNode): string {
+  const part = (k: WhereNode) => (k.t === 'and' || k.t === 'or' ? `(${plainWhere(k)})` : plainWhere(k))
+  if (n.t === 'cond') return `(${n.field},${n.op}${n.sub ? ',' + n.sub : ''}${n.value !== '' || !n.sub ? ',' + n.value : ''})`
+  if (n.t === 'not') return '~not' + (n.kid.t === 'cond' ? plainWhere(n.kid) : `(${plainWhere(n.kid)})`)
+  return n.kids.map((k, i) => (i === 0 ? '' : `~${n.t}`) + part(k)).join('')
+}
+
+/**
+ * A list of filters (AND) as filter code, with optional hand-written code added. For NocoDB (the default) it is written so
+ * NocoDB reads it as meant (see nocodb-where.ts), and FilterCodeError (with the code) is thrown when NocoDB can't be given
+ * these filters together. `nocodb` false = a Postgres connection: the filters are written plainly and the code added as it is.
+ */
+export function filtersWhere(filters: Filter[] = [], code?: string, now = new Date(), nocodb = true): string {
+  const kids = filters.map((f) => filterNode(f, now, nocodb)).filter((x): x is WhereNode => !!x)
+  const extra = code?.trim()
+  if (!nocodb) {
+    const built = kids.length ? plainWhere(kids.length === 1 ? kids[0] : { t: 'and', kids }) : ''
+    return extra ? (built ? `(${built})~and(${extra})` : extra) : built
+  }
+  if (extra) {
+    let tree: WhereNode | undefined
+    try { tree = parseWhere(extra) } catch { /* not read here */ }
+    if (!tree) {
+      // Code this builder can't read goes to NocoDB as it is (NocoDB says what is wrong), but can't be joined to filters
+      // safely: an "or" in it could reach past them.
+      if (!kids.length) return extra
+      throw new FilterCodeError('This filter code can’t be checked here, so it can’t be added to the filters set above. Check how it is written, or put every condition in the filter code.', extra)
+    }
+    // Hand-written code alone goes as it is when NocoDB reads it right; otherwise (and with filters) it is written again safely.
+    if (!kids.length && !nocoProblem(extra, tree)) return extra
+    kids.push(tree)
+  }
+  if (!kids.length) return ''
+  return nocoWhere(kids.length === 1 ? kids[0] : { t: 'and', kids })
+}
+export { FilterCodeError }
 
 const text = (v: unknown): string => {
   if (v == null) return ''
@@ -243,7 +302,7 @@ export function filterMatches(row: Record<string, unknown>, f: Filter, now = new
   switch (op) {
     case 'eq': return s === f.value
     case 'neq': return s !== f.value
-    case 'like': return s.toLowerCase().includes((f.value ?? '').toLowerCase())
+    case 'like': return s.toLowerCase().includes(String(f.value ?? '').toLowerCase())
     case 'gt': return !blank && n > x
     case 'lt': return !blank && n < x
     case 'gte': return !blank && n >= x

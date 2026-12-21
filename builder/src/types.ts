@@ -175,7 +175,7 @@ export interface BarFilter {
  * are ignored. Filters in a list are combined with AND.
  */
 /** `date`: the field is a date, so the value is compared as a day (an exact date, or a relative one such as "today"). */
-export interface Filter { field: string; op: FilterOp; value?: string; values?: string[]; any?: Filter[]; date?: boolean }
+export interface Filter { field: string; op: FilterOp; value?: string; values?: string[]; any?: Filter[]; date?: boolean; /** set per query, not saved: the field is a multiple-choice field */ multi?: boolean }
 export interface Sort { field: string; dir: 'asc' | 'desc' }
 
 export type CellFormat = 'text' | 'number' | 'currency' | 'percent' | 'date' | 'badge' | 'checkbox'

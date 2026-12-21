@@ -53,7 +53,7 @@ test('which filters compare days: only those on date fields', () => {
 
 test('date filters as NocoDB filter code, by whole days', () => {
   const w = (op, value) => filterWhere({ field: 'Collect by', op, value, date: true }, NOW)
-  assert.equal(w('eq', 'today'), '((Collect by,gte,exactDate,2026-12-16)~and(Collect by,lt,exactDate,2026-12-17))')
+  assert.equal(w('eq', 'today'), '(Collect by,gte,exactDate,2026-12-16)~and(Collect by,lt,exactDate,2026-12-17)')
   assert.equal(w('neq', 'today'), '((Collect by,is,blank)~or(Collect by,lt,exactDate,2026-12-16)~or(Collect by,gte,exactDate,2026-12-17))')
   assert.equal(w('lt', 'one_week_ago'), '(Collect by,lt,exactDate,2026-12-09)')
   assert.equal(w('gt', 'days_from_now:3'), '(Collect by,gte,exactDate,2026-12-20)')

@@ -1,7 +1,7 @@
-import { errorText, getBaseIds } from './api'
+import { errorText, getBaseIds, getConnections } from './api'
 import { firstImage } from './attachments'
 import { DEMO, demoColumns, demoLinked, demoRows, demoTables, demoViewFilter } from './demo'
-import { filterMatches, filtersWhere, markDateFilters } from './filter-core'
+import { FilterCodeError, filterMatches, filtersWhere, markDateFilters } from './filter-core'
 import type { ColumnMeta, Filter, NcRecord, Sort, TableMeta, ViewMeta } from './types'
 import { parseWhere, whereFields, whereMatches } from './where'
 
@@ -10,10 +10,26 @@ export const LAYOUT_TABLE = 'app_builder_layouts'
 /** Read-only calls to NocoDB through the app server (which adds the API token). */
 export const nocoPrefix = (conn?: string) => '/nocodb' + (conn ? `/@${conn}` : '')
 
+/** In the builder (not in the app people use), filter problems also show the filter code, so a bad filter can be found. */
+const inEditor = () => typeof location !== 'undefined' && location.pathname.startsWith('/edit')
+const withCode = (msg: string, code?: string) => (code && inEditor() ? `${msg} Filter code: ${code}` : msg)
+
+/** A failed read as an error; when NocoDB says the filter is wrong, it says so in plain words (`filter` is set). */
+async function ncError(r: Response, path: string): Promise<Error> {
+  const msg = await errorText(r, 'NocoDB')
+  const m = /[?&]where=([^&]*)/.exec(path)
+  if (!m || (r.status !== 400 && r.status !== 422)) return new Error(msg)
+  let code = m[1]
+  try { code = decodeURIComponent(code) } catch { /* keep as sent */ }
+  const why = msg.replace(/^NocoDB \d+:\s*/, '').replace(/^\{"msg":"(.*)"\}$/, '$1')
+  if (!/filter|alias|bracket|invalid field|operator|condition|no field|not available/i.test(why)) return new Error(msg)   // e.g. a sort NocoDB can't do
+  return Object.assign(new Error(withCode(`NocoDB could not use this element’s filters (${why}).`, code)), { filter: true })
+}
+
 async function req<T>(path: string, conn?: string): Promise<T> {
   const r = await fetch(nocoPrefix(conn) + path)
   if (r.status === 401) { window.dispatchEvent(new Event('app-signed-out')); throw new Error('Signed out') }
-  if (!r.ok) throw new Error(await errorText(r, 'NocoDB'))
+  if (!r.ok) throw await ncError(r, path)
   return r.json() as Promise<T>
 }
 
@@ -21,7 +37,7 @@ async function req<T>(path: string, conn?: string): Promise<T> {
 async function reqMaybe<T>(path: string, conn?: string): Promise<T | undefined> {
   const r = await fetch(nocoPrefix(conn) + path)
   if (r.status === 401) { window.dispatchEvent(new Event('app-signed-out')); throw new Error('Signed out') }
-  if (!r.ok) throw new Error(await errorText(r, 'NocoDB'))
+  if (!r.ok) throw await ncError(r, path)
   const t = (await r.text()).trim()
   return t && t !== 'null' ? (JSON.parse(t) as T) : undefined
 }
@@ -94,7 +110,12 @@ export async function getColumns(tableId: string, conn?: string): Promise<Column
  * NocoDB where syntax: (Field,op,value)~and(Field2,op,value). `code` is extra filter code typed by hand
  * (any valid where text); it is added to the filters with ~and. Presets such as "today" are worked out as of now.
  */
-export const buildWhere = (filters: Filter[] = [], code?: string): string => filtersWhere(filters, code)
+export function buildWhere(filters: Filter[] = [], code?: string, postgres = false): string {
+  try { return filtersWhere(filters, code, new Date(), !postgres) } catch (e) {
+    if (e instanceof FilterCodeError) throw Object.assign(new Error(withCode(e.message, e.where)), { filter: true })
+    throw e
+  }
+}
 
 /**
  * The filters with their date fields marked (see markDateFilters), from the table's fields, which are cached. A filter saved
@@ -102,16 +123,20 @@ export const buildWhere = (filters: Filter[] = [], code?: string): string => fil
  * the filters go as they are.
  */
 async function withDates(tableId: string, opts: QueryOpts): Promise<QueryOpts> {
-  if (!opts.filters?.length) return opts
+  // A Postgres connection reads filter code with a real grammar (server/where.mjs), so NocoDB's limits don't apply there.
+  const postgres = !DEMO && (opts.filters?.length || opts.where?.trim())
+    ? await getConnections().then((cs) => cs.find((c) => (opts.conn ? c.id === opts.conn : c.isDefault && c.type !== 'n8n'))?.type === 'postgres', () => false)
+    : false
+  if (!opts.filters?.length) return { ...opts, postgres }
   const cols = await getColumns(tableId, opts.conn).catch(() => [] as ColumnMeta[])
-  return { ...opts, filters: markDateFilters(opts.filters, cols) }
+  return { ...opts, postgres, filters: markDateFilters(opts.filters, cols) }
 }
 
 /** How many rows match, counted by the database itself (so a tile needs no rows). Postgres connections answer the same request. */
 export async function countRecords(tableId: string, opts: QueryOpts = {}): Promise<number> {
   if (DEMO) return (await getRecords(tableId, 100000, opts)).length
   opts = await withDates(tableId, opts)
-  const where = buildWhere(opts.filters, opts.where)
+  const where = buildWhere(opts.filters, opts.where, opts.postgres)
   const r = await req<{ count?: number }>(`/api/v2/tables/${tableId}/records/count?` +
     (opts.viewId ? `viewId=${encodeURIComponent(opts.viewId)}&` : '') + (where ? `where=${encodeURIComponent(where)}` : ''), opts.conn)
   if (typeof r.count !== 'number') throw new Error('No count')
@@ -127,7 +152,7 @@ function demoFilter(rows: NcRecord[], opts: QueryOpts): NcRecord[] {
   return out
 }
 
-export interface QueryOpts { filters?: Filter[]; where?: string; sort?: Sort; viewId?: string; conn?: string }
+export interface QueryOpts { filters?: Filter[]; where?: string; sort?: Sort; viewId?: string; conn?: string; /** set by withDates */ postgres?: boolean }
 
 const noUpdatedAt = new Set<string>()  // tables (by connection|id) that have no UpdatedAt column
 /**
@@ -138,7 +163,7 @@ const noUpdatedAt = new Set<string>()  // tables (by connection|id) that have no
 export async function getSignature(tableId: string, opts: QueryOpts = {}): Promise<string> {
   if (DEMO) return 'demo'
   opts = await withDates(tableId, opts)
-  const where = buildWhere(opts.filters, opts.where)
+  const where = buildWhere(opts.filters, opts.where, opts.postgres)
   const base = `/api/v2/tables/${tableId}/records?limit=1` +
     (opts.viewId ? `&viewId=${encodeURIComponent(opts.viewId)}` : '') +
     (where ? `&where=${encodeURIComponent(where)}` : '')
@@ -149,7 +174,7 @@ export async function getSignature(tableId: string, opts: QueryOpts = {}): Promi
       const r = await req<R>(base + '&sort=-UpdatedAt', opts.conn)
       const u = r.list[0]?.UpdatedAt ?? r.list[0]?.CreatedAt
       if (u !== undefined || r.list.length === 0) return `${r.pageInfo?.totalRows ?? r.list.length}|${u ?? ''}`
-    } catch { /* table has no UpdatedAt column */ }
+    } catch { /* the table has no UpdatedAt column (a filter problem shows up in the request below too) */ }
     noUpdatedAt.add(nk)
   }
   const r = await req<R>(base, opts.conn)
@@ -178,7 +203,7 @@ export async function getRecords(tableId: string, limit = 200, opts: QueryOpts =
   }
   const out: NcRecord[] = []
   let offset = 0
-  const where = buildWhere(opts.filters, opts.where)
+  const where = buildWhere(opts.filters, opts.where, opts.postgres)
   const extra =
     (opts.viewId ? `&viewId=${encodeURIComponent(opts.viewId)}` : '') +
     (where ? `&where=${encodeURIComponent(where)}` : '') +
@@ -253,7 +278,7 @@ export interface AllRecords { rows: NcRecord[]; total?: number; truncated: boole
 async function reqAbortable<T>(path: string, conn: string | undefined, signal?: AbortSignal): Promise<T> {
   const r = await fetch(nocoPrefix(conn) + path, { signal })
   if (r.status === 401) { window.dispatchEvent(new Event('app-signed-out')); throw new Error('Signed out') }
-  if (!r.ok) throw new Error(await errorText(r, 'NocoDB'))
+  if (!r.ok) throw await ncError(r, path)
   return r.json() as Promise<T>
 }
 
@@ -277,7 +302,7 @@ export async function getAllRecords(tableId: string, o: AllRecordsOpts = {}): Pr
     o.onProgress?.(Math.min(total, cap), total)
     return { rows: rows.slice(0, cap), total, truncated: total > cap }
   }
-  const where = buildWhere(opts.filters, opts.where)
+  const where = buildWhere(opts.filters, opts.where, opts.postgres)
   const fieldsOk = o.fields?.length && o.fields.every((f) => !/[,()]/.test(f))
   const extra =
     (fieldsOk ? `&fields=${encodeURIComponent(o.fields!.join(','))}` : '') +

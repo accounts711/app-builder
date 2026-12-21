@@ -34,13 +34,15 @@ test('filter code: the new operators and OR groups in NocoDB\'s own language', (
   assert.equal(filterWhere({ field: 'Paid', op: 'checked' }), '(Paid,eq,true)')
   assert.equal(filterWhere({ field: 'Paid', op: 'unchecked' }), '(Paid,neq,true)')
   assert.equal(filterWhere({ field: 'Status', op: 'anyof', values: ['New', 'Ready'] }), '(Status,in,New,Ready)')
-  assert.equal(filterWhere({ field: 'Status', op: 'noneof', values: ['Done'] }), '~not(Status,in,Done)')
-  assert.equal(filterWhere({ field: 'Due', op: 'within', value: 'this_week' }, NOW), '((Due,gte,exactDate,2026-12-14)~and(Due,lt,exactDate,2026-12-21))')
+  assert.equal(filterWhere({ field: 'Status', op: 'noneof', values: ['Done'] }), '(Status,neq,Done)')
+  assert.equal(filterWhere({ field: 'Tags', op: 'anyof', values: ['New', 'Ready'], multi: true }), '(Tags,anyof,New,Ready)')   // a multiple-choice field
+  assert.equal(filterWhere({ field: 'Tags', op: 'noneof', values: ['Done', 'Lost'], multi: true }), '(Tags,nanyof,Done,Lost)')
+  assert.equal(filterWhere({ field: 'Due', op: 'within', value: 'this_week' }, NOW), '(Due,gte,exactDate,2026-12-14)~and(Due,lt,exactDate,2026-12-21)')
   assert.equal(filterWhere({ field: 'Due', op: 'within', value: 'past_or_today' }, NOW), '(Due,lt,exactDate,2026-12-17)')
   assert.equal(filterWhere({ field: 'Due', op: 'within', value: 'future_or_today' }, NOW), '(Due,gte,exactDate,2026-12-16)')
   const group = { field: '', op: 'eq', any: [{ field: 'Status', op: 'eq', value: 'New' }, { field: 'Qty', op: 'gt', value: '5' }, { field: 'X', op: 'eq', value: '' }] }
-  assert.equal(filterWhere(group), '(((Status,eq,New))~or((Qty,gt,5)))') // the half-built one is left out
-  assert.equal(filtersWhere([{ field: 'A', op: 'eq', value: '1' }, group], '(B,eq,2)'), '((A,eq,1)~and(((Status,eq,New))~or((Qty,gt,5))))~and((B,eq,2))')
+  assert.equal(filterWhere(group), '((Status,eq,New)~or(Qty,gt,5))') // the half-built one is left out; one pair of brackets per group
+  assert.equal(filtersWhere([{ field: 'A', op: 'eq', value: '1' }, group], '(B,eq,2)'), '((Status,eq,New)~or(Qty,gt,5))~and(A,eq,1)~and(B,eq,2)')
   assert.equal(filtersWhere([], '(B,eq,2)'), '(B,eq,2)')
   assert.equal(filtersWhere([{ field: 'A', op: 'eq', value: '' }]), '')
 })

@@ -100,8 +100,11 @@ legend { color: var(--mute); font-size: 12px; }
 .frow > label > input, .frow > label > select { width: 100%; min-width: 0; box-sizing: border-box; }
 .frow.wrap { flex-wrap: wrap; }
 /* a filter row in the side panel: the field on its own line, the condition, value and buttons below it */
-.props .frow.filt { flex-wrap: wrap; }
-.props .frow.filt > select:first-child { flex: 1 1 100%; }
+:is(.props, .props-col) .frow.filt { flex-wrap: wrap; }
+:is(.props, .props-col) .frow.filt > select:first-child { flex: 1 1 100%; }
+/* filter lists grow with their rows and the side panel scrolls: a small scroll box of its own (with the "or" group's box inside
+   it) hid new rows, because a scrolling fieldset jumps back to the top when a row is added */
+fieldset.filters, fieldset.forgroup { max-height: none; overflow: visible; }
 .frow.filt > button { flex: none; }
 .frow.filt:has(> .filt-hint) { flex-wrap: wrap; }
 .filt-hint { display: block; flex: 1 1 100%; margin: 0 0 2px; }
