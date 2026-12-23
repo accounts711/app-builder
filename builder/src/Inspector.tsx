@@ -10,6 +10,8 @@ import { FilterBarInspector } from './FilterBar'
 import { getConnections, isDb } from './api'
 import type { ConnInfo } from './api'
 import { getRecords, listTables } from './nocodb'
+import { DateScopeControl } from './DateScopeInspector'
+import { FILTERED_TYPES, withoutField } from './datescope-core'
 import { FiltersEditor } from './FilterEditor'
 import { TablePicker } from './TablePicker'
 import { TimelineInspector } from './TimelineInspector'
@@ -21,6 +23,8 @@ import { TileInspector } from './TileInspector'
 import { GridInspector } from './GridInspector'
 import { HEIGHTS, heightOf, withFill, withHeight } from './height-core'
 import { RecordInspector } from './RecordView'
+import { SettingsBoundary } from './BlockBoundary'
+import { normalizeBlock } from './normalize-core'
 import { BLOCK_LABELS, isKnownBlockType } from './types'
 import type { Agg, Block, BlockConfig, ColumnMeta, NcRecord, PopupView, TableMeta, ViewMeta } from './types'
 
@@ -37,6 +41,8 @@ interface Props {
   /** The app's shared "Matching fields" (layout.fieldMap), used by charts over time. */
   fieldMap?: FieldMap
   onFieldMapChange?: (fm: FieldMap) => void
+  /** The page has a date range its elements can follow. */
+  pageHasRange?: boolean
 }
 
 const AGGS: Agg[] = ['count', 'sum', 'avg', 'min', 'max']
@@ -50,10 +56,10 @@ export function Inspector(props: Props) {
       </div>
     )
   }
-  return <KnownInspector {...props} />
+  return <SettingsBoundary block={props.block}><KnownInspector {...props} block={normalizeBlock(props.block)} /></SettingsBoundary>
 }
 
-function KnownInspector({ block, tables, columns, views, siblings, pages, popupViews, onViewsChange, onChange, fieldMap, onFieldMapChange }: Props) {
+function KnownInspector({ block, tables, columns, views, siblings, pages, popupViews, onViewsChange, onChange, fieldMap, onFieldMapChange, pageHasRange = false }: Props) {
   const c = block.config
   const [sample, setSample] = useState<NcRecord>()
   const [conns, setConns] = useState<ConnInfo[]>([])
@@ -73,6 +79,8 @@ function KnownInspector({ block, tables, columns, views, siblings, pages, popupV
   const set = (patch: Partial<Block>) => onChange({ ...block, ...patch })
   const setC = (patch: Partial<BlockConfig>) => onChange({ ...block, config: { ...c, ...patch } })
   const names = columns.map((x) => x.title)
+  // another table: its dates stay on the same range, but the old table's date field means nothing there
+  const keptDates: Partial<BlockConfig> = c.dateScope ? { dateScope: withoutField(c.dateScope) } : {}
   // Gallery and kanban covers: attachment fields, then fields holding picture links (see pictureFieldOptions).
   const pictureFields = pictureFieldOptions(columns, sample, c.imageField)
   const pictureLinks = pictureFields.some((n) => columns.find((x) => x.title === n)?.uidt !== 'Attachment')
@@ -96,6 +104,7 @@ function KnownInspector({ block, tables, columns, views, siblings, pages, popupV
         <input type="range" min={2} max={12} value={block.span} onChange={(e) => set({ span: +e.target.value })} />
       </label>
       <HeightControl block={block} onChange={onChange} />
+      {(block.type === 'calendar' || block.type === 'timechart') && <DateScopeControl block={block} columns={[]} onChange={onChange} pageHasRange={pageHasRange} />}
 
       {block.type === 'divider' ? (
         <small className="hint">A line that separates sections. Use Custom CSS below to restyle it.</small>
@@ -108,7 +117,7 @@ function KnownInspector({ block, tables, columns, views, siblings, pages, popupV
       ) : block.type === 'calendar' ? (
         <CalendarInspector block={block} popupViews={popupViews} onChange={onChange} />
       ) : block.type === 'supersum' ? (
-        <SuperSumInspector block={block} onChange={onChange} />
+        <SuperSumInspector block={block} onChange={onChange} pageHasRange={pageHasRange} />
       ) : block.type === 'form' ? (
         <FormInspector block={block} columns={columns} blockTables={blockTables} conns={conns} onChange={onChange} />
       ) : block.type === 'review' ? (
@@ -119,14 +128,14 @@ function KnownInspector({ block, tables, columns, views, siblings, pages, popupV
         <>
           {dbs.length > 1 && (
             <label>Database connection
-              <select value={block.connectionId ?? ''} onChange={(e) => onChange({ ...block, connectionId: e.target.value || undefined, tableId: undefined, viewId: undefined, config: { limit: c.limit, actions: c.actions, css: c.css } })}>
+              <select value={block.connectionId ?? ''} onChange={(e) => onChange({ ...block, connectionId: e.target.value || undefined, tableId: undefined, viewId: undefined, config: { limit: c.limit, actions: c.actions, css: c.css, ...keptDates } })}>
                 <option value="">Default{defaultDb ? ` (${defaultDb.name})` : ''}</option>
                 {dbs.filter((x) => !x.isDefault).map((x) => <option key={x.id} value={x.id}>{x.name}</option>)}
               </select>
             </label>
           )}
           <label>Table
-            <TablePicker value={block.tableId} tables={blockTables} conn={block.connectionId} onChange={(id) => onChange({ ...block, tableId: id, viewId: undefined, config: { limit: c.limit, actions: c.actions, recordViewId: c.recordViewId, css: c.css } })} />
+            <TablePicker value={block.tableId} tables={blockTables} conn={block.connectionId} onChange={(id) => onChange({ ...block, tableId: id, viewId: undefined, config: { limit: c.limit, actions: c.actions, recordViewId: c.recordViewId, css: c.css, ...keptDates } })} />
           </label>
 
           {block.tableId && (
@@ -138,6 +147,7 @@ function KnownInspector({ block, tables, columns, views, siblings, pages, popupV
                 </select>
                 <small>Rows come from this NocoDB view and respect its filters and sort. Extra filters below apply on top.</small>
               </label>
+              {FILTERED_TYPES.includes(block.type) && <DateScopeControl block={block} columns={columns} onChange={onChange} pageHasRange={pageHasRange} />}
               <FiltersEditor filters={c.filters ?? []} columns={columns} onChange={(filters) => setC({ filters })} legend="Extra filters (all must match)" />
               <div className="frow">
                 <select value={c.sort?.field ?? ''} onChange={(e) => setC({ sort: e.target.value ? { field: e.target.value, dir: c.sort?.dir ?? 'asc' } : undefined })}>

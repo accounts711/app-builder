@@ -1,6 +1,6 @@
 // Layout schema v1: the JSON stored in NocoDB and rendered by the React app.
 import type { LinkDisplay } from './link-core'
-import type { FieldMap, TimeChartConfig } from './timechart-core'
+import type { FieldMap, TcRange, TimeChartConfig } from './timechart-core'
 /** How editing a value starts: a double-click (a single click opens the record) or one click. */
 export type EditClick = 'single' | 'double'
 export type BlockType = 'grid' | 'kanban' | 'gallery' | 'number' | 'bar' | 'text' | 'button' | 'divider' | 'calendar' | 'supersum' | 'review' | 'form' | 'timeline' | 'notes' | 'timechart'
@@ -179,12 +179,19 @@ export interface Filter { field: string; op: FilterOp; value?: string; values?: 
 export interface Sort { field: string; dir: 'asc' | 'desc' }
 
 export type CellFormat = 'text' | 'number' | 'currency' | 'percent' | 'date' | 'badge' | 'checkbox'
+/** A money value's currency: a fixed one, or 'auto' = each row's own, read from its currency field (default "Currency"). */
+export type CurrencyChoice = 'EUR' | 'GBP' | 'USD' | 'auto'
+/** How a date column reads: 'day' = Mon 14 Dec, 'week' = w/c 14 Dec. Missing = as before. */
+export type DateLook = 'day' | 'week'
 export interface GridColumn {
   field: string
   label?: string
   width?: number             // px; omitted = auto
   align?: 'left' | 'center' | 'right'
   format?: CellFormat
+  currency?: CurrencyChoice  // format 'currency': whose sign is shown (missing = the prefix, as before)
+  currencyField?: string     // currency 'auto': the field holding each row's currency (default "Currency")
+  dateLook?: DateLook        // format 'date'
   decimals?: number
   prefix?: string
   suffix?: string
@@ -270,6 +277,7 @@ export interface BlockConfig {
   columns?: GridColumn[]     // grid: ordered columns with per-column options
   style?: GridStyle          // grid: look and feel
   rules?: CondRule[]         // grid: conditional formatting
+  dateScope?: DateScope      // which dates this element shows: the page's date range, its own, or none (missing = as before: no date condition)
   css?: string               // custom CSS for this block (nested under the block, so you can write `.grid th { ... }`)
   filters?: Filter[]         // AND-combined, applied by NocoDB (where=)
   sort?: Sort                // applied by NocoDB (sort=)
@@ -312,6 +320,8 @@ export interface SSFigure {
   filters?: Filter[]         // point-and-click filters (AND)
   where?: string             // filter code in NocoDB's where language, added with ~and
   limit?: number             // most rows read (default 1000, up to 5000)
+  dateField?: string         // this figure's own date field, when it differs from the element's dateScope.field
+  dateScope?: 'previous' | 'none'   // 'previous' = read the comparison dates instead; 'none' = every date (missing = the element's dates)
 }
 export type SSOp = '+' | '-' | '*' | '/'
 export type SSNode = { k: 'fig'; name: string } | { k: 'num'; value: number } | { k: 'group'; terms: SSTerm[] }
@@ -332,6 +342,32 @@ export interface SuperSumConfig {
   fallback?: string          // shown when it cannot be worked out, e.g. dividing by zero (default —)
   color?: string             // colour of the number
   colors?: SSColorRule[]     // colour the number by its value; the first rule that matches wins
+  delta?: DeltaConfig        // the change against an earlier period, under the number (needs dates: BlockConfig.dateScope)
+  currency?: CurrencyChoice  // format 'currency': the sign shown. Rows in two currencies are never added together: a warning shows instead
+  currencyField?: string     // the field holding each row's currency (default "Currency")
+}
+
+// ---------- dates across a page ----------
+/** A date range people can change at the top of a page; elements with dateScope.mode 'page' follow it. */
+export interface PageDateRange {
+  enabled: boolean
+  default?: TcRange          // the range a page opens on (default last12w)
+  from?: string; to?: string // YYYY-MM-DD, for default 'custom' (to = the last day, included)
+  presets?: TcRange[]        // the choices offered (missing = the usual ones)
+  compare?: 'none' | 'prev' | 'lastYear'   // what "previous" means for figures that read the comparison dates (default prev)
+}
+/** Which dates an element shows. 'page' = the page's date range; 'fixed' = its own `range` (none set = every date); 'none' = never dated. */
+export interface DateScope {
+  mode: 'page' | 'fixed' | 'none'
+  field?: string             // the date field the condition is on (a chart uses its own date field; a calendar only opens on the month)
+  range?: TcRange; from?: string; to?: string   // mode 'fixed'
+}
+/** The change against an earlier period. Only finished days count, on both sides. */
+export interface DeltaConfig {
+  against: 'none' | 'prev' | 'lastYear'
+  show?: 'percent' | 'amount' | 'both'     // default percent
+  goodWhen?: 'up' | 'down'                 // colours follow this, the arrow follows the real direction (default up)
+  neutralBand?: number                     // changes smaller than this % are grey with no arrow (default 0)
 }
 
 // ---------- form ----------
@@ -499,6 +535,7 @@ export interface Page {
   roles?: Who[]              // who can see this page: roles and/or named people (missing = everyone who can open the app). Admins always see every page.
   blocks: Block[]            // elements on the page (empty on a portal page)
   portal?: PortalConfig      // set = this is a portal page, not a page of elements
+  dateRange?: PageDateRange  // a date range at the top of the page that its elements follow (missing = none)
 }
 
 /** A named record-popup layout that any block can use. Buttons it places are snapshotted in `actions`. */

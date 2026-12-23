@@ -10,6 +10,7 @@ import { CellEditor, EditCtx, editClickOf, editKind, editTip, isEditableType } f
 import { FiltersEditor } from './FilterEditor'
 import { LINKABLE_TYPES } from './link-core'
 import { notify } from './n8n'
+import { isSlim, WAITING } from './grid-fields'
 import { getColumns, getLinked, getRecord } from './nocodb'
 import { RecordView, linkText } from './RecordView'
 import { RELATED_LIMIT, cleanPaths, isLinkCol, loadRelated, pathTables } from './related-core'
@@ -126,6 +127,7 @@ export function LinkChips({ row, col, block }: { row: NcRecord; col: ColumnMeta;
     return () => { on = false }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [tableId, col.id, String(parentKey), count, conn])
+  if (v === WAITING) return <>{WAITING}</>   // not read yet: a dash would say nothing is linked
   const records = (given as NcRecord[] | undefined) ?? list
   if (!records) return <>{err ? <span className="hint" title={err}>{count} linked</span> : count ? <span className="hint">{count} linked…</span> : '—'}</>
   if (!records.length) return <>—</>
@@ -163,6 +165,9 @@ export function RelatedList({ it, row, cols, block, preview, click: popupClick }
   const setup = JSON.stringify(r ?? {})
   const which = `${tableId}|${String(parentKey)}|${setup}`
   const shownFor = useRef(which)
+  // `row` itself: a live update of the record reads the list again. Not when only the rest of the same record came in.
+  const [seen, setSeen] = useState({ row, n: 0 })
+  if (seen.row !== row) setSeen({ row, n: seen.n + (isSlim(seen.row) && !isSlim(row) ? 0 : 1) })
   useEffect(() => {
     if (!r || !tableId || parentKey == null || !cleanPaths(r).length) { setState({ rows: [], total: 0, problems: [], truncated: false, loading: false }); return }
     let on = true
@@ -173,9 +178,8 @@ export function RelatedList({ it, row, cols, block, preview, click: popupClick }
     loadRelated(tableId, parentKey, r, { columns: columnsOf(conn), linked: (t, c, k, fields) => getLinked(t, c, k, { fields, conn, limit: 1000 }) })
       .then((res) => on && setState({ ...res, loading: false }), (e: Error) => on && setState({ rows: [], total: 0, problems: [], truncated: false, err: e.message, loading: false }))
     return () => { on = false }
-    // `row` itself: a live update of the record reads the list again
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [setup, tableId, String(parentKey), conn, row])
+  }, [setup, tableId, String(parentKey), conn, seen.n])
   if (!r) return null
   const fields = r.fields ?? []
   const paths = cleanPaths(r)

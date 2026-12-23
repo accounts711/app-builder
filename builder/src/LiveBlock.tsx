@@ -1,4 +1,6 @@
-import { useCallback, useContext, useEffect, useMemo, useState } from 'react'
+import { useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react'
+import { BlockBoundary } from './BlockBoundary'
+import { normalizeBlock } from './normalize-core'
 import { gridColumnOf, sideAt, type DropSide } from './page-layout-core'
 import { boxHeight } from './height-core'
 import { PageButton } from './Actions'
@@ -10,6 +12,9 @@ import { FormBlock } from './FormBlock'
 import { ReviewBlock } from './ReviewBlock'
 import { SuperSumBlock } from './SuperSumBlock'
 import { TimeChartBlock } from './TimeChartBlock'
+import { scopeSel } from './daterange-core'
+import { DateRangeCtx, useToday } from './daterange-ctx'
+import { daysOf, FILTERED_TYPES, rowsOfDays, scopeFilters, widerFilters } from './datescope-core'
 import { ActionCtx, canEditBlock, EditCtx, makeEditApi } from './editing'
 import type { EditApi } from './editing'
 import { applyBar, emptyBar, FilterBar } from './FilterBar'
@@ -20,18 +25,22 @@ import { RelatedEditCtx } from './RelatedRecords'
 import { startLive } from './live'
 import { filterMatches } from './filter-core'
 import { NavCtx } from './navctx'
-import { countRecords, getColumns, getRecords, getSignature, getTableTitle } from './nocodb'
+import { EVERY_FIELD, gridFields, gridFieldsKey, isSlim, markSlim, waitingRow, wholeRow } from './grid-fields'
+import { countRecords, fullRow, getColumns, getRecords, getSignature, getTableTitle } from './nocodb'
 import { TimelineBlock } from './TimelineBlock'
 import { isKnownBlockType, OP_LABELS } from './types'
 import type { Block, ColumnMeta, Filter, NcRecord, PopupView } from './types'
+import { isRealDateField } from './timechart-core'
+import './css/daterange.css'
 
 /**
  * The record popup. `at` / `count` and the arrows step through the records the block is showing (the same list a "then go to
  * the next record" button follows). The popup's own header is small: the record layout draws the title and buttons itself.
  */
-function RecordModal({ row, cols, block, views, onClose, editing, history, at, count, onStep }: {
+function RecordModal({ row, cols, block, views, onClose, editing, history, at, count, onStep, waiting }: {
   row: NcRecord; cols: ColumnMeta[]; block: Block; views: PopupView[]; onClose: () => void; editing?: EditApi; history?: HistoryCtx
   at: number; count: number; onStep: (d: -1 | 1) => void
+  waiting?: string   // some fields are still being read (or could not be): said above the record, and no buttons meanwhile
 }) {
   const r = resolveRecord(block, views)
   const ownClose = r.layout?.headerButtons === false   // the record layout's own sticky header has the ✕ unless it is turned off
@@ -60,8 +69,9 @@ function RecordModal({ row, cols, block, views, onClose, editing, history, at, c
             {ownClose && <button type="button" onClick={onClose} aria-label="Close">✕</button>}
           </header>
         ) : null}
+        {waiting && <p className="hint" role="status">{waiting}</p>}
         {/* keyed by the record: stepping to the next one starts its lists, chips and popups on top afresh */}
-        <RecordView key={String(row[cols.find((c) => c.pk)?.title ?? ''] ?? '')} row={row} cols={cols} layout={r.layout} block={r.block} editing={editing} history={history} onClose={ownClose ? undefined : onClose} />
+        <RecordView key={String(row[cols.find((c) => c.pk)?.title ?? ''] ?? '')} row={row} cols={cols} layout={r.layout} block={waiting ? { ...r.block, config: { ...r.block.config, actions: [] } } : r.block} editing={editing} history={history} onClose={ownClose ? undefined : onClose} />
       </div>
     </div>
   )
@@ -101,7 +111,14 @@ export function BlockCss({ block }: { block: Block }) {
 
 interface LiveBlockProps {
   block: Block; pageName: string; popupViews: PopupView[]; edit?: EditProps
-  onRows: (id: string, rows: NcRecord[]) => void; getRows: (id: string) => NcRecord[]
+  onRows: (id: string, rows: NcRecord[] | null) => void; getRows: (id: string) => NcRecord[] | null
+  sent?: boolean   // a page button sends this element's rows to a workflow, so they are read whole (sendsRowsOf in grid-fields.ts)
+}
+
+/** In the editor: why the dates do nothing yet, or may not do what they say. */
+function DateHint({ field, columns }: { field?: string; columns: ColumnMeta[] }) {
+  if (!columns.length || (field && isRealDateField(columns.find((c) => c.title === field)))) return null
+  return <div className="dr-note warn">{field ? `“${field}” is not a date field in this table, so these dates can’t be relied on. Pick another one under Dates in the settings.` : 'Every date is shown: pick the date field under Dates in the settings.'}</div>
 }
 
 /** An element type this version has never heard of (the design came from a newer builder): kept exactly as it is, not drawn. */
@@ -130,10 +147,16 @@ function UnknownBlock({ block, edit }: { block: Block; edit?: EditProps }) {
 }
 
 export function LiveBlock(props: LiveBlockProps) {
-  return isKnownBlockType(props.block.type) ? <KnownLiveBlock {...props} /> : <UnknownBlock block={props.block} edit={props.edit} />
+  // an element whose settings can't be drawn shows a box in its place; the rest of the page (and the editor) carries on
+  const block = normalizeBlock(props.block)
+  return (
+    <BlockBoundary block={props.block} edit={props.edit}>
+      {isKnownBlockType(block.type) ? <KnownLiveBlock {...props} block={block} /> : <UnknownBlock block={block} edit={props.edit} />}
+    </BlockBoundary>
+  )
 }
 
-function KnownLiveBlock({ block, pageName, popupViews, edit, onRows, getRows }: LiveBlockProps) {
+function KnownLiveBlock({ block, pageName, popupViews, edit, onRows, getRows, sent }: LiveBlockProps) {
   const [rows, setRows] = useState<NcRecord[]>([])
   const [cols, setCols] = useState<ColumnMeta[]>([])
   const [err, setErr] = useState('')
@@ -150,36 +173,67 @@ function KnownLiveBlock({ block, pageName, popupViews, edit, onRows, getRows }: 
   // that field, the rows are asked for again with it, so the database does the filtering (not just the 200 rows loaded).
   const nav = useContext(NavCtx)
   const incoming = nav.incoming && cols.some((c) => c.title === nav.incoming!.field) ? nav.incoming : undefined
-  const filters = incoming ? [...(block.config.filters ?? []), incoming] : block.config.filters
+  // The dates this element shows (the page's range, or its own): a condition on its date field, asked of the database like any
+  // other filter. Elements without date settings get none, so their requests are exactly what they were.
+  const pageDates = useContext(DateRangeCtx)
+  const scope = block.config.dateScope
+  const sel = FILTERED_TYPES.includes(block.type) ? scopeSel(scope, pageDates?.sel) : null
+  const today = useToday(!!sel)
+  const dated = scopeFilters(scope, sel, today)
+  const days = dated && sel && scope?.field ? { field: scope.field, ...daysOf(sel, today) } : undefined
+  const filters = incoming || dated ? [...(block.config.filters ?? []), ...(incoming ? [incoming] : []), ...(dated ?? [])] : block.config.filters
   // A timeline with no sort of its own loads the newest starts first, so a busy table keeps the entries around today within its limit.
   const sort = block.config.sort ?? (block.type === 'timeline' && block.config.timeline?.startField ? { field: block.config.timeline.startField, dir: 'desc' as const } : undefined)
-  const qkey = JSON.stringify([block.connectionId, block.tableId, block.viewId, filters, sort, block.config.limit])
+  // fields a table's rows need from outside its own settings: the filter a tile hands over; all of them when a page button sends them
+  const extra = [...(nav.incoming ? [nav.incoming.field] : []), ...(sent ? [EVERY_FIELD] : [])]
+  const qkey = JSON.stringify([block.connectionId, block.tableId, block.viewId, filters, sort, block.config.limit, gridFieldsKey(block, extra)])
   const sec = block.config.refreshSec   // undefined = follow the database connection's rate (instant)
   const q = { viewId: block.viewId, filters, sort, conn: block.connectionId }
   const countTile = block.type === 'number' && (block.config.agg ?? 'count') === 'count'
 
+  // Answers can land out of order when the dates are changed quickly: only the ones for the current question count, and among
+  // those never an older one over a newer one.
+  const asked = useRef({ key: '', n: 0, landed: 0 })
+  const [rowsKey, setRowsKey] = useState('')   // the question the rows held here answer
+  const heldKey = useRef('')
+  heldKey.current = rowsKey
   const load = useCallback(() => {
     if (!block.tableId || block.type === 'form') { setRows([]); setCols([]); setLoading(false); return } // a form loads its own columns, and needs no rows
     setErr('')
     const tableId = block.tableId
+    const n = ++asked.current.n
+    const mine = () => asked.current.key === qkey && n > asked.current.landed
+    const landed = () => { asked.current.landed = n; setLoading(false) }
+    const limit = block.config.limit ?? 200
+    let cut = false   // the days were cut here, at midnight here (see rowsOfDays)
+    const read = (fields?: string[]) => {
+      const ask = (filters?: Filter[]) => getRecords(tableId, limit, { ...q, filters, ...(fields ? { fields } : {}) })
+      return days ? rowsOfDays(ask, filters ?? [], days, limit).then((r) => { cut = r.cut; return r.rows }) : ask(filters)
+    }
+    const columns = getColumns(tableId, block.connectionId)
     Promise.all([
-      getColumns(tableId, block.connectionId),
-      getRecords(tableId, block.config.limit ?? 200, q),
+      columns,
+      // a table element asks only for the fields it uses (known once the table's fields are)
+      block.type === 'grid'
+        ? columns.then((c) => { const fields = gridFields(block, c, extra); return read(fields).then((r) => markSlim(r, fields)) })
+        : read(),
       countTile ? countRecords(tableId, q).catch(() => undefined) : Promise.resolve(undefined), // no count route (old NocoDB, Postgres without it): the rows are counted instead
     ])
-      .then(([c, r, n]) => { setCols(c); setRows(r); setTotal(n); setSynced(new Date()) })
-      .catch(async (e) => { const title = await getTableTitle(tableId, block.connectionId).catch(() => undefined); setErr(friendlyError(e, block, title)) })
-      .finally(() => setLoading(false))
+      .then(([c, r, count]) => { if (!mine()) return; landed(); setCols(c); setRows(r); setRowsKey(qkey); setTotal(cut ? undefined : count); setErr(''); setSynced(new Date()) })
+      .catch(async (e) => { const title = await getTableTitle(tableId, block.connectionId).catch(() => undefined); if (!mine()) return; landed(); setErr(friendlyError(e, block, title)); 
+        // rows of other dates are not these ('-' = they answer no question at all, also not the one asked before)
+        if (dated && heldKey.current !== qkey) { setRows([]); setTotal(undefined); setRowsKey('-') } })
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [qkey, countTile])
-  useEffect(load, [load])
+  useEffect(() => { asked.current.key = qkey; load() }, [load])   // eslint-disable-line react-hooks/exhaustive-deps
+  const updating = !!dated && !err && !!rowsKey && rowsKey !== qkey   // new dates: what was there stays, faded, until the new rows land
 
   // Live updates: the server tells us when the table changes (or we check every `refreshSec` seconds when the block asks for that).
   useEffect(() => {
     if (!block.tableId || block.type === 'form') return
     return startLive([{
       id: block.id, tableId: block.tableId, conn: block.connectionId, reload: load,
-      signature: () => getSignature(block.tableId!, { viewId: block.viewId, filters, conn: block.connectionId }),
+      signature: () => getSignature(block.tableId!, { viewId: block.viewId, filters: (days && widerFilters(filters ?? [], days)) ?? filters, conn: block.connectionId }),
     }], sec)
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [qkey, sec, load])
@@ -203,10 +257,26 @@ function KnownLiveBlock({ block, pageName, popupViews, edit, onRows, getRows }: 
     const base = applyBar(rows, block.config, bar, cols)
     return incoming ? base.filter((r) => filterMatches(r, incoming)) : base
   }, [rows, block.config, bar, cols, incoming])
-  useEffect(() => { onRows(block.id, shown) }, [shown, block.id, onRows])
+  // (null = not the rows of the dates chosen: a page button must not send those)
+  const current = !dated || rowsKey === qkey
+  useEffect(() => { onRows(block.id, current ? shown : null) }, [shown, current, block.id, onRows])
 
   // The popup steps through the shown records; "then go to the next record" buttons use the same order.
   const openAt = open && keyField ? shown.findIndex((r) => r[keyField] === open[keyField]) : -1
+  // A row read with only some of its fields is completed when it opens: until then the popup shows "…" for the rest, with no
+  // buttons and no editing, so nothing is ever sent or changed from half a record.
+  const waitRow = useMemo(() => (isSlim(open) ? waitingRow(open!, cols) : undefined), [open, cols])
+  const slim = isSlim(open), openKey = open && keyField ? open[keyField] : undefined
+  const [openErr, setOpenErr] = useState('')
+  useEffect(() => {
+    if (!slim || !keyField || !block.tableId) return
+    let on = true
+    setOpenErr('')
+    fullRow(block.tableId, keyField, openKey, { viewId: block.viewId, conn: block.connectionId })
+      .then((r) => { if (on) setOpen((o) => (o && o[keyField] === openKey ? wholeRow(o, r) : o)) })
+      .catch((e) => { if (on) setOpenErr(String((e as Error).message)) })
+    return () => { on = false }
+  }, [slim, openKey, keyField, block.tableId, block.viewId, block.connectionId])
   const step = useCallback((d: -1 | 1) => {
     setOpen((o) => {
       if (!o || !keyField) return o
@@ -238,7 +308,7 @@ function KnownLiveBlock({ block, pageName, popupViews, edit, onRows, getRows }: 
     <ConnContext.Provider value={block.connectionId}>
     <ActionCtx.Provider value={actionScope}>
     <section data-block={block.id}
-      className={'block' + (block.newRow ? ' row-start' : '') + (box ? ' box-h box-' + box.align : '') + (bare ? ' bare' : '') + (edit ? ' editable' : '') + (edit?.selected ? ' sel' : '') + (over && edit?.dropTarget ? ' over drop-' + over : '')}
+      className={'block' + (block.newRow ? ' row-start' : '') + (box ? ' box-h box-' + box.align : '') + (bare ? ' bare' : '') + (updating ? ' dr-updating' : '') + (edit ? ' editable' : '') + (edit?.selected ? ' sel' : '') + (over && edit?.dropTarget ? ' over drop-' + over : '')}
       style={{ gridColumn: gridColumnOf(block), ['--span' as string]: block.span, ...(box ? { height: box.px, ['--box-h' as string]: `${box.px}px` } : {}) }}
       onClick={edit ? (e) => { e.stopPropagation(); edit.onSelect() } : undefined}
       // every drag over an element in the editor is caught, so a file or link dropped by mistake can't open in the tab; only an
@@ -253,8 +323,8 @@ function KnownLiveBlock({ block, pageName, popupViews, edit, onRows, getRows }: 
       onDrop={edit ? (e) => { e.preventDefault(); setOver(undefined); if (edit.dropTarget) edit.onDropOn(sideOf(e)) } : undefined}>
       <BlockCss block={block} />
       {open && (
-        <RelatedEditCtx.Provider value={{ blockId: block.id, allowed }}>
-          <RecordModal row={open} cols={cols} block={block} views={popupViews} onClose={() => setOpen(undefined)} editing={popupEditing}
+        <RelatedEditCtx.Provider value={{ blockId: block.id, allowed: allowed && !slim }}>
+          <RecordModal row={waitRow ?? open} waiting={!slim ? undefined : openErr ? `The rest of this record could not be loaded (${openErr}). Close it and open it again.` : 'Loading the rest of this record…'} cols={cols} block={block} views={popupViews} onClose={() => setOpen(undefined)} editing={slim ? undefined : popupEditing}
             at={openAt} count={shown.length} onStep={step}
             history={{ appId: ctx.appId ?? null, block, recordKey: keyField ? open[keyField] : undefined, version: JSON.stringify(open) }} />
         </RelatedEditCtx.Provider>
@@ -275,11 +345,13 @@ function KnownLiveBlock({ block, pageName, popupViews, edit, onRows, getRows }: 
       )}
       {block.type === 'button' ? <PageButton block={block} getRows={getRows} pageName={pageName} /> :
         block.type === 'calendar' ? <CalendarBlock block={block} popupViews={popupViews} /> :
-        block.type === 'supersum' ? <SuperSumBlock block={block} /> :
+        block.type === 'supersum' ? <SuperSumBlock block={block} hints={!!edit} /> :
         block.type === 'review' ? <ReviewBlock block={block} popupViews={popupViews} /> :
         block.type === 'form' ? <FormBlock block={block} /> :
         block.type === 'timechart' ? <TimeChartBlock block={block} /> :
         err ? <div className="empty err">{err}</div> : <>
+          {sel && dated && <div className="dr-note">{updating ? 'Updating…' : daysOf(sel, today).label}</div>}
+          {edit && sel && <DateHint field={scope?.field} columns={cols} />}
           {incoming && <div className="incoming-filter" title="Filtered by the tile you clicked. Choose a page in the side bar to clear it.">Showing: {filterText(incoming)}</div>}
           {block.config.filterBar?.length || block.config.allowFilters ? <FilterBar block={block} columns={cols} rows={rows} state={bar} onChange={setBar} /> : null}
           {block.type === 'timeline'

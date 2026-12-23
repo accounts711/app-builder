@@ -55,7 +55,7 @@ export function GridBlock({ block, rows, columns, onOpen, editing }: {
   const shown = useMemo(() => {
     const t = q.trim().toLowerCase()
     // what the cell shows (dates with times written out) and the value itself both match
-    const shows = (r: NcRecord, k: (typeof cols)[number]) => `${cellText(r[k.field])}\n${formatCell(r[k.field], k, columns.find((x) => x.title === k.field))}`.toLowerCase()
+    const shows = (r: NcRecord, k: (typeof cols)[number]) => `${cellText(r[k.field])}\n${formatCell(r[k.field], k, columns.find((x) => x.title === k.field), r)}`.toLowerCase()
     return t ? rows.filter((r) => cols.some((k) => shows(r, k).includes(t))) : rows
   }, [rows, q, cols, columns])
   const size = s.pageSize ?? 0
@@ -161,7 +161,7 @@ export function GridBlock({ block, rows, columns, onOpen, editing }: {
   })
   const head = (extra: React.CSSProperties = {}): React.CSSProperties => cell({ background: s.headerBg, color: s.headerFg, position: s.stickyHeader === false ? 'static' : 'sticky', top: 0, ...extra })
   const actionCell = (r: NcRecord, j: number, bg?: string) => (
-    <td className={'actions-cell' + frozen(j)} style={cell({ whiteSpace: 'nowrap', ...frz(j, bg) })}>
+    <td key="actions" className={'actions-cell' + frozen(j)} style={cell({ whiteSpace: 'nowrap', ...frz(j, bg) })}>
       {gridActions.map((a) => <ActionBtn key={a.id} button={a} block={block} row={r} />)}
     </td>
   )
@@ -200,7 +200,7 @@ export function GridBlock({ block, rows, columns, onOpen, editing }: {
           // in a plain-text column: a number/date/badge format keeps its own look. Prefix and suffix don't apply to them.
           const links = !pics && (k.format ?? 'text') === 'text' && k.links !== 'text' && (!col || LINKABLE_TYPES.has(col.uidt))
             ? linksIn(raw, k.links ?? 'auto').map(linkAtt) : []
-          const text = pics || links.length ? '' : formatCell(raw, k, col)
+          const text = pics || links.length ? '' : formatCell(raw, k, col, r)
           const canEd = !!editing && !!keyField && editing.can(k.field)
           const cid = canEd ? `${String(r[keyField!])}|${k.field}` : ''
           const isEd = canEd && !!ed && ed.key === r[keyField!] && ed.field === k.field

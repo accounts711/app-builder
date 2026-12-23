@@ -283,9 +283,17 @@ test('a chart over time block opens up the tables it compares, only on pages the
   assert.equal((await read(floor, 'tc_draft')).status, 403)
   assert.notEqual((await read(floor, 'tc_shop')).status, 403, 'the published version still decides')
 
-  // stored rubbish never breaks the checks: sources that are not a list, a field map that is not an object
-  const junk = await admin('PUT', '/api/apps', { mode: 'publish', layout: { version: 2, popupViews: [], name: 'Junk chart', fieldMap: 'nonsense',
-    pages: [{ id: 'j', name: 'J', blocks: [{ id: 'j1', type: 'timechart', title: 'J', span: 12, config: { timechart: { sources: { tableId: 'tc_junk' } } } }, { id: 'j2', type: 'timechart', title: 'J2', span: 12, config: { timechart: { sources: [null, { id: 'x' }, { id: 'y', connectionId: connId, tableId: 'tc_ok' }] } } }] }] } })
+  // settings of the wrong kind are refused, naming the element and the setting; nothing is stored
+  const chartOf = (id, sources) => ({ id, type: 'timechart', title: id.toUpperCase(), span: 12, config: { timechart: { sources } } })
+  const junkLayout = (...blocks) => ({ version: 2, popupViews: [], name: 'Junk chart', fieldMap: 'nonsense', pages: [{ id: 'j', name: 'J', blocks }] })
+  const count = (await admin('GET', '/api/apps')).json.length
+  for (const mode of ['draft', 'publish']) {
+    const no = await admin('PUT', '/api/apps', { mode, layout: junkLayout(chartOf('j1', { tableId: 'tc_junk' }), chartOf('j2', [null])) })
+    assert.equal(no.status, 400); assert.match(no.text, /“J1” on page “J”: \\?"timechart\.sources\\?" must be a list/); assert.match(no.text, /“J2” on page “J”: \\?"timechart\.sources\[0\]/)
+  }
+  assert.equal((await admin('GET', '/api/apps')).json.length, count)
+  // other rubbish never breaks the checks: a source with no table, a field map that is not an object
+  const junk = await admin('PUT', '/api/apps', { mode: 'publish', layout: junkLayout(chartOf('j2', [{ id: 'x' }, { id: 'y', connectionId: connId, tableId: 'tc_ok' }])) })
   assert.equal(junk.status, 200, junk.text)
   const apps = await floor('GET', '/api/apps')
   assert.equal(apps.status, 200)

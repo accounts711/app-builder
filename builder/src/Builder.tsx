@@ -7,11 +7,15 @@ import { AppFrame, DEFAULT_COLOR, DEFAULT_ICON, useAppTheme } from './AppFrame'
 import { askChoice, askConfirm, askText } from './dialogs'
 import { AccessMenu, AppAccessMenu, ElementMenu, IdentityPicker, TemplateMenu } from './chrome'
 import { uid } from './data'
+import { DateRangeCtx, usePageDates } from './daterange-ctx'
+import { DateRangeBar } from './DateRangeBar'
+import { DateRangeMenu } from './DateScopeInspector'
 import { newBlock } from './elements'
 import { LAYOUT_VERSION } from './portable'
 import { Inspector } from './Inspector'
 import { PortalFrame } from './PortalFrame'
 import { PortalInspector } from './PortalInspector'
+import { sendsRowsOf } from './grid-fields'
 import { LiveBlock } from './LiveBlock'
 import { dropBlock, moveBlock, removeBlock } from './page-layout-core'
 import { cleanGroup, groupKey, groupNames, moveGroup, movePage, navItems, placePage, renameGroup, setGroup } from './nav-core'
@@ -48,9 +52,9 @@ export function Builder({ appId }: { appId: number | 'new' }) {
   const [blocked, setBlocked] = useState<string[]>([])  // workflows a portal page tried to call but may not
   /** What the server holds: is the app live, and is there a saved draft that isn't live yet? */
   const [meta, setMeta] = useState({ published: false, hasDraft: false })
-  const rowsRef = useRef<Record<string, NcRecord[]>>({})
-  const onRows = useCallback((id: string, r: NcRecord[]) => { rowsRef.current[id] = r }, [])
-  const getRows = useCallback((id: string) => rowsRef.current[id] ?? [], [])
+  const rowsRef = useRef<Record<string, NcRecord[] | null>>({})
+  const onRows = useCallback((id: string, r: NcRecord[] | null) => { rowsRef.current[id] = r }, [])
+  const getRows = useCallback((id: string) => (id in rowsRef.current ? rowsRef.current[id] : []), [])
 
   useEffect(() => {
     // A missing database connection must not block the builder: portal pages only need n8n.
@@ -84,6 +88,8 @@ export function Builder({ appId }: { appId: number | 'new' }) {
   const page = app.layout.pages.find((p) => p.id === pageId) ?? app.layout.pages[0]
   const sel = page?.blocks.find((b) => b.id === selId)
   const popupViews = app.layout.popupViews ?? []
+  const hasDates = !!page?.dateRange?.enabled
+  const dates = usePageDates(page, false)   // tried out on the canvas in memory: the builder's own address is left alone
   const [isFolded, toggleFold] = useFolded('edit-' + String(app.rowId ?? 'new'), cleanGroup(page?.group))
 
   useEffect(() => {
@@ -135,7 +141,7 @@ export function Builder({ appId }: { appId: number | 'new' }) {
   }
 
   const add = (type: BlockType) => {
-    const b = newBlock(type, tables[0]?.id)
+    const b = newBlock(type, tables[0]?.id, hasDates)
     editBlocks((bs) => [...bs, b]); setSelId(b.id)
   }
   const move = (id: string, d: -1 | 1) => editBlocks((bs) => moveBlock(bs, id, d))
@@ -338,6 +344,8 @@ export function Builder({ appId }: { appId: number | 'new' }) {
               <input className="pagetitle" value={page.name} aria-label="Page name"
                 onChange={(e) => edit((ps) => ps.map((x) => (x.id === page.id ? { ...x, name: e.target.value } : x)))} />
               <SectionField value={page.group} names={groupNames(app.layout.pages)} onCommit={(name) => edit((ps) => setGroup(ps, page.id, name))} />
+              {!page.portal && <DateRangeMenu key={page.id} page={page} onBlocks={editBlocks}
+                onChange={(d) => edit((ps) => ps.map((x) => { if (x.id !== page.id) return x; const { dateRange: _was, ...rest } = x; return d ? { ...rest, dateRange: d } : rest }))} />}
               <AccessMenu roles={page.roles} onChange={(roles) => edit((ps) => ps.map((x) => (x.id === page.id ? { ...x, roles } : x)))} />
             </header>
             {page.portal ? (
@@ -345,11 +353,12 @@ export function Builder({ appId }: { appId: number | 'new' }) {
                 <PortalFrame appId={app.rowId} page={page} draft reloadKey={reloadKey} onBlocked={(p) => setBlocked((l) => (l.includes(p) ? l : [...l, p]))} />
               </div>
             ) : (
-              <>
+              <DateRangeCtx.Provider value={dates}>
+              <DateRangeBar range={page.dateRange} />
               <div className="view-canvas editing" onDragOver={(e) => e.preventDefault()} onDrop={(e) => { e.preventDefault(); setDragId(undefined) }}>
                 {page.blocks.length === 0 && <div className="empty big">This page is empty.<br />Use “+ Add element” at the bottom left to start.</div>}
                 {page.blocks.map((b) => (
-                  <LiveBlock key={b.id} block={b} pageName={page.name} popupViews={popupViews} onRows={onRows} getRows={getRows}
+                  <LiveBlock key={b.id} block={b} pageName={page.name} popupViews={popupViews} onRows={onRows} getRows={getRows} sent={sendsRowsOf(app.layout.pages.flatMap((p) => p.blocks ?? []), b.id)}
                     edit={{
                       selected: b.id === selId,
                       onSelect: () => setSelId(b.id),
@@ -371,7 +380,7 @@ export function Builder({ appId }: { appId: number | 'new' }) {
                 ))}
               </div>
               <ElementMenu onPick={add} />
-              </>
+              </DateRangeCtx.Provider>
             )}
           </main>
 
@@ -381,7 +390,7 @@ export function Builder({ appId }: { appId: number | 'new' }) {
                   onChange={(portal) => edit((ps) => ps.map((x) => (x.id === page.id ? { ...x, portal } : x)))}
                   onReload={() => setReloadKey((k) => k + 1)} onForget={(p) => setBlocked((l) => l.filter((x) => x !== p))} />
               : sel
-              ? <Inspector block={sel} tables={tables} columns={selCols} views={selViews} siblings={page.blocks} pages={app.layout.pages.map((p) => ({ id: p.id, name: p.name }))}
+              ? <Inspector block={sel} pageHasRange={hasDates} tables={tables} columns={selCols} views={selViews} siblings={page.blocks} pages={app.layout.pages.map((p) => ({ id: p.id, name: p.name }))}
                   popupViews={popupViews} onViewsChange={setViews}
                   fieldMap={app.layout.fieldMap} onFieldMapChange={(fieldMap) => editLayout({ fieldMap })}
                   onChange={(nb) => { editBlocks((bs) => bs.map((b) => (b.id === nb.id ? nb : b))); syncViewButtons(sel, nb) }} />

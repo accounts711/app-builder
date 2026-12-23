@@ -1,6 +1,6 @@
 # Chart over time: the mockup, how to use it, and how to build it
 
-Five parts. Part 1 says what this is. Part 2 is for the people who read and build the charts. Part 3 is for an AI agent that builds charts with browser clicks from a request in plain words. Part 4 was the plan for the developer. Part 5 describes the element as it is now built into the app builder, and where it differs from the mockup.
+Six parts. Part 1 says what this is. Part 2 is for the people who read and build the charts. Part 3 is for an AI agent that builds charts with browser clicks from a request in plain words. Part 4 was the plan for the developer. Part 5 describes the element as it is now built into the app builder, and where it differs from the mockup. Part 6 covers results pages: one date range for the whole page, changes on tiles, and charts that read a table's own columns with no field map.
 
 **The element is built.** “+ Add element” → “Chart over time” is in the builder (Data group). Parts 2 and 3 describe the mockup's wording and hooks, which the built element keeps; read Part 5 for the differences before following them in the real builder.
 
@@ -820,3 +820,91 @@ The real element ports the mockup's core (maths, field map, parser, demo data) t
 - A mixed table with no rows in the chosen dates gets the note “none of its departments are ticked”, which is misleading.
 - The “older … sales may be in …” note can also appear for a table that has nothing to do with the old system.
 - The mockup's own known issues (Part 4) are unchanged unless listed above.
+
+## 6. Results pages: page dates, changes, and charts from a table's own columns
+
+Everything here is optional. A layout without these keys looks and works exactly as before. Every setting has a control in the Properties panel; the JSON below is for an AI writing a design or a layout. **Rule for all of it: money in two currencies is never added together, and an unfinished day, week or month never gets a change.**
+
+### One date range for the whole page
+
+On the page (`pages[].dateRange`):
+
+```json
+"dateRange": { "enabled": true, "default": "last28", "presets": ["last7", "last28", "thisMonth", "lastMonth", "thisYear", "custom"], "compare": "prev" }
+```
+
+| Key | Values |
+|---|---|
+| `enabled` | `true` shows the date bar at the top of the page |
+| `default` | the range the page opens on: a `range` value from Part 3 (also `last28`, `lastWeek`; `ytd` means `thisYear`). `custom` needs `from` and `to` |
+| `presets` | the choices in the bar, in order |
+| `compare` | what tiles compare with when they don't say themselves: `prev`, `lastYear`, `none` |
+
+The choice is kept in the page address, so a link opens on the same dates. Each element says whether it follows it, in `config.dateScope`:
+
+```json
+"config": { "dateScope": { "mode": "page", "field": "Period Start" }, "timechart": { } }
+```
+
+- `mode`: `page` follows the page. `fixed` keeps its own dates. `none` ignores dates. **Missing = as before: it does not follow.** Write `"mode": "page"` on every element that should.
+- `field`: the date column the range is applied to. A chart uses it for tables with no `dateField` of their own. With `measures` it is used even while the page has no date range.
+
+### Changes on Super sum tiles
+
+`config.supersum.delta`: `{ "against": "prev", "show": "percent", "goodWhen": "up", "neutralBand": 1 }`
+
+- `against`: `prev` (the same number of days just before), `lastYear`, `none`.
+- `show`: `percent`, `amount`, `both`. `goodWhen`: `up` or `down` (for costs, where falling is good). `neutralBand`: changes smaller than this many percent are grey.
+- Both sides count finished days only, so today is left out. With nothing before, it says “New”.
+- On 30 and 31 March “this month so far” stops at 28 (or 29) March, so both sides have as many days as February.
+
+### Charts that read columns directly (`measures`)
+
+Use this when the table is already a results table (one row per day or week) or when you want several numbers on one chart. No `fieldMap` is needed. In the panel: “Take the numbers from” → “Columns I pick”.
+
+```json
+{
+  "type": "timechart",
+  "title": "Ads and orders",
+  "config": {
+    "sources": [{
+      "tableId": "TABLE_ID", "dateField": "Period Start",
+      "filters": [{ "field": "Shop", "op": "eq", "value": "North" }]
+    }],
+    "measures": [
+      { "id": "ads", "label": "Ad spend", "agg": "sum", "field": "Ad Spend", "format": "currency", "currency": "auto", "axis": "left" },
+      { "id": "orders", "label": "Orders", "agg": "sum", "field": "Orders", "format": "number", "decimals": 0, "axis": "right" }
+    ],
+    "range": "last12w", "period": "week", "periodAuto": false,
+    "headline": { "show": false },
+    "subtitle": "What we spent on ads, and the orders that came in.",
+    "showBasedOn": false,
+    "pointDelta": { "against": "prevPoint", "show": "percent", "labels": "last", "goodWhen": "up" }
+  }
+}
+```
+
+| Key | What it does |
+|---|---|
+| `sources[].dateField` | the date column. Needed for a table that isn't in “Matching fields”; wins over the matched Sale date when both are there |
+| `sources[].filters` | only matching rows are read from the database (same shape as every other filter in the app). Prefer this to `departments`, which reads everything and leaves rows out afterwards |
+| `measures[]` | 1 to 6 numbers, a line each. `id`, `label`, `agg` (`sum`, `avg`, `count`), `field` (column name) or `common` (a “Matching fields” key), `format` (`currency`, `number`, `percent`, `hours`, `compact`), `decimals` (0 to 4), `axis`, `color` (`#rrggbb`) |
+| `measures[].currency` | `auto` (the default for money: read from each row's `Currency` column, or the one named in `currencyField`), `EUR`, `GBP`, `USD`. With `auto`, two currencies in the rows give two lines, never one sum |
+| `measures[].axis` | missing = left, or right when its unit differs from the first number's. Set `right` by hand for a small number next to a big one in the same unit. Three kinds of unit don't fit two scales, so each number gets a small chart |
+| `headline` | the big number: `show`, `measure` (an id from `measures`), `agg` (`avg` = average per finished period, leaving out weeks or months the range cuts short; for a number that is itself an average it is the average over the whole range), `label`. Several numbers: hidden unless `measure` is set |
+| `subtitle` | your own sentence instead of “Showing …”; `false` = none. (`describe` is something else: the text of the “Describe your chart” box) |
+| `showBasedOn` | `false` hides “Based on … rows” |
+| `legend` | for lines split by a field: `hideZero` (nothing in these dates) and `hideBlank` (rows with no value), both on unless set to `false`. Rows left out this way still count in the total line and in 100%, with a note under the chart |
+| `pointDelta` | the change at each point, always in the box under the pointer: `against` (`prevPoint`, `samePointLastYear`), `show` (`percent`, `amount`, `both`), `labels` on the chart (`none`, `last`, `all`), `goodWhen` (`up`, `down`). Not used with a running total or with days of the week, and never shown for a period that isn't finished or that the range cuts short |
+
+Not possible, and said so on the chart: several `measures` together with `splitBy`; splitting money in two currencies into lines (split by the currency column, or filter to one currency). Lines split by the currency can't be shown as a share of the total.
+
+A tick-box column counts 1 for each ticked row. Charts on a page that read the same table with the same filters **and the same dates** share one request, so let them all follow the page's dates.
+
+### Lists
+
+A money column can say its currency: `"format": "currency", "currency": "auto"` reads each row's `Currency` column (or `currencyField`); `"currency": "GBP"` fixes it. A date column can be written `"dateLook": "week"` (“w/c 14 Dec”) or `"day"`. Lists ask the database only for the columns they show.
+
+### Mistakes are refused on saving
+
+A layout with a setting of the wrong kind (for example `sources` that isn't a list) is not saved, and the answer names the element and the setting. If something damaged does get through, only that element shows a message; the rest of the page works.

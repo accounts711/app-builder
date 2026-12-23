@@ -18,12 +18,13 @@ const withCode = (msg: string, code?: string) => (code && inEditor() ? `${msg} F
 async function ncError(r: Response, path: string): Promise<Error> {
   const msg = await errorText(r, 'NocoDB')
   const m = /[?&]where=([^&]*)/.exec(path)
-  if (!m || (r.status !== 400 && r.status !== 422)) return new Error(msg)
+  const plain = () => Object.assign(new Error(msg), { status: r.status })
+  if (!m || (r.status !== 400 && r.status !== 422)) return plain()
   let code = m[1]
   try { code = decodeURIComponent(code) } catch { /* keep as sent */ }
   const why = msg.replace(/^NocoDB \d+:\s*/, '').replace(/^\{"msg":"(.*)"\}$/, '$1')
-  if (!/filter|alias|bracket|invalid field|operator|condition|no field|not available/i.test(why)) return new Error(msg)   // e.g. a sort NocoDB can't do
-  return Object.assign(new Error(withCode(`NocoDB could not use this element’s filters (${why}).`, code)), { filter: true })
+  if (!/filter|alias|bracket|invalid field|operator|condition|no field|not available/i.test(why)) return plain()   // e.g. a sort NocoDB can't do
+  return Object.assign(new Error(withCode(`NocoDB could not use this element’s filters (${why}).`, code)), { filter: true, status: r.status })
 }
 
 async function req<T>(path: string, conn?: string): Promise<T> {
@@ -42,10 +43,27 @@ async function reqMaybe<T>(path: string, conn?: string): Promise<T | undefined> 
   return t && t !== 'null' ? (JSON.parse(t) as T) : undefined
 }
 
+/**
+ * Several elements often want the very same thing at the same moment (a page opening, a live change): the first asks and the
+ * others get its answer. A request can only be joined BEFORE it goes out, so nobody is ever handed something the database said
+ * before they asked: a reload after a live change always sees that change. It waits one turn of the browser for others to join.
+ * Everyone gets the error when it fails, and nothing is remembered afterwards.
+ */
+const gathering = new Map<string, Promise<unknown>>()
+function together<T>(parts: unknown[], run: () => Promise<T>): Promise<T> {
+  const key = JSON.stringify(parts)
+  const hit = gathering.get(key) as Promise<T> | undefined
+  if (hit) return hit
+  const p = new Promise<void>((go) => setTimeout(go, 0)).then(() => { gathering.delete(key); return run() })
+  gathering.set(key, p)
+  return p
+}
+
 // Caches are dropped when connections change in Settings.
 const columnCache = new Map<string, ColumnMeta[]>()
+const columnsComing = new Map<string, Promise<ColumnMeta[]>>()   // being read now: elements of one table wait for the same answer
 const tableCache = new Map<string, TableMeta[]>()
-if (typeof window !== 'undefined') window.addEventListener('connections-changed', () => { columnCache.clear(); tableCache.clear(); noUpdatedAt.clear() })
+if (typeof window !== 'undefined') window.addEventListener('connections-changed', () => { columnCache.clear(); columnsComing.clear(); tableCache.clear(); noUpdatedAt.clear() })
 
 /**
  * Every table of a connection. A NocoDB connection can hold several bases: their tables are listed together, each tagged with
@@ -100,10 +118,15 @@ export async function getColumns(tableId: string, conn?: string): Promise<Column
   const hit = columnCache.get(ck)
   if (hit) return hit
   if (DEMO) return demoColumns[tableId] ?? []
-  const res = await req<{ columns: NcColumn[] }>(`/api/v2/meta/tables/${tableId}`, conn)
-  const cols = (res.columns ?? []).map(toColumnMeta)
-  columnCache.set(ck, cols)
-  return cols
+  const coming = columnsComing.get(ck)
+  if (coming) return coming
+  const p = req<{ columns: NcColumn[] }>(`/api/v2/meta/tables/${tableId}`, conn).then((res) => {
+    const cols = (res.columns ?? []).map(toColumnMeta)
+    if (columnsComing.get(ck) === p) columnCache.set(ck, cols)   // (not when the connections changed while it was on its way)
+    return cols
+  }).finally(() => { if (columnsComing.get(ck) === p) columnsComing.delete(ck) })
+  columnsComing.set(ck, p)
+  return p
 }
 
 /**
@@ -137,8 +160,9 @@ export async function countRecords(tableId: string, opts: QueryOpts = {}): Promi
   if (DEMO) return (await getRecords(tableId, 100000, opts)).length
   opts = await withDates(tableId, opts)
   const where = buildWhere(opts.filters, opts.where, opts.postgres)
-  const r = await req<{ count?: number }>(`/api/v2/tables/${tableId}/records/count?` +
-    (opts.viewId ? `viewId=${encodeURIComponent(opts.viewId)}&` : '') + (where ? `where=${encodeURIComponent(where)}` : ''), opts.conn)
+  const path = `/api/v2/tables/${tableId}/records/count?` +
+    (opts.viewId ? `viewId=${encodeURIComponent(opts.viewId)}&` : '') + (where ? `where=${encodeURIComponent(where)}` : '')
+  const r = await together(['count', opts.conn, path], () => req<{ count?: number }>(path, opts.conn))
   if (typeof r.count !== 'number') throw new Error('No count')
   return r.count
 }
@@ -152,7 +176,13 @@ function demoFilter(rows: NcRecord[], opts: QueryOpts): NcRecord[] {
   return out
 }
 
-export interface QueryOpts { filters?: Filter[]; where?: string; sort?: Sort; viewId?: string; conn?: string; /** set by withDates */ postgres?: boolean }
+export interface QueryOpts {
+  filters?: Filter[]; where?: string; sort?: Sort; viewId?: string; conn?: string
+  /** Only these fields (fewer bytes, less work for the database); the caller includes the key field. Left out when a name holds a character the list can't carry (`,()`). */
+  fields?: string[]
+  /** set by withDates */
+  postgres?: boolean
+}
 
 const noUpdatedAt = new Set<string>()  // tables (by connection|id) that have no UpdatedAt column
 /**
@@ -167,19 +197,25 @@ export async function getSignature(tableId: string, opts: QueryOpts = {}): Promi
   const base = `/api/v2/tables/${tableId}/records?limit=1` +
     (opts.viewId ? `&viewId=${encodeURIComponent(opts.viewId)}` : '') +
     (where ? `&where=${encodeURIComponent(where)}` : '')
+  return together(['signature', opts.conn, base], () => readSignature(tableId, base, opts.conn))
+}
+async function readSignature(tableId: string, base: string, conn?: string): Promise<string> {
   type R = { list: NcRecord[]; pageInfo?: { totalRows?: number } }
-  const nk = (opts.conn ?? '') + '|' + tableId
+  const nk = (conn ?? '') + '|' + tableId
   if (!noUpdatedAt.has(nk)) {
     try {
-      const r = await req<R>(base + '&sort=-UpdatedAt', opts.conn)
+      const r = await req<R>(base + '&sort=-UpdatedAt', conn)
       const u = r.list[0]?.UpdatedAt ?? r.list[0]?.CreatedAt
       if (u !== undefined || r.list.length === 0) return `${r.pageInfo?.totalRows ?? r.list.length}|${u ?? ''}`
     } catch { /* the table has no UpdatedAt column (a filter problem shows up in the request below too) */ }
     noUpdatedAt.add(nk)
   }
-  const r = await req<R>(base, opts.conn)
+  const r = await req<R>(base, conn)
   return `${r.pageInfo?.totalRows ?? r.list.length}|bucket${Math.floor(Date.now() / 120000)}`
 }
+
+/** The names as a `fields` part of a request, or '' when one of them can't be carried in a list (then every field is read). */
+const fieldsPart = (names?: string[]) => (names?.length && names.every((f) => !/[,()]/.test(f)) ? `&fields=${encodeURIComponent(names.join(','))}` : '')
 
 /** Views of a table (grid=3, gallery=4, form=5, kanban=6, calendar=7). Default view has no filters. */
 export async function listViews(tableId: string, conn?: string): Promise<ViewMeta[]> {
@@ -201,18 +237,29 @@ export async function getRecords(tableId: string, limit = 200, opts: QueryOpts =
     const vf = opts.viewId ? demoViewFilter[opts.viewId] : undefined
     return demoFilter((demoRows[tableId] ?? []).filter((r) => (vf ? vf(r) : true)), opts).slice(0, limit)
   }
-  const out: NcRecord[] = []
-  let offset = 0
   const where = buildWhere(opts.filters, opts.where, opts.postgres)
   const extra =
     (opts.viewId ? `&viewId=${encodeURIComponent(opts.viewId)}` : '') +
     (where ? `&where=${encodeURIComponent(where)}` : '') +
     (opts.sort?.field ? `&sort=${encodeURIComponent((opts.sort.dir === 'desc' ? '-' : '') + opts.sort.field)}` : '')
+  const fields = fieldsPart(opts.fields)
+  // a list of its own for every caller (the rows in it are shared: nothing changes a loaded row in place)
+  return [...await together(['rows', opts.conn, tableId, limit, fields, extra], () => readRows(tableId, limit, fields, extra, opts.conn))]
+}
+async function readRows(tableId: string, limit: number, fields: string, extra: string, conn?: string): Promise<NcRecord[]> {
+  const out: NcRecord[] = []
+  let offset = 0
+  const read = (page: number) => req<{ list: NcRecord[]; pageInfo?: { isLastPage?: boolean } }>(`/api/v2/tables/${tableId}/records?limit=${page}&offset=${offset}${fields}${extra}`, conn)
   while (out.length < limit) {
     const page = Math.min(100, limit - out.length)
-    const res = await req<{ list: NcRecord[]; pageInfo?: { isLastPage?: boolean } }>(
-      `/api/v2/tables/${tableId}/records?limit=${page}&offset=${offset}${extra}`, opts.conn,
-    )
+    const res = await read(page).catch((e: unknown) => {
+      // A field renamed or removed since the table's fields were read is refused by name. Read everything, as without a list,
+      // rather than lose the whole element, and look the fields up again next time.
+      if (!fields || offset || ![400, 404, 422].includes((e as { status?: number }).status ?? 0)) throw e
+      fields = ''
+      columnCache.delete((conn ?? '') + '|' + tableId)
+      return read(page)
+    })
     out.push(...res.list)
     if (res.pageInfo?.isLastPage || res.list.length < page) break
     offset += page
@@ -252,6 +299,24 @@ export async function getRecord(tableId: string, key: unknown, conn?: string): P
     return { ...r }
   }
   return req<NcRecord>(`/api/v2/tables/${encodeURIComponent(tableId)}/records/${encodeURIComponent(String(key))}`, conn)
+}
+
+/**
+ * One row with every field, exactly as a list of the table (or of the view) would give it: for a row that was read with only
+ * some of its fields. Asked as a list and not with getRecord, because Postgres connections only answer lists, and so that a view
+ * keeps deciding which fields come along. A row that has left the view since is still read, from the table.
+ */
+export async function fullRow(tableId: string, keyField: string, key: unknown, opts: { viewId?: string; conn?: string } = {}): Promise<NcRecord> {
+  const filters: Filter[] = [{ field: keyField, op: 'eq', value: String(key) }]
+  const ask = async (viewId?: string) => (await getRecords(tableId, 1, { filters, viewId, conn: opts.conn }))[0]
+  try {
+    const row = await ask(opts.viewId) ?? (opts.viewId ? await ask() : undefined)
+    if (row) return row
+  } catch (e) {
+    if (!(e as { filter?: boolean }).filter) throw e
+    return getRecord(tableId, key, opts.conn)   // a key that filter code can't carry (it holds brackets)
+  }
+  throw new Error('That record no longer exists.')
 }
 
 /** First picture of an attachment value, as a browser-loadable URL. */
@@ -303,9 +368,8 @@ export async function getAllRecords(tableId: string, o: AllRecordsOpts = {}): Pr
     return { rows: rows.slice(0, cap), total, truncated: total > cap }
   }
   const where = buildWhere(opts.filters, opts.where, opts.postgres)
-  const fieldsOk = o.fields?.length && o.fields.every((f) => !/[,()]/.test(f))
   const extra =
-    (fieldsOk ? `&fields=${encodeURIComponent(o.fields!.join(','))}` : '') +
+    fieldsPart(o.fields) +
     (where ? `&where=${encodeURIComponent(where)}` : '') +
     (o.sort?.field ? `&sort=${encodeURIComponent((o.sort.dir === 'desc' ? '-' : '') + o.sort.field)}` : '')
   type Page = { list?: NcRecord[]; pageInfo?: { totalRows?: number; isLastPage?: boolean } }

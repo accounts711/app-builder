@@ -157,3 +157,18 @@
 }
 @media (max-width: 420px) { .tc .lgrow { flex-wrap: wrap; } .tc .lgrow .fbtn { flex-basis: 100%; } }
 @media (prefers-reduced-motion: reduce) { .tc .ln, .tc .pt { transition: none; } }
+
+/* two scales, and the change at each point */
+.tc-dates { margin: 2px 0 0; color: var(--mute); font-size: 12px; font-weight: 400; }
+.tc svg.tcs .tick { stroke: color-mix(in srgb, var(--mute) 55%, transparent); }
+.tc svg.tcs .axt text { font-weight: 600; fill: var(--ink); }
+.tc svg.tcs text.dl { font-weight: 650; font-size: 11px; fill: var(--mute); paint-order: stroke; stroke: var(--panel); stroke-width: 3px; stroke-linejoin: round; }
+.tc svg.tcs text.dl.good { fill: #1b7f3b; }
+.tc svg.tcs text.dl.bad { fill: #c4281c; }
+.tc .dt { font-weight: 650; white-space: nowrap; color: var(--ink); }
+.tc .dt.good { color: #1b7f3b; }
+.tc .dt.bad { color: #c4281c; }
+.tc.dk svg.tcs text.dl.good { fill: #69db7c; }
+.tc.dk svg.tcs text.dl.bad { fill: #ff8787; }
+.tc.dk .dt.good { color: #69db7c; }
+.tc.dk .dt.bad { color: #ff8787; }

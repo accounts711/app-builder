@@ -1,4 +1,5 @@
 import { uid } from './data'
+import { canFollow } from './datescope-core'
 import type { Block, BlockType, ColumnMeta } from './types'
 import { BLOCK_LABELS } from './types'
 
@@ -31,7 +32,12 @@ export const ELEMENT_GROUPS: { title: string; items: ElementInfo[] }[] = [
 
 const NO_TABLE: BlockType[] = ['text', 'button', 'divider', 'calendar', 'supersum', 'review', 'notes', 'timechart']
 
-export function newBlock(type: BlockType, tableId?: string): Block {
+/** `dated`: the page has a date range, so a new element that can follow it does. */
+export function newBlock(type: BlockType, tableId?: string, dated = false): Block {
+  const b = plainBlock(type, tableId)
+  return dated && canFollow(type) ? { ...b, config: { ...b.config, dateScope: { mode: 'page' } } } : b
+}
+function plainBlock(type: BlockType, tableId?: string): Block {
   return {
     id: uid(), type, title: BLOCK_LABELS[type],
     config: type === 'button' ? { button: { id: uid(), label: 'Run automation', webhook: '' } } : type === 'calendar' ? { calendar: { sources: [], allowHide: false } } : type === 'supersum' ? { supersum: { figures: [], mode: 'builder', terms: [] } } : type === 'review' ? { review: { sources: [] } } : type === 'form' ? { form: { fields: [], roles: ['supervisor'] } } : type === 'timeline' ? { timeline: { days: 7, weekStart: 1 } } : type === 'timechart' ? { timechart: { sources: [] } } : type === 'text' ? { markdown: true } : type === 'notes' ? { text: 'A note for whoever edits this app. People using the app never see it.', markdown: true } : {},

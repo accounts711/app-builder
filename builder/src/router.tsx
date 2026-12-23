@@ -1,8 +1,9 @@
 import { useEffect, useState } from 'react'
 import type { MouseEvent, ReactNode } from 'react'
+import { searchFor } from './datescope-core'
 
-/** Keeps ?demo on every in-app URL so demo mode survives navigation. */
-export const href = (to: string) => to + location.search
+/** Keeps ?demo on every in-app URL so demo mode survives navigation, and the chosen dates (?range=…) between pages of one app. */
+export const href = (to: string) => to + searchFor(location.search, location.pathname, to)
 
 export function go(to: string, replace = false) {
   history[replace ? 'replaceState' : 'pushState'](null, '', href(to))

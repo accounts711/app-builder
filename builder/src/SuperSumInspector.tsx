@@ -1,13 +1,15 @@
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useId, useRef, useState } from 'react'
 import { getConnections, isDb } from './api'
 import type { ConnInfo } from './api'
 import { ColorInput } from './CalendarInspector'
+import { DateScopeControl } from './DateScopeInspector'
+import { isRealDateField } from './timechart-core'
 import { getColumns, listTables, listViews } from './nocodb'
 import { useSSState } from './SuperSumBlock'
 import { AGG_LABEL, checkFormula, FIGURE_LIMIT, FIGURE_LIMIT_MAX, formatResult, formulaCode, FUNCTION_HELP, OP_SYMBOL, parse, renameInCode, renameInTerms, validName } from './supersum-core'
 import { FiltersEditor } from './FilterEditor'
 import { TablePicker } from './TablePicker'
-import type { Block, BlockConfig, ColumnMeta, FigAgg, SSColorRule, SSFigure, SSNode, SSOp, SSTerm, SuperSumConfig, TableMeta, ViewMeta } from './types'
+import type { Block, BlockConfig, ColumnMeta, CurrencyChoice, DateScope, DeltaConfig, FigAgg, SSColorRule, SSFigure, SSNode, SSOp, SSTerm, SuperSumConfig, TableMeta, ViewMeta } from './types'
 import { checkWhere } from './where'
 
 const NUMERIC = ['Number', 'Decimal', 'Currency', 'Percent', 'Rating', 'Duration', 'Year', 'AutoNumber', 'Formula', 'Lookup', 'Rollup']
@@ -30,8 +32,8 @@ const WHERE_HELP = [
 ]
 
 // ---------------------------------------- one figure ----------------------------------------
-function FigureCard({ fig, index, conns, taken, onChange, onRename, onRemove, blockId }: {
-  fig: SSFigure; index: number; conns: ConnInfo[]; taken: string[]; blockId: string
+function FigureCard({ fig, index, conns, taken, onChange, onRename, onRemove, blockId, scope }: {
+  fig: SSFigure; index: number; conns: ConnInfo[]; taken: string[]; blockId: string; scope?: DateScope
   onChange: (f: SSFigure) => void; onRename: (to: string) => void; onRemove: () => void
 }) {
   const [tables, setTables] = useState<TableMeta[]>([])
@@ -60,6 +62,10 @@ function FigureCard({ fig, index, conns, taken, onChange, onRename, onRemove, bl
   let rowErr = ''
   if (fig.rowExpr?.trim()) { try { parse(fig.rowExpr) } catch (e) { rowErr = (e as Error).message } }
   const needsField = fig.agg !== 'count'
+  const noDate = fig.dateField ? { dateField: undefined } : {}   // another table: its date field means nothing there
+  const dates = columns.filter(isRealDateField).map((c) => c.title)
+  const dateField = fig.dateField || scope?.field
+  const wrongDate = columns.length > 0 && !!dateField && !dates.includes(dateField)
   const tableName = tables.find((t) => t.id === fig.tableId)?.title
 
   return (
@@ -83,14 +89,14 @@ function FigureCard({ fig, index, conns, taken, onChange, onRename, onRemove, bl
         {nameErr && <small className="ss-err">{nameErr}</small>}
         {dbs.length > 1 && (
           <label>Database connection
-            <select value={fig.connectionId ?? ''} onChange={(e) => set({ connectionId: e.target.value || undefined, tableId: undefined, viewId: undefined, field: undefined, filters: [], where: undefined })}>
+            <select value={fig.connectionId ?? ''} onChange={(e) => set({ connectionId: e.target.value || undefined, tableId: undefined, viewId: undefined, field: undefined, filters: [], where: undefined, ...noDate })}>
               <option value="">Default{defaultDb ? ` (${defaultDb.name})` : ''}</option>
               {dbs.filter((x) => !x.isDefault).map((x) => <option key={x.id} value={x.id}>{x.name}</option>)}
             </select>
           </label>
         )}
         <label>Table
-          <TablePicker value={fig.tableId} tables={tables} conn={fig.connectionId} onChange={(id) => set({ tableId: id, viewId: undefined, field: undefined, rowExpr: undefined, filters: [], where: undefined })} />
+          <TablePicker value={fig.tableId} tables={tables} conn={fig.connectionId} onChange={(id) => set({ tableId: id, viewId: undefined, field: undefined, rowExpr: undefined, filters: [], where: undefined, ...noDate })} />
         </label>
         {fig.tableId && (
           <>
@@ -126,6 +132,30 @@ function FigureCard({ fig, index, conns, taken, onChange, onRename, onRemove, bl
               </label>
             )}
             {needsField && !fig.field && !fig.rowExpr?.trim() && <small className="ss-err">Choose the field to {fig.agg === 'distinct' ? 'count different values of' : 'work out'}.</small>}
+
+            {scope && scope.mode !== 'none' && (
+              <div className="frow">
+                <label style={{ flex: 1.2 }}>Dates
+                  <select value={fig.dateScope ?? ''} onChange={(e) => set({ dateScope: (e.target.value || undefined) as SSFigure['dateScope'] })}>
+                    <option value="">The dates of this element</option>
+                    <option value="previous">Read the period before instead</option>
+                    <option value="none">Every date</option>
+                  </select>
+                </label>
+                {fig.dateScope !== 'none' && (
+                  <label style={{ flex: 1 }}>Date field
+                    <select value={fig.dateField ?? ''} onChange={(e) => set({ dateField: e.target.value || undefined })}>
+                      <option value="">{scope.field ? `${scope.field} (the element’s)` : '— choose —'}</option>
+                      {fig.dateField && !dates.includes(fig.dateField) && <option value={fig.dateField}>{fig.dateField} (not a date field here)</option>}
+                      {dates.map((d) => <option key={d}>{d}</option>)}
+                    </select>
+                  </label>
+                )}
+              </div>
+            )}
+            {scope && scope.mode !== 'none' && fig.dateScope !== 'none' && (wrongDate || !dateField) && (
+              <small className="ss-err">{wrongDate ? `“${dateField}” is not a date field in this table. Pick one of its own${dates.length ? '' : ' (it has none: choose “Every date”)'}.` : 'Until a date field is picked, this figure reads every date.'}</small>
+            )}
 
             <FiltersEditor filters={filters} columns={columns} onChange={(fs) => set({ filters: fs })} legend="Only rows where… (point and click)" />
 
@@ -199,7 +229,7 @@ function Terms({ terms, figs, onChange, nested }: { terms: SSTerm[]; figs: SSFig
 }
 
 // ---------------------------------------- the whole inspector ----------------------------------------
-export function SuperSumInspector({ block, onChange }: { block: Block; onChange: (b: Block) => void }) {
+export function SuperSumInspector({ block, onChange, pageHasRange = false }: { block: Block; onChange: (b: Block) => void; pageHasRange?: boolean }) {
   const [conns, setConns] = useState<ConnInfo[]>([])
   const codeRef = useRef<HTMLTextAreaElement>(null)
   useEffect(() => { getConnections().then(setConns).catch(() => {}) }, [])
@@ -213,7 +243,21 @@ export function SuperSumInspector({ block, onChange }: { block: Block; onChange:
   const codeErr = code ? checkFormula(code, figs) : null
   const colors = cfg.colors ?? []
   const updColor = (i: number, p: Partial<SSColorRule>) => setCfg({ colors: colors.map((r, j) => (j === i ? { ...r, ...p } : r)) })
-  const live = state && !state.loading ? formatResult(state.result.value, cfg) : '…'
+  const live = state && !state.loading ? (state.currency?.mixed ?? formatResult(state.result.value, state.currency ? { ...cfg, prefix: state.currency.sign } : cfg)) : '…'
+  // The fields of every figure's table: date fields for the element's dates, and the names a currency field can have.
+  const [fields, setFields] = useState<ColumnMeta[]>([])
+  const fieldList = useId()
+  const tablesKey = JSON.stringify([...new Set(figs.filter((f) => f.tableId).map((f) => JSON.stringify([f.connectionId ?? '', f.tableId])))])
+  useEffect(() => {
+    let on = true
+    const tables = (JSON.parse(tablesKey) as string[]).map((t) => JSON.parse(t) as [string, string])
+    Promise.all(tables.map(([conn, table]) => getColumns(table, conn || undefined).catch(() => [] as ColumnMeta[]))).then((all) => {
+      if (on) setFields([...new Map(all.flat().map((x) => [x.title + '|' + isRealDateField(x), x])).values()])
+    })
+    return () => { on = false }
+  }, [tablesKey])
+  const delta: DeltaConfig = cfg.delta ?? { against: 'none' }
+  const setDelta = (p: Partial<DeltaConfig>) => { const n = { ...delta, ...p }; setCfg({ delta: n.against === 'none' && Object.keys(n).length === 1 ? undefined : n }) }
 
   const rename = (i: number, to: string) => {
     const from = figs[i].name
@@ -240,7 +284,7 @@ export function SuperSumInspector({ block, onChange }: { block: Block; onChange:
         <summary>1 · Figures{figs.length ? ` (${figs.length})` : ''}</summary>
         <div className="stack">
           {figs.map((f, i) => (
-            <FigureCard key={f.id} fig={f} index={i} conns={conns} blockId={block.id} taken={figs.map((x) => x.name)}
+            <FigureCard key={f.id} fig={f} index={i} conns={conns} blockId={block.id} scope={c.dateScope} taken={figs.map((x) => x.name)}
               onChange={(n) => setCfg({ figures: figs.map((x) => (x.id === f.id ? n : x)) })}
               onRename={(to) => rename(i, to)}
               onRemove={() => setCfg({ figures: figs.filter((x) => x.id !== f.id) })} />
@@ -287,8 +331,43 @@ export function SuperSumInspector({ block, onChange }: { block: Block; onChange:
         </div>
       </details>
 
+      <details className="sect" open={!!c.dateScope || delta.against !== 'none'}>
+        <summary>3 · Dates and change</summary>
+        <div className="stack">
+          <DateScopeControl block={block} columns={fields} onChange={onChange} pageHasRange={pageHasRange} />
+          <label>Show the change against
+            <select value={delta.against} onChange={(e) => setDelta({ against: e.target.value as DeltaConfig['against'] })}>
+              <option value="none">Nothing</option><option value="prev">The period before</option><option value="lastYear">The same time last year</option>
+            </select>
+          </label>
+          {delta.against !== 'none' && (
+            <>
+              <div className="frow">
+                <label style={{ flex: 1 }}>Shown as
+                  <select value={delta.show ?? 'percent'} onChange={(e) => setDelta({ show: e.target.value as DeltaConfig['show'] })}>
+                    <option value="percent">Percent</option><option value="amount">Amount</option><option value="both">Both</option>
+                  </select>
+                </label>
+                <label style={{ flex: 1 }}>It is good when it
+                  <select value={delta.goodWhen ?? 'up'} onChange={(e) => setDelta({ goodWhen: e.target.value as DeltaConfig['goodWhen'] })}>
+                    <option value="up">goes up</option><option value="down">goes down</option>
+                  </select>
+                </label>
+              </div>
+              <label>Ignore changes smaller than (%)
+                <input type="number" min={0} max={100} step="any" value={delta.neutralBand ?? ''} placeholder="0" onChange={(e) => setDelta({ neutralBand: e.target.value === '' ? undefined : Math.max(0, Math.min(100, +e.target.value || 0)) })} />
+                <small>Smaller changes are grey, with no arrow.</small>
+              </label>
+              {state?.deltaProblem
+                ? <small className="ss-err" role="status">{state.deltaProblem}</small>
+                : <small className="hint">Only finished days are compared, and both sides have the same days. Today is never counted.</small>}
+            </>
+          )}
+        </div>
+      </details>
+
       <details className="sect" open>
-        <summary>3 · How it looks</summary>
+        <summary>4 · How it looks</summary>
         <div className="stack">
           <div className="frow">
             <label style={{ flex: 1.2 }}>Show as
@@ -300,9 +379,26 @@ export function SuperSumInspector({ block, onChange }: { block: Block; onChange:
               <input type="number" min={0} max={8} value={cfg.decimals ?? ''} placeholder="auto" onChange={(e) => setCfg({ decimals: e.target.value === '' ? undefined : Math.max(0, Math.min(8, +e.target.value)) })} />
             </label>
           </div>
+          {cfg.format === 'currency' && (
+            <label>Currency
+              <select value={cfg.currency ?? ''} onChange={(e) => setCfg({ currency: (e.target.value || undefined) as CurrencyChoice | undefined })}>
+                <option value="">As typed under “Before”</option>
+                <option value="EUR">Euro (€)</option><option value="GBP">Pound (£)</option><option value="USD">US dollar ($)</option>
+                <option value="auto">The currency of the rows</option>
+              </select>
+            </label>
+          )}
+          {cfg.format === 'currency' && cfg.currency === 'auto' && (
+            <label>Field with each row’s currency
+              <input list={fieldList} value={cfg.currencyField ?? ''} placeholder="Currency" onChange={(e) => setCfg({ currencyField: e.target.value || undefined })} />
+              <datalist id={fieldList}>{fields.filter((x) => !x.pk).map((x) => <option key={x.title + x.uidt} value={x.title} />)}</datalist>
+              <small>Two currencies are never added together: a warning shows instead of the number.</small>
+              {state?.currency?.none && !state.loading && <small className="ss-err">No currency was found in these rows.</small>}
+            </label>
+          )}
           <div className="frow">
             <label style={{ flex: 1 }}>Before
-              <input value={cfg.prefix ?? ''} placeholder={cfg.format === 'currency' ? '€' : ''} onChange={(e) => setCfg({ prefix: e.target.value || undefined })} />
+              <input value={cfg.prefix ?? ''} disabled={cfg.format === 'currency' && !!cfg.currency} placeholder={cfg.format === 'currency' && !cfg.currency ? '€' : ''} onChange={(e) => setCfg({ prefix: e.target.value || undefined })} />
             </label>
             <label style={{ flex: 1 }}>After
               <input value={cfg.suffix ?? ''} placeholder="e.g. orders" onChange={(e) => setCfg({ suffix: e.target.value || undefined })} />

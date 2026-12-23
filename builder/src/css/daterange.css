@@ -1,0 +1,51 @@
+/* Dates across a page: the bar under the page title, the small text saying which dates an element shows, and the change under a
+   super sum's number. Colours come from the app's own variables; the two change colours have a brighter pair for dark. */
+:root { --dr-good: #1b7a34; --dr-bad: #c92a2a; }
+@media (prefers-color-scheme: dark) { :root { --dr-good: #51cf66; --dr-bad: #ff8787; } }
+.themed.light { --dr-good: #1b7a34; --dr-bad: #c92a2a; }
+.themed.dark { --dr-good: #51cf66; --dr-bad: #ff8787; }
+
+.dr-bar { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 14px; padding: 10px 24px 0; }
+.dr-presets { display: flex; flex-wrap: wrap; gap: 6px; }
+.dr-presets button { padding: 5px 12px; font-size: 13px; background: var(--panel); border: 1px solid var(--line); color: var(--ink); }
+.dr-presets button.on { border-color: var(--accent); box-shadow: inset 0 0 0 1px var(--accent); background: color-mix(in srgb, var(--accent) 14%, var(--panel)); font-weight: 600; }
+.dr-bar label { display: inline-flex; align-items: center; gap: 6px; font-size: 13px; color: var(--mute); }
+.dr-bar .dr-select { display: none; }
+.dr-span { font-size: 13px; color: var(--mute); }
+.dr-custom { display: inline-flex; flex-wrap: wrap; align-items: center; gap: 6px 10px; }
+.dr-problem { flex-basis: 100%; font-size: 12px; color: var(--dr-bad); }
+@media (max-width: 800px) {
+  .dr-bar { padding: 8px 12px 0; }
+  .dr-presets { display: none; }
+  .dr-bar .dr-select { display: inline-flex; }
+}
+/* in the settings panel the two boxes sit side by side */
+.inspector .dr-custom, .dr-menu .dr-custom { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 6px; }
+.inspector .dr-custom input, .dr-menu .dr-custom input { width: 100%; min-width: 0; box-sizing: border-box; }
+.inspector .dr-problem, .dr-menu .dr-problem { grid-column: 1 / -1; }
+
+/* which dates an element shows */
+.dr-note { font-size: 12px; color: var(--mute); margin-bottom: 6px; }
+.ss .dr-note { margin: 0; text-align: center; }
+.dr-note.warn { color: var(--ink); border: 1px dashed var(--line); border-radius: 6px; padding: 4px 8px; }
+/* new dates are on their way: what was there stays, faded, until they land */
+.block.dr-updating > :not(header):not(.dr-note):not(.modal-bg):not(style), .ss.dr-updating > .stat, .ss.dr-updating > .ss-work { opacity: .5; transition: opacity .15s; }
+@media (prefers-reduced-motion: reduce) { .block.dr-updating > *, .ss.dr-updating > * { transition: none; } }
+
+/* the change under a number */
+.ss-delta { font-size: 13px; text-align: center; color: var(--mute); font-variant-numeric: tabular-nums; }
+.ss-delta b { font-weight: 600; }
+.ss-delta.good b { color: var(--dr-good); }
+.ss-delta.bad b { color: var(--dr-bad); }
+.ss-delta small { display: block; font-size: 11.5px; }
+
+/* the page's date settings, in the builder */
+.page-head .rel + .rel { margin-left: 0; }
+.dr-menu .pop-field input, .dr-menu .pop-field select { font-size: 13px; }
+.dr-menu .dr-choices { display: grid; grid-template-columns: 1fr 1fr; padding: 0 8px 6px; }
+.dr-menu .dr-choices label { display: flex; align-items: center; gap: 6px; font-size: 13px; padding: 3px 0; }
+.dr-menu .dr-follow { padding: 4px 8px 8px; display: flex; flex-direction: column; gap: 6px; font-size: 13px; }
+.dr-menu .dr-custom { padding: 0 8px 8px; }
+.dr-menu .dr-custom label { display: flex; flex-direction: column; gap: 3px; font-size: 12px; color: var(--mute); }
+fieldset.dr-scope { max-height: none; overflow: visible; display: flex; flex-direction: column; gap: 8px; }
+.dr-scope .pop-field { padding: 0; }

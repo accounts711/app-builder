@@ -21,6 +21,7 @@ export interface TcSourceSpec {
   id: string; tableId: string; conn?: string; name: string
   fields: string[]
   dateField: string; text: boolean      // text = a text date the server can't filter on (read newest first, up to the cap)
+  filters?: Filter[]                    // the source's own filters (only rows that match), asked of the database
   from?: string; to?: string            // YYYY-MM-DD; `to` only when the range has ended (a rolling range needs only a lower bound)
   key: string; base: string
 }
@@ -28,7 +29,7 @@ export interface TcSourceSpec {
 /** The request for one source, or null when the map gives it no date (the chart says why it is left out). */
 export function sourceSpec(fm: FieldMap, cfg: TimeChartConfig, src: TcSource, now: Date | number): TcSourceSpec | null {
   const tm = findTable(fm, src)
-  if (!tm) return null
+  if (!tm && !cfg.measures?.length) return null
   const df = dateFieldOf(fm, cfg, src)
   if (!df) return null
   const r = rangeOf(cfg, now)
@@ -40,8 +41,9 @@ export function sourceSpec(fm: FieldMap, cfg: TimeChartConfig, src: TcSource, no
     from = ymd(w.from)
     if (r.end <= +now) to = ymd(w.to)
   }
-  const base = JSON.stringify([src.connectionId ?? '', src.tableId, fields, df.field, df.text])
-  return { id: src.id, tableId: src.tableId, conn: src.connectionId, name: tm.title || tm.name, fields, dateField: df.field, text: df.text, from, to, base, key: JSON.stringify([base, from ?? '', to ?? '']) }
+  const filters = src.filters?.length ? src.filters : undefined
+  const base = JSON.stringify([src.connectionId ?? '', src.tableId, fields, df.field, df.text, ...(filters ? [filters] : [])])
+  return { id: src.id, tableId: src.tableId, conn: src.connectionId, name: tm?.title || tm?.name || src.tableId, fields, ...(filters ? { filters } : {}), dateField: df.field, text: df.text, from, to, base, key: JSON.stringify([base, from ?? '', to ?? '']) }
 }
 
 /**
@@ -74,7 +76,7 @@ async function fetchSpec(spec: TcSourceSpec, signal: AbortSignal, onProgress: (l
     if (order && !unsafeFieldName(order.title)) sort = { field: order.title, dir: 'desc' }
   } else if (real && !unsafeFieldName(spec.dateField)) sort = { field: spec.dateField, dir: 'desc' }
   else real = false                                          // read like a text date: no date filters, the chart filters the rows
-  const filters = real ? dateFilters(spec.dateField, spec.from, spec.to) : []
+  const filters = [...(real ? dateFilters(spec.dateField, spec.from, spec.to) : []), ...(spec.filters ?? [])]
   usedFilters.set(spec.key, filters)
   return getAllRecords(spec.tableId, { fields, filters, sort, conn: spec.conn, cap: TC_CAP, signal, onProgress })
 }
@@ -91,6 +93,43 @@ export function chartSignature(sig: string, live: boolean): string {
 export function sourceSignature(spec: TcSourceSpec): Promise<string> {
   return getSignature(spec.tableId, { filters: usedFilters.get(spec.key) ?? [], conn: spec.conn })
     .then((s) => chartSignature(s, liveState() === 'live'))
+}
+
+// ---------- one read for several charts ----------
+// Charts on a page often read the same table for the same dates with the same filters and only differ in the columns they need.
+// Reads asked for in the same moment are joined: one request with every column. Charts of other dates keep a read of their own:
+// a wider read could reach the row limit and lose the very rows a chart of past dates needs, and it would hand a chart rows from
+// outside its range (which decide the order and colours of its lines). Each still has its own place in the cache below.
+const JOIN_MS = 15
+interface Joined { specs: TcSourceSpec[]; ctrl: AbortController; waiting: number; progress: Set<(l: number, t?: number) => void>; answer: Promise<AllRecords> }
+const joining = new Map<string, Joined>()
+const joinKey = (s: TcSourceSpec) => JSON.stringify([s.conn ?? '', s.tableId, s.dateField, s.text, s.from ?? '', s.to ?? '', s.filters ?? []])
+/** One request with the columns of all of these (they ask for the same dates). */
+export function unionSpec(specs: TcSourceSpec[]): TcSourceSpec {
+  return { ...specs[0], fields: [...new Set(specs.flatMap((s) => s.fields))].sort() }
+}
+function fetchJoined(spec: TcSourceSpec, signal: AbortSignal, onProgress: (loaded: number, total?: number) => void): Promise<AllRecords> {
+  const k = joinKey(spec)
+  let j = joining.get(k)
+  if (!j) {
+    const n: Joined = { specs: [], ctrl: new AbortController(), waiting: 0, progress: new Set(), answer: Promise.resolve({ rows: [], truncated: false }) }
+    n.answer = new Promise<void>((r) => { setTimeout(r, JOIN_MS) }).then(() => {
+      if (joining.get(k) === n) joining.delete(k)   // whoever comes later starts a new read (its rows must be at least as new as it is)
+      return fetchSpec(unionSpec(n.specs), n.ctrl.signal, (l, t) => n.progress.forEach((f) => f(l, t)))
+    })
+    n.answer.catch(() => { /* everyone waiting gets the error itself */ })
+    joining.set(k, (j = n))
+  }
+  const g = j
+  g.specs.push(spec); g.waiting++; g.progress.add(onProgress)
+  return new Promise((resolve, reject) => {
+    const leave = () => { signal.removeEventListener('abort', stop); g.progress.delete(onProgress); if (--g.waiting <= 0) { g.ctrl.abort(); if (joining.get(k) === g) joining.delete(k) } }
+    const stop = () => { leave(); reject(signal.reason ?? new DOMException('Stopped', 'AbortError')) }
+    if (signal.aborted) { stop(); return }
+    signal.addEventListener('abort', stop, { once: true })
+    // the live check asks about the same rows as the read did
+    g.answer.then((res) => { if (!signal.aborted) { const f = usedFilters.get(g.specs[0].key); if (f) usedFilters.set(spec.key, f); leave(); resolve(res) } }, (e) => { if (!signal.aborted) { leave(); reject(e) } })
+  })
 }
 
 // ---------- the shared cache ----------
@@ -125,7 +164,7 @@ export function loadSource(spec: TcSourceSpec, o: { force?: boolean; signal?: Ab
   if (!f) {
     const ctrl = new AbortController()
     const fl: Flight = { ctrl, users: 0, listeners: new Set(), promise: Promise.resolve({ rows: [], truncated: false }) }
-    fl.promise = fetchSpec(spec, ctrl.signal, (l, t) => { fl.last = [l, t]; fl.listeners.forEach((cb) => cb(l, t)) })
+    fl.promise = fetchJoined(spec, ctrl.signal, (l, t) => { fl.last = [l, t]; fl.listeners.forEach((cb) => cb(l, t)) })
       .then((res) => { remember(spec.key, res); return res }, (e) => { ctrl.abort(); throw e })
       .finally(() => { if (inflight.get(spec.key) === fl) inflight.delete(spec.key) })
     fl.promise.catch(() => { /* every waiting caller gets the error itself */ })

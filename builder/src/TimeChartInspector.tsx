@@ -8,12 +8,13 @@ import type { ConnInfo } from './api'
 import { FieldMapEditor } from './FieldMapEditor'
 import { getColumns, getRecords, listTables } from './nocodb'
 import { TablePicker } from './TablePicker'
+import { dateColumns, firstDate, MeasuresEditor, newMeasure, SourceRows, useSourceInfo, WordsAndChanges } from './TimeChartMeasures'
 import { useTcState } from './TimeChartBlock'
 import {
   bothIsOne, buildChart, CHART_TYPE_OPTIONS, cleanFieldMap, commonOf, COMPARE_OPTIONS, COMPARE_STYLE_LABELS, COMPARE_STYLES, DATE_FIELD_OPTIONS,
-  departmentsOf, distinctValues, effectivePeriod, findTable, fmtInt, guessCount, guessFieldMap, LINES_OPTIONS, MAX_LINES_OPTIONS,
+  departmentsOf, distinctValues, effectivePeriod, findTable, fmtInt, guessCount, guessFieldMap, isAverage, LINES_OPTIONS, MAX_LINES_OPTIONS,
   measureCoverage, measureFromKey, measureKey, measureList, OTHER_COLOR, PARTIAL_OPTIONS, PERIOD_OPTIONS, periodOptions, PRESETS, presetConfig,
-  presetMatches, RANGE_OPTIONS, rangeOf, SHOW_AS_HINT, SHOW_AS_OPTIONS, showAsReason, splitOptions, tableKey, tcConfig, WEEK_START_OPTIONS, ymd,
+  presetMatches, RANGE_OPTIONS, rangeOf, SHOW_AS_HINT, SHOW_AS_OPTIONS, showAsReason, splitOptions, tableKey, tcConfig, WEEK_START_OPTIONS, withScopeDate, ymd,
   type FieldMap, type TcCompare, type TcCompareStyle, type TcFull, type TcPeriod, type TcSource, type TcTableMap, type TimeChartConfig,
 } from './timechart-core'
 import {
@@ -41,12 +42,12 @@ const titleOf = (tm: TcTableMap) => tm.title ?? tm.name ?? tm.tableId
 
 /** Stacked bars add the lines up: never with a comparison, an index or an average. */
 function normalise(c: TcFull): TcFull {
-  if (c.chartType === 'stacked' && (c.compare !== 'none' || c.showAs === 'index' || c.measure.agg === 'avg')) return { ...c, chartType: 'auto' }
+  if (c.chartType === 'stacked' && (c.compare !== 'none' || c.showAs === 'index' || isAverage(c))) return { ...c, chartType: 'auto' }
   return c
 }
 /** The summary's chips: each one jumps to its setting. */
 const CHIP_TARGET: Record<string, string> = {
-  measure: '[data-chart-setting="measure"]', period: '[data-chart-setting="period"] input:checked', range: '[data-chart-setting="range"]',
+  measure: '[data-chart-setting="measure"], [data-chart-setting="measures"] select', period: '[data-chart-setting="period"] input:checked', range: '[data-chart-setting="range"]',
   splitBy: '[data-chart-setting="splitBy"]', compare: '[data-chart-setting="compare"] input:checked', chartType: '[data-chart-setting="chartType"] input:checked',
   cumulative: '[data-chart-setting="cumulative"]', dateField: '[data-chart-setting="dateField"]', tables: '[data-tables-list] input',
   lines: '[data-chart-setting="lines"] input:checked', showAs: '[data-chart-setting="showAs"] input:checked', totalLine: '[data-chart-setting="totalLine"]',
@@ -125,8 +126,9 @@ export function TimeChartInspector(props: TimeChartInspectorProps) {
 
 function TcInspector({ block, onChange, fieldMap, onFieldMapChange }: TimeChartInspectorProps) {
   const raw = rawOf(block)
-  const c = useMemo(() => tcConfig(raw ?? { sources: [] }), [raw])
+  const scopeField = block.config.dateScope?.field
   const fm = useMemo(() => cleanFieldMap(fieldMap), [fieldMap])
+  const c = useMemo(() => withScopeDate(tcConfig(raw ?? { sources: [] }), scopeField, fm), [raw, scopeField, fm])
   const live = useTcLive(block.id)
   const rows = live?.rows, truncated = live?.truncated
   const root = useRef<HTMLDivElement>(null)
@@ -134,8 +136,11 @@ function TcInspector({ block, onChange, fieldMap, onFieldMapChange }: TimeChartI
   const [minute, setMinute] = useState(() => Math.floor(Date.now() / 60000))
   useEffect(() => { const t = setInterval(() => setMinute(Math.floor(Date.now() / 60000)), 30000); return () => clearInterval(t) }, [])
   const now = useMemo(() => Date.now(), [c, fm, rows, minute])   // eslint-disable-line react-hooks/exhaustive-deps
+  // the tables' own columns: for numbers read straight from them, filters and date columns
+  const info = useSourceInfo(c.sources, true)
+  const names = useMemo(() => Object.fromEntries(c.sources.map((x) => [x.id, info[tableKey(x)]?.title])), [c.sources, info])
   // the model the panel reads (its own, from the rows the block loaded: the block's view controls never change the panel)
-  const M = useMemo(() => buildChart({ cfg: c, fieldMap: fm, rows: rows ?? {}, truncated: truncated ?? {}, now }), [c, fm, rows, truncated, now])
+  const M = useMemo(() => buildChart({ cfg: c, fieldMap: fm, rows: rows ?? {}, truncated: truncated ?? {}, now, names }), [c, fm, rows, truncated, now, names])
 
   const [undo, setUndo] = useState<Snapshot | null>(null)
   const [parse, setParse] = useState<TcParseResult | null>(null)
@@ -171,6 +176,19 @@ function TcInspector({ block, onChange, fieldMap, onFieldMapChange }: TimeChartI
     const seen = new Set<string>(), out: string[] = []
     for (const d of [...list, ...(s?.departments ?? [])]) { const k = d.toLowerCase(); if (!seen.has(k)) { seen.add(k); out.push(d) } }
     return out
+  }
+
+  const infoOf = (s: TcSource) => info[tableKey(s)]
+  const hasDate = (s: TcSource) => !!s.dateField || !!tmOf(s)?.cells.date
+  const allOwnDates = c.sources.length > 0 && c.sources.every((s) => s.dateField)   // then “Date field” decides nothing
+  /** Numbers from the matched fields, or straight from the tables' columns. */
+  const lastColumns = useRef<Pick<TcFull, 'measures' | 'headline'> | null>(null)   // so a look at the other choice loses nothing
+  const setNumbersFrom = (columns: boolean) => {
+    if (columns === !!c.measures) return
+    setUndo(snapshot())
+    if (!columns) { lastColumns.current = { measures: c.measures, headline: c.headline }; set({ measures: undefined, headline: c.headline?.measure ? { ...c.headline, measure: undefined } : c.headline }); return }
+    const cols = c.sources.flatMap((s) => infoOf(s)?.columns ?? [])
+    set({ ...(lastColumns.current ?? { measures: [newMeasure(cols, [])] }), sources: c.sources.map((s) => (hasDate(s) || !firstDate(infoOf(s)?.columns) ? s : { ...s, dateField: firstDate(infoOf(s)?.columns) })) })
   }
 
   // one table only: its own short fields can split the chart
@@ -233,6 +251,16 @@ function TcInspector({ block, onChange, fieldMap, onFieldMapChange }: TimeChartI
   const addTable = async (conn: string | undefined, tableId: string, title?: string) => {
     setAddBusy(true); setAddErr('')
     try {
+      if (c.measures) {
+        // its columns are picked by name, so nothing has to be matched
+        const columns = await getColumns(tableId, conn)
+        if (!dateColumns(columns).length) throw new Error('it has no date column, which a chart over time needs')
+        const next: TcSource = { id: newSourceId(tableId, c.sources), tableId, ...(conn ? { connectionId: conn } : {}), dateField: firstDate(columns) }
+        const none = c.measures.length === 1 && c.measures[0].agg === 'count' && !c.sources.length
+        if (!c.sources.some((s) => tableKey(s) === tableKey(next))) set({ sources: [...c.sources, next], ...(none ? { measures: [newMeasure(columns, [])] } : {}) })
+        setAdding(false); setAddId(undefined)
+        return
+      }
       const key = tableKey({ connectionId: conn, tableId })
       let map = fm
       if (!findTable(fm, { connectionId: conn, tableId })) {
@@ -251,7 +279,7 @@ function TcInspector({ block, onChange, fieldMap, onFieldMapChange }: TimeChartI
       set({ sources: out })
       setAdding(false); setAddId(undefined)
     } catch (e) {
-      setAddErr(`That table could not be read: ${(e as Error).message || 'unknown error'}`)
+      setAddErr(`That table could not be used: ${(e as Error).message || 'unknown error'}`)
     } finally { setAddBusy(false) }
   }
 
@@ -265,7 +293,8 @@ function TcInspector({ block, onChange, fieldMap, onFieldMapChange }: TimeChartI
     const text = describe.trim()
     const p = parseDescription(text, parseContextFor(fm, now, { weekStart: c.weekStart, rows: ctxRows }))
     setParse(p)
-    if (p.status !== 'failed') { setUndo(snapshot()); save({ ...applyParse(c, p), describe: text }) }
+    // a description that says what to measure means the matched fields
+    if (p.status !== 'failed') { setUndo(snapshot()); save({ ...applyParse(c, p), describe: text, ...(p.changes.measure ? { measures: undefined } : {}) }) }
     else set({ describe: text })
   }
   const resolveCheck = (key: string, opt: { label: string; value: string; changes: Partial<TimeChartConfig> }) => {
@@ -346,13 +375,13 @@ function TcInspector({ block, onChange, fieldMap, onFieldMapChange }: TimeChartI
   const oneCmp = !r.error && r.prev.months === 12   // This year so far, Last 12 months: the period before is last year
   const cmpNotes = [...M.compareNote]
   if (oneCmp && c.compare !== 'both') cmpNotes.push('“Both” is off for this range: the period before is last year, so Both would draw the same line twice.')
-  const shareWhy = showAsReason(c, 'share')
+  const shareWhy = showAsReason(c, 'share', fm)
   const tlWhy = c.showAs === 'share' ? 'Not with “Share of the total”: the total is always 100%.' : M.type !== 'line' && M.type !== 'table' ? 'The total line shows when the chart is drawn as Lines (and in the table).' : ''
   const noun = M.noun && M.noun !== 'line' ? M.noun : 'department', fN = M.lines.filter((L) => !L.isTotal).length
   const focusNames = M.lines.filter((L) => !L.isTotal).map((L) => L.name)
   const focusOpts = [{ value: '', label: 'None' }, ...focusNames.map((n) => ({ value: n, label: n }))]
   if (c.focus && !focusNames.includes(c.focus)) focusOpts.push({ value: c.focus, label: `${c.focus} (not in this chart)` })
-  const noStack = [c.compare !== 'none' && 'a comparison', c.showAs === 'index' && 'an index', c.measure.agg === 'avg' && 'an average'].filter(Boolean) as string[]
+  const noStack = [c.compare !== 'none' && 'a comparison', c.showAs === 'index' && 'an index', isAverage(c) && 'an average'].filter(Boolean) as string[]
   const nextStyle = COMPARE_STYLES[(COMPARE_STYLES.indexOf(c.compareStyle) + 1) % 3]
   const maxOpts = [...new Set([...MAX_LINES_OPTIONS, c.maxLines])].sort((a, b) => a - b).map((n) => ({ value: String(n), label: String(n) }))
   const name = (k: string) => `tc-${block.id}-${k}`
@@ -407,15 +436,15 @@ function TcInspector({ block, onChange, fieldMap, onFieldMapChange }: TimeChartI
               <div key={s.id} className="tblwrap">
                 <label className="check tblrow">
                   <input type="checkbox" value={tableKey(s)} data-value={s.tableId} checked onChange={() => set({ sources: c.sources.filter((x) => x.id !== s.id) })} />
-                  <span><b>{s.tableId}</b><small> · not in “Matching fields…” yet</small></span>
+                  <span><b>{infoOf(s)?.title ?? s.tableId}</b><small> · {c.measures ? (stat(s)?.loaded ? `${fmtInt(stat(s)!.inRange)} rows in this range` : 'its columns are used directly') : 'not in “Matching fields…” yet'}</small></span>
                 </label>
-                <button type="button" className="mini" disabled={addBusy} onClick={() => addTable(s.connectionId, s.tableId)}>Guess its fields</button>
+                {!c.measures && <button type="button" className="mini" disabled={addBusy} onClick={() => addTable(s.connectionId, s.tableId)}>Guess its fields</button>}
               </div>
             ))}
             {!fm.tables.length && !c.sources.length && <p className="hint">No tables yet. Add one with “+ Add a table”.</p>}
           </div>
           <div className="row">
-            <button type="button" className="mini" data-chart-action="tables-all" onClick={() => set({ sources: ordered(new Set(fm.tables.map(tableKey)), c.sources.map((s) => (({ departments: _d, ...rest }) => rest)(s))) })}>Select all</button>
+            <button type="button" className="mini" data-chart-action="tables-all" onClick={() => set({ sources: ordered(new Set([...fm.tables, ...c.sources].map(tableKey)), c.sources.map((s) => (({ departments: _d, ...rest }) => rest)(s))) })}>Select all</button>
             <button type="button" className="mini" data-chart-action="tables-none" onClick={() => set({ sources: [] })}>None</button>
             {!adding && <button type="button" className="mini" data-chart-action="add-table" onClick={() => setAdding(true)}>+ Add a table</button>}
           </div>
@@ -431,7 +460,7 @@ function TcInspector({ block, onChange, fieldMap, onFieldMapChange }: TimeChartI
               </label>
             )}
             <label className="fld"><span>Table</span><TablePicker value={addId} tables={addTables} conn={addConn} onChange={setAddId} /></label>
-            <small className="hint">Its fields are guessed from its columns and its newest rows. Check them in “Matching fields…”.</small>
+            <small className="hint">{c.measures ? 'Its columns are used directly. Pick them in “Numbers to show”.' : 'Its fields are guessed from its columns and its newest rows. Check them in “Matching fields…”.'}</small>
             <div className="row">
               <button type="button" className="primary" data-chart-action="add-table-confirm" disabled={!addId || addBusy} onClick={() => addId && addTable(addConn, addId)}>{addBusy ? 'Reading the table…' : 'Add'}</button>
               <button type="button" onClick={() => { setAdding(false); setAddErr('') }}>Don’t add</button>
@@ -447,6 +476,7 @@ function TcInspector({ block, onChange, fieldMap, onFieldMapChange }: TimeChartI
           {warnNotes.map((t) => <li key={'w' + t}>{t}</li>)}
           {infoNotes.map((t) => <li key={'i' + t} className="info">{t}</li>)}
         </ul>
+        <SourceRows c={c} fm={fm} info={info} set={set} />
       </section>
 
       {/* ---------- What it shows ---------- */}
@@ -465,7 +495,7 @@ function TcInspector({ block, onChange, fieldMap, onFieldMapChange }: TimeChartI
         <div className="tci-presets">
           {PRESETS.map((p) => (
             <button key={p.id} type="button" className="tci-preset" data-chart-preset={p.id} aria-pressed={presetMatches(p.id, c, now)}
-              onClick={() => { setUndo(snapshot()); save(presetConfig(p.id, c, now)) }}>
+              onClick={() => { setUndo(snapshot()); const next = presetConfig(p.id, c, now); save((c.measures?.length ?? 0) > 1 ? { ...next, splitBy: 'none' } : next) }}>
               <b>{p.title}</b><span>{p.line}</span>
             </button>
           ))}
@@ -519,11 +549,13 @@ function TcInspector({ block, onChange, fieldMap, onFieldMapChange }: TimeChartI
       </section>
 
       {/* ---------- every setting ---------- */}
-      <Sel k="measure" label="What to measure" value={mKey} opts={measureOpts} onPick={(v) => set({ measure: measureFromKey(v) })} />
-      {measureMiss.length > 0 && <p className="hint warn" data-hint="measure">{measureMiss.join(' · ')}</p>}
-      <Sel k="dateField" label="Date field" value={c.dateField} opts={DATE_FIELD_OPTIONS} onPick={(v) => set({ dateField: v === 'created' ? 'created' : 'sale' })} />
-      {c.dateField === 'created' && <p className="hint warn" data-hint="dateField">Usually not what you want: rows imported in bulk all land on the import day.</p>}
+      <Sel k="numbersFrom" label="Take the numbers from" value={c.measures ? 'columns' : 'matched'} opts={[{ value: 'matched', label: 'Matching fields (sales, tickets…)' }, { value: 'columns', label: 'Columns I pick (one or more numbers)' }]} onPick={(v) => setNumbersFrom(v === 'columns')} />
+      {c.measures ? <MeasuresEditor c={c} fm={fm} info={info} set={set} /> : <Sel k="measure" label="What to measure" value={mKey} opts={measureOpts} onPick={(v) => set({ measure: measureFromKey(v) })} />}
+      {!c.measures && measureMiss.length > 0 && <p className="hint warn" data-hint="measure">{measureMiss.join(' · ')}</p>}
+      {!allOwnDates && (c.dateField === 'created' || !c.measures) && <Sel k="dateField" label="Date field" value={c.dateField} opts={DATE_FIELD_OPTIONS} onPick={(v) => set({ dateField: v === 'created' ? 'created' : 'sale' })} />}
+      {c.dateField === 'created' && !allOwnDates && <p className="hint warn" data-hint="dateField">Usually not what you want: rows imported in bulk all land on the import day.</p>}
       <Sel k="range" label="Time range" value={c.range} opts={RANGE_OPTIONS} onPick={setRange} />
+      {block.config.dateScope?.mode === 'page' && <p className="hint" data-hint="range">This chart follows the page’s dates. This range is used only if the page has none.</p>}
       {c.range === 'custom' && (
         <div className="frow" data-custom>
           <label className="fld"><span>From</span><input type="date" data-chart-setting="from" aria-label="From" value={c.from ?? ''} onChange={(e) => set({ from: e.target.value || undefined })} /></label>
@@ -541,7 +573,9 @@ function TcInspector({ block, onChange, fieldMap, onFieldMapChange }: TimeChartI
         {reasons.length > 0 && <ul className="reasons" data-reasons="period">{reasons.map((t) => <li key={t}>{t}</li>)}</ul>}
       </Seg>
 
-      <Sel k="splitBy" label="Split into lines by" value={c.splitBy} opts={splitOpts} onPick={(v) => set({ splitBy: v })} />
+      {(c.measures?.length ?? 0) < 2 || c.splitBy !== 'none'
+        ? <Sel k="splitBy" label="Split into lines by" value={c.splitBy} opts={splitOpts} onPick={(v) => set({ splitBy: v })} />
+        : <p className="hint" data-hint="splitBy">Each number is a line of its own. To split one number into lines, keep only that number.</p>}
       {splitNote && <p className="hint warn" data-hint="splitBy">{splitNote}</p>}
 
       {split && (
@@ -588,6 +622,8 @@ function TcInspector({ block, onChange, fieldMap, onFieldMapChange }: TimeChartI
         {noStack.length > 0 && <p className="hint" data-reasons="chartType">Stacked bars add the lines up, so they can’t show {noStack.join(' or ')}. Use Lines{c.compare !== 'none' ? ', or turn Compare off' : ''}.</p>}
       </Seg>
 
+      <WordsAndChanges c={c} fm={fm} set={set} fieldSplit={c.splitBy.startsWith('field:')} />
+
       {/* ---------- More options ---------- */}
       <details className="sect" data-more>
         <summary>More options</summary>
@@ -597,7 +633,7 @@ function TcInspector({ block, onChange, fieldMap, onFieldMapChange }: TimeChartI
           <Check k="cumulative" label="Running total (is it on track?)" checked={c.cumulative} onPick={(on) => set({ cumulative: on })} />
           {c.cumulative && (eff === 'weekday' || eff === 'hourOfDay') && <p className="hint" data-hint="cumulative">A running total isn’t used with “Day of the week” or “Time of day”.</p>}
           <Check k="zeros" label="Days with nothing count as zero" checked={c.zeros} onPick={(on) => set({ zeros: on })} />
-          {c.measure.agg === 'avg' && <p className="hint" data-hint="zeros">Averages always leave a gap on days with nothing: there is nothing to average.</p>}
+          {isAverage(c) && <p className="hint" data-hint="zeros">Averages always leave a gap on days with nothing: there is nothing to average.</p>}
           <Sel k="maxLines" label="Most lines before small charts" value={String(c.maxLines)} opts={maxOpts} onPick={(v) => set({ maxLines: +v })} />
           <p className="hint">Used by “Automatic” in “Lines for each department”, and for when to show a comparison for the focused department only.</p>
           <Check k="viewerPeriod" label="Let staff switch Day / Week / Month on the page" checked={c.viewerPeriod} onPick={(on) => set({ viewerPeriod: on })} />

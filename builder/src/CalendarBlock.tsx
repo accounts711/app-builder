@@ -7,6 +7,10 @@ import { ConnContext } from './attachments'
 import { addDays, buildEntries, CAL_PALETTE, cleanColor, dayKey, groupByDay, startOfDay, timeLabel } from './calendar'
 import type { Entry } from './calendar'
 import { canHide, displayName, perDay, startsHidden } from './calendar-core'
+import { scopeSel } from './daterange-core'
+import { DateRangeCtx, useToday } from './daterange-ctx'
+import './css/daterange.css'
+import { calendarDay } from './datescope-core'
 import { heightOf } from './height-core'
 import { cellText, showText } from './data'
 import { ActionCtx, canEditBlock, EditCtx, makeEditApi, sourceAsBlock } from './editing'
@@ -14,6 +18,7 @@ import { startLive } from './live'
 import { getColumns, getRecords, getSignature } from './nocodb'
 import { RecordView, resolveRecord } from './RecordView'
 import { RelatedEditCtx } from './RelatedRecords'
+import { readDateValue } from './timechart-core'
 import type { Block, CalSource, ColumnMeta, NcRecord, PopupView } from './types'
 
 type View = 'month' | 'week' | 'agenda'
@@ -79,7 +84,15 @@ export function CalendarBlock({ block, popupViews }: { block: Block; popupViews:
   const [hiddenFor, setHiddenFor] = useState(startHiddenKey)
   if (hiddenFor !== startHiddenKey) { setHiddenFor(startHiddenKey); setHidden(new Set(startHiddenKey ? startHiddenKey.split(',') : [])) }
   const [view, setView] = useState<View>(cfg?.view ?? 'month')
-  const [cursor, setCursor] = useState(() => startOfDay(new Date()))
+  // A calendar that follows dates opens on the month the range ends in, and moves there when another range is picked. It never
+  // hides entries, and people can still page to any month (so the day changing at midnight doesn't move it either).
+  const page = useContext(DateRangeCtx)
+  const sel = scopeSel(block.config.dateScope, page?.sel)
+  const asked = useToday(!!sel)
+  const selKey = sel ? JSON.stringify(sel) : ''
+  const [cursor, setCursor] = useState(() => (sel ? calendarDay(sel, asked) : startOfDay(new Date())))
+  const [cursorFor, setCursorFor] = useState(selKey)
+  if (cursorFor !== selKey) { setCursorFor(selKey); if (sel) setCursor(calendarDay(sel, asked)) }
   const [open, setOpen] = useState<Entry>()
   const [moreDay, setMoreDay] = useState<string>()
   const [synced, setSynced] = useState<Date>()
@@ -191,6 +204,13 @@ export function CalendarBlock({ block, popupViews }: { block: Block; popupViews:
     return { from: a, to: addDays(a, weeks * 7 - 1) }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [view, cursor, weekStart])
+  // A calendar moved to an older month by the page's dates may be past the oldest entry that was read: say so, or it looks like nothing happened
+  const older = useMemo(() => (!selKey ? [] : sources.flatMap((s) => {
+    const rows = data[s.id]?.rows ?? []
+    if (rows.length < Math.min(s.limit ?? 500, 1000) || (hidden.has(s.id) && canHide(cfg, s))) return []
+    const first = Math.min(...rows.map((r) => readDateValue(r[s.startField!])).filter((t) => !Number.isNaN(t)))
+    return Number.isFinite(first) && first > +range.from ? [`Only the newest ${rows.length.toLocaleString()} entries of “${s.label}” are loaded, so days before ${new Date(first).toLocaleDateString(undefined, { day: 'numeric', month: 'short', year: 'numeric' })} can look empty.`] : []
+  })), [selKey, sources, data, hidden, range, cfg])
   const byDay = useMemo(() => groupByDay(entries, range.from, range.to), [entries, range])
 
   const step = (n: number) => setCursor((c) => view === 'week' ? addDays(c, 7 * n) : new Date(c.getFullYear(), c.getMonth() + n, 1))
@@ -273,6 +293,8 @@ export function CalendarBlock({ block, popupViews }: { block: Block; popupViews:
           ))}
         </div>
       </div>
+
+      {older.map((t) => <div key={t} className="dr-note warn" role="note">{t}</div>)}
 
       {cfg?.legend !== false && (
         <div className="cal-legend">

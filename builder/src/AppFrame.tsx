@@ -2,10 +2,13 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import type { ReactNode } from 'react'
 import { Toasts } from './Actions'
 import type { Role } from './api'
+import { DateRangeCtx, usePageDates } from './daterange-ctx'
+import { DateRangeBar } from './DateRangeBar'
 import { EditCtx } from './editing'
 import { PopupViewsCtx } from './RelatedRecords'
 import { FieldMapCtx } from './timechart-ctx'
 import { IdleGuard } from './IdleGuard'
+import { sendsRowsOf } from './grid-fields'
 import { LiveBlock } from './LiveBlock'
 import { cleanGroup, navItems } from './nav-core'
 import { NavCtx } from './navctx'
@@ -49,12 +52,14 @@ export function AppFrame({ layout, pageId, onPage, pageTo, actions, footer, appI
   pageTo?: (id: string) => string     // deployed: real URLs
   actions?: ReactNode; footer?: ReactNode
 }) {
-  const rowsRef = useRef<Record<string, NcRecord[]>>({})
-  const onRows = useCallback((id: string, r: NcRecord[]) => { rowsRef.current[id] = r }, [])
-  const getRows = useCallback((id: string) => rowsRef.current[id] ?? [], [])
+  const rowsRef = useRef<Record<string, NcRecord[] | null>>({})
+  const onRows = useCallback((id: string, r: NcRecord[] | null) => { rowsRef.current[id] = r }, [])
+  const getRows = useCallback((id: string) => (id in rowsRef.current ? rowsRef.current[id] : []), [])
   const page = layout.pages.find((p) => p.id === pageId) ?? layout.pages[0]
   const [isFolded, toggleFold] = useFolded(String(appId ?? 'preview'), cleanGroup(page?.group))
   const themed = useAppTheme(layout)
+  // the page's date range: in the address in the real app, in memory in Preview (it must not touch the builder's address)
+  const dates = usePageDates(page, !!pageTo && !onPage)
   const logo = logoSrc(layout.theme)
 
   // A block (a number tile) can open another page with a filter for it. The filter only counts on the page it was meant for,
@@ -78,7 +83,7 @@ export function AppFrame({ layout, pageId, onPage, pageTo, actions, footer, appI
 
   return (
     <EditCtx.Provider value={{ appId, role, user }}><PopupViewsCtx.Provider value={layout.popupViews ?? []}><FieldMapCtx.Provider value={layout.fieldMap}>
-    <NavCtx.Provider value={nav}>
+    <NavCtx.Provider value={nav}><DateRangeCtx.Provider value={dates}>
     <div className={'frame ' + themed.className} style={themed.style}>
       <nav className="appnav">
         <div className={'nav-head' + (logo ? ' haslogo' : '')}>
@@ -97,13 +102,14 @@ export function AppFrame({ layout, pageId, onPage, pageTo, actions, footer, appI
       </nav>
       <main className="frame-main">
         <header className="page-head"><h1>{page?.name}</h1><span className="spacer" />{actions}</header>
+        <DateRangeBar range={page?.dateRange} />
         {page?.portal ? (
           <div className="portal-canvas"><PortalFrame appId={appId} page={page} draft={draft} /></div>
         ) : (
           <div className="view-canvas">
             {page?.blocks.length === 0 && <div className="empty big">This page is empty.</div>}
             {page && shownBlocks(page.blocks).map((b) => (
-              <LiveBlock key={(page?.id ?? '') + ':' + b.id} block={b} pageName={page.name} popupViews={layout.popupViews ?? []} onRows={onRows} getRows={getRows} />
+              <LiveBlock key={(page?.id ?? '') + ':' + b.id} block={b} pageName={page.name} popupViews={layout.popupViews ?? []} onRows={onRows} getRows={getRows} sent={sendsRowsOf(layout.pages.flatMap((p) => p.blocks ?? []), b.id)} />
             ))}
           </div>
         )}
@@ -111,7 +117,7 @@ export function AppFrame({ layout, pageId, onPage, pageTo, actions, footer, appI
       <Toasts />
       {idleOut && <IdleGuard minutes={layout.idleMinutes} />}
     </div>
-    </NavCtx.Provider>
+    </DateRangeCtx.Provider></NavCtx.Provider>
     </FieldMapCtx.Provider></PopupViewsCtx.Provider></EditCtx.Provider>
   )
 }

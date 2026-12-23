@@ -1,5 +1,6 @@
 // App server: serves the React app, keeps NocoDB / n8n secrets server-side, stores app layouts, and does login.
 // Zero dependencies. Needs Node 20.12+.
+import { layoutIssues } from './layout-check.mjs'
 import { createServer } from 'node:http'
 import { createHash, createHmac, randomBytes, timingSafeEqual } from 'node:crypto'
 import { appendFileSync, copyFileSync, createReadStream, existsSync, mkdirSync, readdirSync, readFileSync, renameSync, statSync, unlinkSync, writeFileSync, accessSync, constants } from 'node:fs'
@@ -391,7 +392,13 @@ async function saveApp({ rowId, layout, mode = 'publish' }) {
   const b = await backend()
   const cur = rowId != null ? (await allApps(true)).find((a) => a.rowId === rowId) : undefined
   if (mode !== 'discard' && (!layout || typeof layout !== 'object' || !Array.isArray(layout.pages))) throw fail(400, 'Invalid layout')
-  if (mode !== 'discard') tidyAccess(layout)
+  if (mode !== 'discard') {
+    // settings of the wrong kind are refused with the element and setting named; ones the stored app already has never block a
+    // save (also not after its page or element was renamed or moved: they are told apart by id, not by the sentence)
+    const known = new Set(cur ? layoutIssues(cur.draft ?? cur.layout).map((p) => p.key) : []), bad = layoutIssues(layout).filter((p) => !known.has(p.key)).map((p) => p.text)
+    if (bad.length) throw fail(400, `Not saved. ${bad.slice(0, 5).join(' ')}${bad.length > 5 ? ` (and ${bad.length - 5} more)` : ''}`)
+    tidyAccess(layout)
+  }
 
   let stored
   if (mode === 'publish') stored = stripMeta(layout)
@@ -497,6 +504,7 @@ function trimFieldMap(layout) {
     const c = b.config?.timechart
     if (typeof c?.measure?.common === 'string') keep.add(c.measure.common)
     if (typeof c?.splitBy === 'string') keep.add(c.splitBy)
+    for (const m of Array.isArray(c?.measures) ? c.measures : []) if (typeof m?.common === 'string') keep.add(m.common)
   }
   const common = Array.isArray(fieldMap.common) ? fieldMap.common.filter((c) => c && typeof c === 'object' && (c.builtIn === true || BUILT_IN_COMMON.has(c.key) || keep.has(c.key))) : []
   return { ...rest, fieldMap: { common, tables } }

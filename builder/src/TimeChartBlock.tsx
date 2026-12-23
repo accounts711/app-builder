@@ -7,9 +7,12 @@ import { memo, useCallback, useContext, useEffect, useLayoutEffect, useMemo, use
 import type { FocusEvent as ReactFocusEvent, KeyboardEvent as ReactKeyboardEvent, MouseEvent as ReactMouseEvent, ReactNode, RefObject } from 'react'
 import './css/charts.css'
 import { startLive } from './live'
-import { buildChart, cleanFieldMap, darkColor, fmtAxis, niceTicks, pointLabel, tcConfig, tooltipOf } from './timechart-core'
+import { buildChart, cleanFieldMap, darkColor, fitPeriod, fmtAxis, niceTicks, pairScales, periodOptions, pointLabel, rangeOf, tcConfig, tooltipOf, unitFor, withScopeDate, yMaxFor, yMinFor } from './timechart-core'
 import type { ChartModel, FieldMap, TcCompareStyle, TcLine, TcPeriod, TcCompare, TimeChartConfig, ViewerState } from './timechart-core'
 import { FieldMapCtx } from './timechart-ctx'
+import { scopeSel, windowOf } from './daterange-core'
+import { DateRangeCtx } from './daterange-ctx'
+import { getTableTitle } from './nocodb'
 import { forgetTc, isAbort, loadSource, peekSource, publishTc, sourceSignature, sourceSpec, windowCovers } from './timechart-data'
 import type { TcSourceLoad, TcSourceSpec } from './timechart-data'
 import type { Block, NcRecord } from './types'
@@ -49,6 +52,19 @@ function useWidth(ref: RefObject<HTMLElement | null>): number {
     return () => ro.disconnect()
   }, [ref])
   return w
+}
+/** The names of a chart's tables that aren't in "Matching fields" (the map has the others). */
+function useNames(cfg: TimeChartConfig, fm: FieldMap): Record<string, string> {
+  const [names, setNames] = useState<Record<string, string>>({})
+  const missing = cfg.measures ? cfg.sources.filter((s) => !fm.tables.some((t) => t.tableId === s.tableId && (t.connectionId ?? '') === (s.connectionId ?? ''))) : []
+  const key = JSON.stringify(missing.map((s) => [s.id, s.connectionId, s.tableId]))
+  useEffect(() => {
+    let on = true
+    for (const s of missing) getTableTitle(s.tableId, s.connectionId).then((t) => { if (on && t) setNames((n) => (n[s.id] === t ? n : { ...n, [s.id]: t })) }).catch(() => {})
+    return () => { on = false }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [key])
+  return names
 }
 function isDarkColor(c: string): boolean {
   let r = 255, g = 255, b = 255
@@ -113,23 +129,29 @@ interface SvgProps {
 /** The SVG chart for one panel: every visible line overlapping, or one line of the small multiples. */
 const ChartSvg = memo(function ChartSvg({ model, keys, W, small, view, yTop, yBot, title, panel, dark, hl, stop, ring, guideX, fixedH }: SvgProps) {
   const col = (c: string) => (dark ? darkColor(c) : c)
-  const type = model.type, n = model.slots.length, cm = model.cmps, u = model.unit, cfg = model.cfg
+  const type = model.type, n = model.slots.length, cm = model.cmps, cfg = model.cfg
   const Ls = keys.map((k) => lineOf(model, k)).filter((L): L is TcLine => !!L && !(L.isTotal && type !== 'line'))
   const multi = model.lines.length > 1, named = type === 'line' && !small && multi && W >= 560, short = type === 'line' && !small && multi && !named && W >= 300
   // end labels: the name and the last value ("so far" when that period isn't over); a narrow chart uses the first word of the name
   const lastIdx = (L: TcLine) => { for (let i = n - 1; i >= 0; i--) if (L.cur[i] != null) return i; return -1 }
   const endName = (L: TcLine) => (named ? L.name + ' ' : short ? L.name.split(' ')[0] + ' ' : '')
   const soFar = (i: number) => (i >= 0 && i === model.partialIdx && model.showAs !== 'share' && cfg.partial === 'mark' ? ' so far' : '')
-  const endText = (L: TcLine) => { const i = lastIdx(L); return endName(L) + fmtAxis(i < 0 ? 0 : L.cur[i] ?? 0, u) + soFar(i) }
+  const endText = (L: TcLine) => { const i = lastIdx(L); return endName(L) + fmtAxis(i < 0 ? 0 : L.cur[i] ?? 0, unitFor(model, L)) + soFar(i) }
   const endW = named || short ? Math.min(named ? 190 : 130, Math.max(0, ...Ls.map((L) => endText(L).length)) * 6.6 + 20) : (small ? 46 : 58) + (Ls.some((L) => soFar(lastIdx(L))) ? 40 : 0)
   const H = fixedH ? (small ? Math.max(120, Math.round(fixedH / 2)) : fixedH) : small ? 170 : Math.round(Math.min(340, Math.max(240, W * 0.34)))
-  const m = { l: small ? 42 : 50, r: type === 'line' ? endW : 10, t: 14, b: 26 }
+  // two scales: the right-hand one sits between the drawing and the names of the lines, and each has its name above it
+  const ax = small ? null : model.axes, axW = ax ? 46 : 0, noEnds = !!ax && W < 520       // narrow: the legend has the names
+  const pd = cfg.pointDelta?.labels, tagged = !!pd && pd !== 'none' && Ls.some((L) => L.deltas?.some(Boolean))
+  const m = { l: small ? 42 : 50, r: (type === 'line' && !noEnds ? endW : 10) + axW, t: (tagged ? 26 : 14) + (ax ? 18 : 0), b: 26 }
   const pw = Math.max(40, W - m.l - m.r), ph = H - m.t - m.b
   // the scale starts at 0, or below it when something drawn is negative (refunds); bars grow from the 0 line
-  const ticks = niceTicks(yTop, model.integer, yBot), lo = ticks[0] ?? 0, top = ticks[ticks.length - 1] > lo ? ticks[ticks.length - 1] : lo + 1
+  const ticks = ax ? model.yTicks : niceTicks(yTop, model.integer, yBot), rt = ax ? niceTicks(ax.right.yMax, ax.right.integer, ax.right.yMin) : []
+  const scales = pairScales(ticks, ax ? rt : ticks), { lo, top } = scales[0]
   const Y = (v: number) => m.t + ph - ((v - lo) / (top - lo)) * ph, band = pw / Math.max(1, n)
+  const YR = (v: number) => m.t + ph - ((v - scales[1].lo) / (scales[1].top - scales[1].lo)) * ph
+  const yOf = (L: TcLine) => (ax && L.right ? YR : Y), uOf = (L: TcLine) => unitFor(model, L)
   const X = type === 'line' ? (i: number) => (n === 1 ? m.l + pw / 2 : m.l + (i * pw) / (n - 1)) : (i: number) => m.l + band * (i + 0.5)
-  const pIdx = cfg.partial === 'mark' ? model.partialIdx : -1, cIdx = cfg.partial !== 'normal' ? model.clippedIdx : -1
+  const pIdx = cfg.partial === 'mark' ? model.partialIdx : -1, cIdx = cfg.partial !== 'normal' ? model.clippedIdx : -1, eIdx = cfg.partial !== 'normal' ? model.clippedEnd : -1
   const hasFocus = !!view.focus && Ls.length > 1 && Ls.some((L) => L.name === view.focus)
   const on = (L: TcLine) => (hasFocus && L.name === view.focus ? ' on' : '') + (L.isTotal ? ' tot' : '')
   const cmpOn = (L: TcLine) => !view.focusOnly || L.name === view.focus
@@ -138,8 +160,19 @@ const ChartSvg = memo(function ChartSvg({ model, keys, W, small, view, yTop, yBo
   const grid: ReactNode[] = [], body: ReactNode[] = [], pts: ReactNode[] = [], ends: ReactNode[] = []
   ticks.forEach((v, k) => {
     grid.push(<line key={'g' + k} className={v ? 'g' : 'g0'} x1={m.l} x2={W - m.r} y1={Y(v).toFixed(1)} y2={Y(v).toFixed(1)} />)
-    grid.push(<text key={'gt' + k} x={m.l - 7} y={(Y(v) + 4).toFixed(1)} textAnchor="end">{fmtAxis(v, u)}</text>)
+    grid.push(<text key={'gt' + k} x={m.l - 7} y={(Y(v) + 4).toFixed(1)} textAnchor="end">{fmtAxis(v, ax ? ax.left.unit : small && Ls[0] ? uOf(Ls[0]) : model.unit)}</text>)
   })
+  if (ax) {
+    const x = W - m.r, ty = m.t - (tagged ? 26 : 14)
+    rt.forEach((v, k) => grid.push(<g key={'r' + k}><line className="tick" x1={x} x2={x + 4} y1={YR(v).toFixed(1)} y2={YR(v).toFixed(1)} /><text x={x + 7} y={(YR(v) + 4).toFixed(1)}>{fmtAxis(v, ax.right.unit)}</text></g>))
+    const dot = (a: typeof ax.left) => a.color && <tspan style={{ fill: col(a.color) }}>● </tspan>
+    const cut = (s: string) => { const max = Math.max(8, Math.floor((W / 2 - 24) / 6.4)); return s.length > max ? s.slice(0, max - 1) + '…' : s }
+    const rTitle = cut(ax.right.title), rx = Math.min(W - 2, Math.max(x + axW, W / 2 + rTitle.length * 6.4 + 12))
+    grid.push(<g key="axt" className="axt">
+      <text x={2} y={ty}>{dot(ax.left)}{cut(ax.left.title)}</text>
+      <text x={rx} y={ty} textAnchor="end">{dot(ax.right)}{rTitle}</text>
+    </g>)
+  }
   const lw = Math.max(0, ...model.labels.map((l) => l.length)) * 6.4 + 14, maxL = Math.max(2, Math.floor(pw / lw)), step = Math.ceil(n / maxL)
   for (let i = 0; i < n; i += step) grid.push(<text key={'x' + i} x={X(i).toFixed(1)} y={H - 7} textAnchor="middle">{model.labels[i]}</text>)
 
@@ -155,6 +188,22 @@ const ChartSvg = memo(function ChartSvg({ model, keys, W, small, view, yTop, yBo
     tab = mine.length ? mine[mine.length - 1] : ptList[0] ?? null
   }
   const pos = new Map<string, { cx: number; cy: number } | { x: number; y: number; w: number; h: number }>()
+  // "▲ 12%" at a point: the last finished one of each line, or every one where they fit; one that would cover another is left out
+  // (the box under the pointer always has it)
+  const tags: ReactNode[] = [], taken: { x0: number; x1: number; y: number }[] = []
+  const tag = (L: TcLine, at: (i: number) => { x: number; y: number } | undefined) => {
+    if (!tagged || !L.deltas) return
+    const have = L.deltas.map((d, i) => (d && L.cur[i] != null ? i : -1)).filter((i) => i >= 0), wanted = pd === 'all' ? [...have].reverse() : have.slice(-1)
+    for (const i of wanted) {
+      const p = at(i), d = L.deltas[i]
+      if (!p || !d) continue
+      const half = d.text.length * 3.3 + 3, x = Math.max(m.l + half, Math.min(W - m.r - half, p.x)), free = (y: number) => y > 10 && y < m.t + ph + 8 && !taken.some((t) => Math.abs(t.y - y) < 12 && x - half < t.x1 && x + half > t.x0)
+      const y = [p.y - 9, p.y + 18, p.y - 21].find(free)
+      if (y === undefined) continue
+      taken.push({ x0: x - half, x1: x + half, y })
+      tags.push(<text key={`d${L.key}${i}`} className={`dl ${d.tone}${on(L)}${hc(L.key, 'cur')}`} x={x.toFixed(1)} y={y.toFixed(1)} textAnchor="middle" data-sp={L.key} data-kind="cur" aria-hidden="true">{d.text}</text>)
+    }
+  }
   const ptProps = (k: string, i: number) => ({
     'data-pt': '', 'data-sp': k, 'data-kind': 'cur', 'data-i': i, role: 'img', 'aria-label': pointLabel(model, k, i),
     tabIndex: tab && tab.key === k && tab.i === i ? 0 : -1,
@@ -162,26 +211,26 @@ const ChartSvg = memo(function ChartSvg({ model, keys, W, small, view, yTop, yBo
   if (type === 'line') {
     const endList: { L: TcLine; x: number; y: number; v: number; ly: number }[] = []
     for (const L of Ls) {
-      const k = L.key, v = L.cur, o = on(L), c = col(L.color)
+      const k = L.key, v = L.cur, o = on(L), c = col(L.color), Y = yOf(L)
       if (cmpOn(L)) cm.forEach((x) => {
         const d = pathD(L.cmp[cm.indexOf(x)], X, Y, 0, n - 1)
         if (d) body.push(<path key={`c${k}${x.kind}`} className={`ln ${x.style}${o}${hc(k, x.kind)}`} d={d} stroke={c} data-sp={k} data-kind={x.kind} />,
           <path key={`ch${k}${x.kind}`} className={`hit${o}${hc(k, x.kind)}`} d={d} data-sp={k} data-kind={x.kind} />)
       })
       const last = lastIdx(L)
-      const solidTo = pIdx > 0 && pIdx === last ? pIdx - 1 : n - 1, solidFrom = cIdx === 0 && v[0] != null && v[1] != null ? 1 : 0
+      const short = pIdx > 0 ? pIdx : eIdx, solidTo = short > 0 && short === last ? short - 1 : n - 1, solidFrom = cIdx === 0 && v[0] != null && v[1] != null ? 1 : 0
       const d = pathD(v, X, Y, solidFrom, solidTo)
       const seg = (j: number) => <path key={`s${k}${j}`} className={`ln part${o}${hc(k, 'cur')}`} d={`M${X(j - 1).toFixed(1)} ${Y(v[j - 1] as number).toFixed(1)}L${X(j).toFixed(1)} ${Y(v[j] as number).toFixed(1)}`} stroke={c} data-sp={k} data-kind="cur" />
       if (d) body.push(<path key={`l${k}`} className={`ln${o}${hc(k, 'cur')}`} d={d} stroke={c} data-sp={k} data-kind="cur" />, <path key={`lh${k}`} className={`hit${o}${hc(k, 'cur')}`} d={d} data-sp={k} data-kind="cur" />)
       // dotted: the unfinished last period, and the cut-short first one (once, when they are the same segment)
       const parts = new Set<number>()
-      if (solidTo < last && v[pIdx - 1] != null && v[pIdx] != null) parts.add(pIdx)
+      if (solidTo < last && v[short - 1] != null && v[short] != null) parts.add(short)
       if (solidFrom === 1) parts.add(1)
       for (const j of parts) body.push(seg(j))
       for (let i = 0; i < n; i++) {
         const vi = v[i]
         if (vi == null) continue
-        const hollow = i === pIdx || i === cIdx, visible = (n <= 16 && Ls.length <= 3) || i === last || hollow
+        const hollow = i === pIdx || i === cIdx || i === eIdx, visible = (n <= 16 && Ls.length <= 3) || i === last || hollow
         const cx = X(i), cy = Y(vi)
         pos.set(k + ':' + i, { cx, cy })
         pts.push(<circle key={`p${k}:${i}`} className={`pt${visible ? '' : ' hid'}${o}${hc(k, 'cur')}`} cx={cx.toFixed(1)} cy={cy.toFixed(1)} r={small ? 2.8 : 3.4}
@@ -189,7 +238,8 @@ const ChartSvg = memo(function ChartSvg({ model, keys, W, small, view, yTop, yBo
       }
       // the end label, unless the last point is an unfinished period that has hardly started (under a tenth of it gone)
       const ls = model.slots[last], tiny = last >= 0 && last === model.partialIdx && !cfg.cumulative && (ls.cut - ls.a) / (ls.b - ls.a) < 0.1
-      if (last >= 0 && !tiny) endList.push({ L, x: X(last), y: Y(v[last] as number), v: v[last] as number, ly: 0 })
+      tag(L, (i) => (v[i] == null ? undefined : { x: X(i), y: Y(v[i] as number) }))
+      if (last >= 0 && !tiny && !noEnds) endList.push({ L, x: X(last), y: Y(v[last] as number), v: v[last] as number, ly: 0 })
     }
     // more than 6 lines: only the focused one, the total and the top 3 get labels; then nudge labels apart so they never overlap
     let shown = endList
@@ -202,7 +252,7 @@ const ChartSvg = memo(function ChartSvg({ model, keys, W, small, view, yTop, yBo
     shown.forEach((e, j) => { e.ly = Math.max(j ? shown[j - 1].ly + gap : lo, e.y + 4) })
     if (shown.length && shown[shown.length - 1].ly > hi) { shown[shown.length - 1].ly = hi; for (let j = shown.length - 2; j >= 0; j--) shown[j].ly = Math.min(shown[j].ly, shown[j + 1].ly - gap) }
     for (const e of shown) {
-      const o = on(e.L), k = e.L.key, c = col(e.L.color), lx = e.x + 7, moved = Math.abs(e.ly - 4 - e.y) > 3
+      const o = on(e.L), k = e.L.key, c = col(e.L.color), lx = (ax ? Math.max(e.x, W - m.r) + axW - 4 : e.x) + 7, moved = Math.abs(e.ly - 4 - e.y) > 3
       if (moved) ends.push(<line key={'ld' + k} className={`lead${o}${hc(k, 'cur')}`} x1={(e.x + 3).toFixed(1)} y1={e.y.toFixed(1)} x2={(lx - 1).toFixed(1)} y2={(e.ly - 4).toFixed(1)} stroke={c} data-sp={k} data-kind="cur" />)
       ends.push(<circle key={'ed' + k} className={(o.trim() + hc(k, 'cur')).trim() || undefined} cx={(lx + 2).toFixed(1)} cy={(e.ly - 4).toFixed(1)} r="3" fill={c} data-sp={k} data-kind="cur" />)
       ends.push(<text key={'et' + k} className={`endl${o}${hc(k, 'cur')}`} x={(lx + 8).toFixed(1)} y={e.ly.toFixed(1)} data-sp={k} data-kind="cur">{endText(e.L)}</text>)
@@ -214,7 +264,7 @@ const ChartSvg = memo(function ChartSvg({ model, keys, W, small, view, yTop, yBo
       let j = 0
       const x0 = m.l + band * i + (band - gw) / 2
       for (const L of Ls) {
-        const k = L.key, o = on(L), c = col(L.color)
+        const k = L.key, o = on(L), c = col(L.color), Y = yOf(L)
         if (cmpOn(L)) cm.forEach((x, ci) => {
           const v = L.cmp[ci][i]
           if (v != null && v !== 0) {
@@ -226,19 +276,20 @@ const ChartSvg = memo(function ChartSvg({ model, keys, W, small, view, yTop, yBo
         })
         const v = L.cur[i]
         if (v != null) {
-          const part = i === pIdx || i === cIdx, h = Math.max(v !== 0 ? 1 : 0, Math.abs(Y(0) - Y(v))), x = x0 + j * bw + 0.5, y = v < 0 ? Y(0) : Y(0) - h, w = Math.max(1, bw - 1.5)
+          const part = i === pIdx || i === cIdx || i === eIdx, h = Math.max(v !== 0 ? 1 : 0, Math.abs(Y(0) - Y(v))), x = x0 + j * bw + 0.5, y = v < 0 ? Y(0) : Y(0) - h, w = Math.max(1, bw - 1.5)
           pos.set(k + ':' + i, { x, y, w, h })
           pts.push(<rect key={`p${k}:${i}`} className={`pt${o}${hc(k, 'cur')}`} x={x.toFixed(1)} y={y.toFixed(1)} width={w.toFixed(1)} height={h.toFixed(1)} rx={bw > 8 ? 2 : 0} fill={c}
             fillOpacity={part ? 0.45 : undefined} stroke={part ? c : undefined} strokeWidth={part ? 1.3 : undefined} strokeDasharray={part ? '2 2' : undefined}  {...ptProps(k, i)} />)
           if (labels) {
             const cx = (x0 + j * bw + bw / 2).toFixed(1)
-            ends.push(<text key={`v${k}${i}`} className={`vl${hc(k, 'cur')}`} x={cx} y={(Math.min(Y(v), Y(0)) - 5).toFixed(1)} textAnchor="middle" data-sp={k} data-kind="cur">{fmtAxis(v, u)}</text>)
+            ends.push(<text key={`v${k}${i}`} className={`vl${hc(k, 'cur')}`} x={cx} y={(Math.min(Y(v), Y(0)) - 5).toFixed(1)} textAnchor="middle" data-sp={k} data-kind="cur">{fmtAxis(v, uOf(L))}</text>)
             if (i === pIdx) ends.push(<text key={`vs${k}${i}`} className={`vl so${hc(k, 'cur')}`} x={cx} y={(Y(v) - 18).toFixed(1)} textAnchor="middle" data-sp={k} data-kind="cur">so far</text>)
           }
         }
         j++
       }
     }
+    for (const L of Ls) tag(L, (i) => { const b = pos.get(L.key + ':' + i); return b && 'w' in b ? { x: b.x + b.w / 2, y: b.y - (labels ? 13 : 0) } : undefined })
   } else if (type === 'stacked') {
     const gw = band * 0.7
     for (let i = 0; i < n; i++) {
@@ -247,7 +298,7 @@ const ChartSvg = memo(function ChartSvg({ model, keys, W, small, view, yTop, yBo
       for (const L of Ls) {
         const v = L.cur[i]
         if (!v || v < 0) continue          // stacked bars add up from 0: a negative amount is not drawn (the chart says so)
-        const y1 = Y(acc + v), y0 = Y(acc), part = i === pIdx || i === cIdx, h = Math.max(0.5, y0 - y1)
+        const y1 = Y(acc + v), y0 = Y(acc), part = i === pIdx || i === cIdx || i === eIdx, h = Math.max(0.5, y0 - y1)
         pos.set(L.key + ':' + i, { x, y: y1, w: gw, h })
         pts.push(<rect key={`p${L.key}:${i}`} className={`pt${on(L)}${hc(L.key, 'cur')}`} x={x.toFixed(1)} y={y1.toFixed(1)} width={gw.toFixed(1)} height={h.toFixed(1)} fill={col(L.color)}
           fillOpacity={part ? 0.5 : undefined} stroke="var(--panel)" strokeWidth="1"  {...ptProps(L.key, i)} />)
@@ -263,7 +314,7 @@ const ChartSvg = memo(function ChartSvg({ model, keys, W, small, view, yTop, yBo
     <svg className={'tcs' + (hasFocus ? ' has-focus' : '') + (hl ? ' fading' : '')} viewBox={`0 0 ${W} ${H}`} width={W} height={H} role="group" aria-label={label}
       data-ml={m.l} data-pw={pw} data-n={n} data-type={type} data-w={W} data-sps={Ls.map((L) => L.key).join(',')} data-panel={panel}>
       <line className="guide" x1={guideX ?? 0} x2={guideX ?? 0} y1={m.t} y2={m.t + ph} visibility={guideX == null ? 'hidden' : 'visible'} />
-      {grid}{body}{pts}{ends}{ringEl}
+      {grid}{body}{pts}{tags}{ends}{ringEl}
     </svg>
   )
 })
@@ -290,6 +341,9 @@ function TableView({ model }: { model: ChartModel }) {
   )
 }
 
+/** ", ▲ 28% on w/c 7 Dec" */
+const Change = ({ d }: { d: { text: string; tone: string; isNew: boolean; vs: string } }) => <>, <b className={'dt ' + d.tone}>{d.text}</b> {d.isNew ? `(${d.vs})` : `on ${d.vs}`}</>
+
 function Tip({ model, keys, i, hl, dark }: { model: ChartModel; keys: string[]; i: number; hl?: string; dark: boolean }) {
   const t = tooltipOf(model, keys, i, hl), bars = model.type !== 'line', col = (c: string) => (dark ? darkColor(c) : c)
   return (
@@ -298,7 +352,7 @@ function Tip({ model, keys, i, hl, dark }: { model: ChartModel; keys: string[]; 
       {t.dates && <div className="tt-d">{t.dates}</div>}
       {t.single ? t.rows.slice(0, 1).map((r) => (
         <div key={r.key}>
-          <div className="tt-r"><Sample style="solid" color={col(r.color)} bars={bars} /><span>{r.name}: <b>{r.value}</b>{r.raw}</span></div>
+          <div className="tt-r"><Sample style="solid" color={col(r.color)} bars={bars} /><span>{r.name}: <b>{r.value}</b>{r.raw}{r.delta && <Change d={r.delta} />}</span></div>
           {r.cmps.map((c, ci) => (
             <div key={ci} className="tt-r sub"><Sample style={c.style} color={col(r.color)} bars={bars} />
               <span>{c.name}: {c.value}{c.change.text && <> · <b className={'chg ' + chg(c.change.dir)}>{c.change.text}</b></>}</span></div>
@@ -306,7 +360,7 @@ function Tip({ model, keys, i, hl, dark }: { model: ChartModel; keys: string[]; 
         </div>
       )) : t.rows.map((r) => (
         <div key={r.key} className={'tt-r' + (r.on ? ' on' : '') + (r.isTotal ? ' tot' : '')}><Sample style="solid" color={col(r.color)} bars={bars} />
-          <span><span className="nm">{r.name}</span> <b>{r.value}</b>{r.raw}
+          <span><span className="nm">{r.name}</span> <b>{r.value}</b>{r.raw}{r.delta && <Change d={r.delta} />}
             {r.cmps.map((c, ci) => <span key={ci}> · {c.name} {c.value}{c.change.text && <> · <b className={'chg ' + chg(c.change.dir)}>{c.change.text}</b></>}</span>)}</span>
         </div>
       ))}
@@ -325,16 +379,23 @@ export function TimeChartBlock({ block, fieldMap: fmProp }: { block: Block; fiel
   const ctxMap = useContext(FieldMapCtx)
   const rawCfg = (block.config as { timechart?: TimeChartConfig }).timechart
   const cfgKey = JSON.stringify(rawCfg ?? null)
-  // eslint-disable-next-line react-hooks/exhaustive-deps
-  const cfg = useMemo(() => tcConfig(rawCfg), [cfgKey])
+  const now = useMinute()
+  // following the page's dates: they take the place of the chart's own range; a step that doesn't fit them is picked automatically
+  const page = useContext(DateRangeCtx), scope = block.config.dateScope
+  const sel = scope?.mode === 'page' ? scopeSel({ mode: 'page' }, page?.sel) : null, selKey = sel ? JSON.stringify(sel) : ''
   const rawMap = fmProp ?? ctxMap
   const fm = useMemo(() => cleanFieldMap(rawMap), [rawMap])
-  const now = useMinute()
+  const cfg = useMemo(() => {
+    const own = withScopeDate(tcConfig(rawCfg), scope?.field, fm)
+    return sel ? fitPeriod({ ...own, range: sel.range, from: sel.from, to: sel.to }, Date.now()) : own
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [cfgKey, selKey, scope?.field, fm])
   const hostRef = useRef<HTMLDivElement>(null)
   const width = useWidth(hostRef)
   const dark = usePanelDark(hostRef)
 
   // ----- loading: one request series per source; a source whose request didn't change is not read again -----
+  const names = useNames(cfg, fm)
   const specs = useMemo(() => cfg.sources.map((s) => sourceSpec(fm, cfg, s, now)), [fm, cfg, now])
   const keyAll = specs.map((s) => s?.key ?? '-').join('§')
   const specsRef = useRef(specs)
@@ -445,7 +506,9 @@ export function TimeChartBlock({ block, fieldMap: fmProp }: { block: Block; fiel
     setView((v) => (Object.keys(v).length ? {} : v)); setTable(false); setPick(false); setStops((s) => (Object.keys(s).length ? {} : s))
   }, [cfgKey])
 
-  const model = useMemo(() => buildChart({ cfg, fieldMap: fm, rows, truncated, now, view }), [cfg, fm, rows, truncated, now, view])
+  // Day / Week / Month picked on the page stays while the dates change, unless it no longer fits them
+  const fitted = useMemo(() => (view.period && !periodOptions(rangeOf(cfg, now), cfg.weekStart).find((o) => o.value === view.period)?.ok ? { ...view, period: undefined } : view), [cfg, now, view])
+  const model = useMemo(() => buildChart({ cfg, fieldMap: fm, rows, truncated, now, view: fitted, names }), [cfg, fm, rows, truncated, now, fitted, names])
   useEffect(() => { setTip(null); setRing(null); setHl(null) }, [view, table, cfgKey])   // what the tooltip pointed at may be gone
 
   // ----- what the inspector shows next to the settings -----
@@ -574,6 +637,7 @@ export function TimeChartBlock({ block, fieldMap: fmProp }: { block: Block; fiel
     return got ? `${fmtN(got)}${all ? ` of ${fmtN(Math.max(all, got))}` : ''} rows read` : ''
   })()
 
+  const ownScale = !!cfg.measures && model.showAs === 'amount'      // small charts of different numbers: each its own scale
   let body: ReactNode, state: string = model.state
   if (!cfg.sources.length) { state = 'needs-setup'; body = <div className="tc-msg">Pick the tables for this chart in the settings →</div> }
   else if (model.state === 'needs-setup') body = <div className="tc-msg">{model.message} Use the settings →</div>
@@ -591,7 +655,7 @@ export function TimeChartBlock({ block, fieldMap: fmProp }: { block: Block; fiel
           return (
             <figure className="sm" key={s.key}>
               <figcaption><i style={{ background: col(s.color) }} />{s.name}<span>{s.totalText}{s.change && <> · <b className={'chg ' + chg(s.change.dir)}>{s.change.text}</b></>}</span></figcaption>
-              <ChartSvg model={model} keys={[s.key]} W={pw} small fixedH={heightPx(block)} view={all} yTop={model.yMax} yBot={model.yMin} title={block.title} panel={panel} dark={dark} hl={hl}
+              <ChartSvg model={model} keys={[s.key]} W={pw} small fixedH={heightPx(block)} view={all} yTop={ownScale ? yMaxFor(model, [s.key]) : model.yMax} yBot={ownScale ? yMinFor(model, [s.key]) : model.yMin} title={block.title} panel={panel} dark={dark} hl={hl}
                 stop={stops[panel] ?? null} ring={ring?.panel === panel ? ring : null} guideX={tip?.panel === panel && !isNaN(tip.gx) ? tip.gx : null} />
             </figure>
           )
@@ -704,15 +768,15 @@ export function TimeChartBlock({ block, fieldMap: fmProp }: { block: Block; fiel
     ...(errors.length && Object.keys(rows).length ? errors.map((sp) => `${sp.name}: couldn’t read the data (${data[sp.id]?.error}). It is left out for now.`) : []),
     ...stale.map((sp) => `${sp.name}: couldn’t refresh (${data[sp.id]?.error}) — showing older data. It is tried again shortly.`),
   ]
-  const foot = firstLoad ? 'Times in studio time' : model.based
+  const foot = cfg.showBasedOn === false ? '' : firstLoad ? 'Times in studio time' : model.based
 
   return (
     <div className={'tc' + (dark ? ' dk' : '')} ref={hostRef} data-chart-card={block.id} data-ms={model.ms.toFixed(1)}
       onMouseMove={onMouseMove} onMouseLeave={onMouseLeave} onMouseOver={onMouseOver} onMouseOut={onMouseOut}
       onFocus={onFocus} onBlur={onBlur} onKeyDown={onKeyDown} onClick={onClick}>
-      {(model.summary.text || kpi) && !setup && (
+      {(model.sentence || kpi || sel) && !setup && (
         <header className="tc-head">
-          <div><p className="tc-sum">{model.summary.text}</p></div>
+          <div>{model.sentence && <p className="tc-sum">{model.sentence}</p>}{sel && <p className="tc-dates" data-chart-dates="">{windowOf(sel, now).label}</p>}</div>
           {kpi}
         </header>
       )}
@@ -729,10 +793,10 @@ export function TimeChartBlock({ block, fieldMap: fmProp }: { block: Block; fiel
           {errNotes.map((t, i) => <li className="tc-note err" key={'e' + i}>{t}</li>)}
         </ul>
       )}
-      <footer className="tc-foot" data-chart-based="">
+      {(foot || (updating && !firstLoad)) && <footer className="tc-foot" data-chart-based="">
         {foot}
-        {updating && !firstLoad && <span className="tc-upd" role="status"> · Updating…</span>}
-      </footer>
+        {updating && !firstLoad && <span className="tc-upd" role="status">{foot ? ' · ' : ''}Updating…</span>}
+      </footer>}
       {tip && drawn && !showTable && tip.i < model.slots.length && tip.keys.some((k) => lineOf(model, k)) && (
         <div className="tc-tip" aria-hidden="true" ref={tipRef}>
           <Tip model={model} keys={tip.keys} i={tip.i} hl={tip.hl} dark={dark} />

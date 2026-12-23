@@ -1,8 +1,11 @@
 import { useState } from 'react'
 import { LINK_DISPLAY_LABELS, LINKABLE_TYPES } from './link-core'
 import type { LinkDisplay } from './link-core'
+import { currencyCode } from './currency-core'
+import { currencyFieldOf, dateLookText } from './data'
+import { ymd } from './filter-core'
 import { FILTER_OPS, OP_LABELS } from './types'
-import type { Block, BlockConfig, CondRule, CellFormat, ColumnMeta, GridColumn, GridStyle } from './types'
+import type { Block, BlockConfig, CondRule, CellFormat, ColumnMeta, CurrencyChoice, DateLook, GridColumn, GridStyle } from './types'
 
 type Tab = 'columns' | 'style' | 'rules'
 const FORMATS: CellFormat[] = ['text', 'number', 'currency', 'percent', 'date', 'badge', 'checkbox']
@@ -75,6 +78,36 @@ export function GridInspector({ block, columns, onChange }: {
                 <label>Width (px, blank = auto)<input type="number" value={k.width ?? ''} onChange={(e) => setCol(i, { width: e.target.value ? +e.target.value : undefined })} /></label>
                 {['number', 'currency', 'percent'].includes(k.format ?? '') && (
                   <label>Decimals<input type="number" min={0} max={6} value={k.decimals ?? ''} onChange={(e) => setCol(i, { decimals: e.target.value ? +e.target.value : undefined })} /></label>
+                )}
+                {k.format === 'currency' && (
+                  <label>Currency
+                    {/* a sign typed as the prefix gives way to the chosen currency (it would show twice, or be wrong on other rows) */}
+                    <select value={k.currency ?? ''} onChange={(e) => setCol(i, { currency: (e.target.value || undefined) as CurrencyChoice | undefined, ...(e.target.value && currencyCode(k.prefix) ? { prefix: undefined } : {}) })}>
+                      <option value="">No sign (or type one as the prefix)</option>
+                      <option value="EUR">Euro (€)</option><option value="GBP">Pounds (£)</option><option value="USD">US dollars ($)</option>
+                      <option value="auto">Each row’s own currency</option>
+                    </select>
+                  </label>
+                )}
+                {k.format === 'currency' && k.currency === 'auto' && (
+                  <>
+                    <label>Field that holds the currency
+                      <select value={currencyFieldOf(k)} onChange={(e) => setCol(i, { currencyField: e.target.value === 'Currency' ? undefined : e.target.value })}>
+                        {!names.includes(currencyFieldOf(k)) && <option value={currencyFieldOf(k)}>{currencyFieldOf(k)} (not in this table)</option>}
+                        {names.map((n) => <option key={n}>{n}</option>)}
+                      </select>
+                    </label>
+                    <p className="hint">It should say EUR, GBP or USD (or €, £, $). A row that says anything else shows the amount with no sign.</p>
+                  </>
+                )}
+                {k.format === 'date' && (
+                  <label>Date style
+                    <select value={k.dateLook ?? ''} onChange={(e) => setCol(i, { dateLook: (e.target.value || undefined) as DateLook | undefined })}>
+                      <option value="">Numbers ({new Date().toLocaleDateString()})</option>
+                      <option value="day">Day and month ({dateLookText(ymd(new Date()), 'day')})</option>
+                      <option value="week">Week, by its Monday ({dateLookText(ymd(new Date()), 'week')})</option>
+                    </select>
+                  </label>
                 )}
                 {linkable && (
                   <label title="Web addresses show as pictures or short links (only in the text format; prefix and suffix don’t apply to them)">Links

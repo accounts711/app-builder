@@ -1,6 +1,8 @@
-import { filterMatches } from './filter-core'
-import { displayDateTime } from './format-core'
-import type { Agg, ColumnMeta, CondRule, GridColumn, NcRecord } from './types'
+import { currencyCode, currencySign } from './currency-core.ts'
+import { filterMatches } from './filter-core.ts'
+import { displayDateTime, parseDateTime } from './format-core.ts'
+import { MON, WDS } from './timechart-core.ts'
+import type { Agg, ColumnMeta, CondRule, DateLook, GridColumn, NcRecord } from './types'
 
 /** Effective ordered, visible columns for a grid (falls back to legacy `fields`, then all non-pk columns). */
 export function resolveColumns(c: { columns?: GridColumn[]; fields?: string[] }, all: { title: string; pk?: boolean }[]): GridColumn[] {
@@ -51,23 +53,56 @@ export function groupRows(rows: NcRecord[], field: string): Map<string, NcRecord
   return m
 }
 
-export function formatCell(v: unknown, c: GridColumn, col?: Pick<ColumnMeta, 'uidt'>): string {
+/** The field a money column on "each row's own" reads its currency from. */
+export const currencyFieldOf = (c: Pick<GridColumn, 'currencyField'>) => c.currencyField || 'Currency'
+
+/**
+ * The day a value names, at midnight here. A date on its own ("2026-12-14", and anything in a date-only field, whatever time the
+ * database hangs on it) is that day on every screen: it is never read as a moment, which would move it a day in some time zones.
+ */
+function dayOf(v: unknown, col?: Pick<ColumnMeta, 'uidt'>): Date | undefined {
+  const s = cellText(v).trim()
+  const at = col?.uidt === 'Date' ? undefined : parseDateTime(s, true)
+  if (at && !at.wall) return new Date(at.date.getFullYear(), at.date.getMonth(), at.date.getDate())
+  const m = (at || col?.uidt === 'Date' ? /^(\d{4})-(\d{2})-(\d{2})(?=$|[ T])/ : /^(\d{4})-(\d{2})-(\d{2})$/).exec(s)
+  if (!m) return undefined
+  const d = new Date(+m[1], +m[2] - 1, +m[3])
+  return d.getMonth() === +m[2] - 1 && d.getDate() === +m[3] ? d : undefined   // not a day that doesn't exist (30 February)
+}
+/** "Mon 14 Dec", or "w/c 14 Dec" for the week a day is in (Monday to Sunday). The year is added when it isn't this one. */
+export function dateLookText(v: unknown, look: DateLook, col?: Pick<ColumnMeta, 'uidt'>, now = new Date()): string {
+  let d = dayOf(v, col)
+  if (!d) return cellText(v)
+  if (look === 'week') d = new Date(d.getFullYear(), d.getMonth(), d.getDate() - ((d.getDay() + 6) % 7))
+  return `${look === 'week' ? 'w/c' : WDS[d.getDay()]} ${d.getDate()} ${MON[d.getMonth()]}${d.getFullYear() === now.getFullYear() ? '' : ' ' + d.getFullYear()}`
+}
+
+/** A value as its column shows it. `row` is only needed for money in each row's own currency. */
+export function formatCell(v: unknown, c: GridColumn, col?: Pick<ColumnMeta, 'uidt'>, row?: NcRecord): string {
   if (v == null || v === '') return ''
-  let s: string
+  let s: string, prefix = c.prefix ?? ''
   switch (c.format) {
     case 'number': case 'currency': case 'percent': {
       const n = Number(v)
       if (Number.isNaN(n)) return cellText(v)
-      s = n.toLocaleString(undefined, { minimumFractionDigits: c.decimals ?? (c.format === 'currency' ? 2 : 0), maximumFractionDigits: c.decimals ?? (c.format === 'currency' ? 2 : 6) })
+      const money = c.format === 'currency' && !!c.currency
+      s = (money ? Math.abs(n) : n).toLocaleString(undefined, { minimumFractionDigits: c.decimals ?? (c.format === 'currency' ? 2 : 0), maximumFractionDigits: c.decimals ?? (c.format === 'currency' ? 2 : 6) })
       if (c.format === 'percent') s += '%'
+      if (money) {
+        s = (n < 0 ? '-' : '') + (currencySign(c.currency === 'auto' ? row?.[currencyFieldOf(c)] : c.currency) ?? '') + s
+        if (currencyCode(prefix)) prefix = ''   // a sign typed as the prefix before a currency was chosen: never "€€5", nor € on a £ row
+      }
       break
     }
-    case 'date': { const d = new Date(String(v)); s = Number.isNaN(+d) ? cellText(v) : d.toLocaleDateString(); break }
+    case 'date': {
+      if (c.dateLook === 'day' || c.dateLook === 'week') { s = dateLookText(v, c.dateLook, col); break }
+      const d = new Date(String(v)); s = Number.isNaN(+d) ? cellText(v) : d.toLocaleDateString(); break
+    }
     case 'checkbox': s = v === true || v === 1 || v === 'true' ? '✓' : ''; break
     // a tick box field with no format chosen: a tick, not the words true / false
     default: s = col?.uidt === 'Checkbox' && (c.format ?? 'text') === 'text' ? (v === true || v === 1 || v === '1' || v === 'true' ? '✓' : '') : showText(v, col)
   }
-  return (c.prefix ?? '') + s + (c.suffix ?? '')
+  return prefix + s + (c.suffix ?? '')
 }
 
 export function ruleMatches(r: NcRecord, rule: CondRule): boolean {

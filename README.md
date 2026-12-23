@@ -584,6 +584,28 @@ Good to know:
 - The full guide (for people, for an AI building charts by clicking, and for developers) is
   [`mockups/TIME-CHARTS-GUIDE.md`](mockups/TIME-CHARTS-GUIDE.md); the approved design is `mockups/time-charts.html`.
 
+## Results pages (one date range for the whole page)
+
+For a page that answers "how are we doing?". Everything here is optional: pages without it work as before.
+
+- **Dates for the page.** In Edit, the **Dates** button beside the page name adds a date bar (last 7 days, last 12 weeks,
+  this month, custom dates…). Pick the range it opens on and the choices offered. The choice is kept in the page address, so
+  a link opens on the same dates.
+- **Each element decides.** Its **Dates** setting says whether it follows the page, has its own range, or ignores dates.
+  "Make every element on this page follow it" sets them all at once. Each one shows the dates it is using.
+- **Changes on tiles.** A Super sum can show "▲ 12% on the 12 weeks before" (or the same days last year). Finished days only,
+  so today never makes a week look bad. For costs, choose "good news is going down".
+- **Several numbers on one chart.** In a chart's settings, "Take the numbers from → Columns I pick" reads a table's own
+  columns: no Matching fields needed. Each number has its name, how it is written (money, percent, hours…), and a left or
+  right scale. A chart can also show the change at each point, your own sentence, and only the rows you filter for.
+- **Currencies are never added together.** Money can take its currency from a column of the row. Euros and pounds get a
+  line each on a chart, their own sign in a list, and a warning on a tile.
+- **Less to load.** Lists ask only for the columns they use, and charts reading the same rows for the same dates share one request.
+- **One broken element can't blank the page.** It shows a message in its own box, and a layout with a wrong setting is
+  refused on saving with the element and setting named.
+
+The JSON for all of it is in part 6 of [`mockups/TIME-CHARTS-GUIDE.md`](mockups/TIME-CHARTS-GUIDE.md).
+
 ## Portal pages (your own HTML, served by n8n)
 
 For pages you already have as HTML (an n8n webhook that responds with a web page), use **+ Add page → Portal**. The page opens inside the app, behind your login, and every call it makes to n8n goes through the app with credentials the visitor never sees. Select a Portal page in Edit to see its settings.

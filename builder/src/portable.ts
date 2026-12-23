@@ -4,6 +4,7 @@
 //    mapped to the target server when importing.
 // Pure functions (the only runtime import is another pure file, with its .ts ending), so the tests can run them straight from the TypeScript source.
 import { cleanWho } from './access-core.ts'
+import { repairLayout } from './normalize-core.ts'
 import type { AppLayout, AppRow } from './types'
 
 // A layout is plain JSON of many shapes (older and newer builders), so this file reads it loosely on purpose.
@@ -340,12 +341,13 @@ export function parseImport(text: string): ParsedImport {
     if (isObj(layout) && isObj(layout.draft)) layout = layout.draft            // a saved row: take the latest work
     if (!isObj(layout) || !Array.isArray(layout.pages)) continue
     const { draft: _d, unpublished: _u, ...clean } = layout as Obj
-    const mig = migrateLayout(clean)
+    const mig = migrateLayout(clean), whole = repairLayout(mig.layout)
+    if (whole.fixed) mig.notes.push(`${whole.fixed} part${whole.fixed === 1 ? '' : 's'} of this design had missing or unusable settings and ${whole.fixed === 1 ? 'was' : 'were'} repaired. Look the pages over after importing.`)
     const refs = isObj(it.refs) ? (it.refs as ExportRefs) : { connections: [], tables: [], views: [] }
     apps.push({
       name: typeof it.name === 'string' && it.name.trim() ? it.name : mig.layout.name,
       published: it.published !== false && !neverPublished,
-      layout: mig.layout,
+      layout: whole.layout,
       refs: { connections: refs.connections ?? [], tables: refs.tables ?? [], views: refs.views ?? [] },
       notes: mig.notes, newer: mig.newer,
     })

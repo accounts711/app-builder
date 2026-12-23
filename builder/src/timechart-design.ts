@@ -1,7 +1,7 @@
 // "Chart over time": reading a pasted design ("Paste design" in the settings). Every mistake is said in plain words and nothing
 // is applied while there are any. (Only pure files at run time: the tests run this file straight from the TypeScript source.)
 import {
-  CHART_TYPE_OPTIONS, cleanFieldMap, COMPARE_OPTIONS, COMPARE_STYLES, findTable, LINES_OPTIONS, measureFromKey, measureList, PARTIAL_OPTIONS,
+  CHART_TYPE_OPTIONS, cleanFieldMap, COMPARE_OPTIONS, COMPARE_STYLES, findTable, LINES_OPTIONS, MAX_MEASURES, measureFromKey, measureList, PARTIAL_OPTIONS,
   PERIOD_OPTIONS, RANGE_OPTIONS, SHOW_AS_OPTIONS, TC_REFRESH_SECONDS, tableKey, tcConfig,
   type FieldMap, type TcFull, type TcSource,
 } from './timechart-core.ts'
@@ -21,6 +21,46 @@ const ENUMS: Record<string, readonly unknown[]> = {
 }
 const BOOLS = ['periodAuto', 'cumulative', 'zeros', 'viewerPeriod', 'viewerCompare', 'viewerLines', 'totalLine', 'compareFocusOnly']
 const isObj = (x: unknown): x is Record<string, unknown> => !!x && typeof x === 'object' && !Array.isArray(x)
+const M_KEYS: Record<string, { ok: (v: unknown) => boolean; say: string }> = {
+  id: { ok: (v) => typeof v === 'string' && !!v, say: 'a short name of its own' }, label: { ok: (v) => typeof v === 'string', say: 'text' },
+  agg: { ok: (v) => ['sum', 'count', 'avg'].includes(v as string), say: '"sum", "count" or "avg"' },
+  field: { ok: (v) => typeof v === 'string' && !!v, say: 'a column of the table' }, common: { ok: (v) => typeof v === 'string' && !!v, say: 'a common field like "money"' },
+  format: { ok: (v) => ['currency', 'number', 'percent', 'hours', 'compact'].includes(v as string), say: '"currency", "number", "percent", "hours" or "compact"' },
+  currency: { ok: (v) => ['EUR', 'GBP', 'USD', 'auto'].includes(v as string), say: '"EUR", "GBP", "USD" or "auto"' }, currencyField: { ok: (v) => typeof v === 'string' && !!v, say: 'a column of the table' },
+  decimals: { ok: (v) => Number.isInteger(v) && (v as number) >= 0 && (v as number) <= 4, say: 'a whole number from 0 to 4' },
+  axis: { ok: (v) => v === 'left' || v === 'right', say: '"left" or "right"' }, color: { ok: (v) => typeof v === 'string' && /^#[0-9a-f]{6}$/i.test(v), say: 'a colour like "#1c7ed6"' },
+}
+function readMeasures(v: unknown, map: FieldMap, errors: string[]): unknown[] | undefined {
+  if (!Array.isArray(v) || !v.length || v.length > MAX_MEASURES) { errors.push(`"measures" must be a list of 1 to ${MAX_MEASURES} numbers, like [{"id":"sales","label":"Sales","agg":"sum","field":"Sales","format":"currency"}].`); return undefined }
+  v.forEach((m, i) => {
+    const at = `Number ${i + 1} in "measures"`
+    if (!isObj(m)) { errors.push(`${at} must be a group of settings in { }.`); return }
+    for (const k of Object.keys(m)) { const r = Object.hasOwn(M_KEYS, k) ? M_KEYS[k] : undefined; if (!r) errors.push(`${at}: unknown setting "${k}".`); else if (m[k] != null && !r.ok(m[k])) errors.push(`${at}: "${k}" must be ${r.say}.`) }
+    if (m.agg !== 'count' && !m.field && !m.common) errors.push(`${at} needs "field": the column to add up (or "agg":"count" for the number of rows).`)
+    if (!m.field && typeof m.common === 'string' && !map.common.some((x) => x.key === m.common)) errors.push(`${at}: "${m.common}" isn’t a common field in “Matching fields”. Use "field" for a column of the table.`)
+  })
+  const ids = v.flatMap((m) => (isObj(m) && typeof m.id === 'string' ? [m.id] : []))
+  if (new Set(ids).size < ids.length) errors.push('Two numbers in "measures" have the same "id".')
+  return v
+}
+/** The small groups of settings: which keys each has, and what they may be. */
+const GROUPS: Record<string, Record<string, readonly unknown[] | 'text' | 'yesno'>> = {
+  headline: { show: 'yesno', measure: 'text', agg: ['sum', 'avg'], label: 'text' }, legend: { hideZero: 'yesno', hideBlank: 'yesno' },
+  pointDelta: { against: ['prevPoint', 'samePointLastYear'], show: ['percent', 'amount', 'both'], labels: ['none', 'last', 'all'], goodWhen: ['up', 'down'] },
+}
+function readGroup(k: string, v: unknown, errors: string[]): unknown {
+  if (v == null) return undefined
+  if (!isObj(v)) { errors.push(`"${k}" must be a group of settings in { }.`); return undefined }
+  for (const x of Object.keys(v)) {
+    const r = Object.hasOwn(GROUPS[k], x) ? GROUPS[k][x] : undefined
+    if (!r) errors.push(`"${k}": unknown setting "${x}".`)
+    else if (v[x] != null && !(r === 'text' ? typeof v[x] === 'string' : r === 'yesno' ? typeof v[x] === 'boolean' : r.includes(v[x]))) errors.push(`"${k}": "${x}" must be ${r === 'text' ? 'text' : r === 'yesno' ? 'true or false' : 'one of: ' + r.join(', ')}.`)
+  }
+  if (k === 'pointDelta' && !v.against) errors.push('"pointDelta" needs "against": "prevPoint" or "samePointLastYear".')
+  return v
+}
+const badFilter = (f: unknown): boolean => !isObj(f) || (Array.isArray(f.any) ? f.any.some(badFilter) : typeof f.field !== 'string' || !f.field || typeof f.op !== 'string')
+
 /** Reads a pasted design: every mistake is said in plain words (nothing is applied while there are any). */
 export function readDesign(obj: unknown, current: FieldMap): DesignResult {
   const errors: string[] = []
@@ -45,6 +85,7 @@ export function readDesign(obj: unknown, current: FieldMap): DesignResult {
   const out: Record<string, unknown> = {}
   const keyOf = (s: { connectionId?: string; tableId: string }) => tableKey(s)
   const known = map.tables.map((t) => ({ key: keyOf(t), id: t.tableId, conn: t.connectionId }))
+  const direct = Array.isArray(c.measures)          // numbers by column name: a table needs no “Matching fields”
   for (const k of Object.keys(c)) {
     const v = c[k]
     if (k === 'measure') {
@@ -60,10 +101,16 @@ export function readDesign(obj: unknown, current: FieldMap): DesignResult {
         const tableId = typeof s === 'string' ? s : isObj(s) && typeof s.tableId === 'string' ? s.tableId : ''
         const conn = isObj(s) && typeof s.connectionId === 'string' ? s.connectionId : undefined
         const hit = known.find((t) => t.id === tableId && (conn === undefined || (t.conn ?? '') === conn))
-        if (!hit) { ok = false; continue }
+        if (!hit && !(direct && tableId)) { ok = false; continue }
         const src: TcSource = { id: isObj(s) && typeof s.id === 'string' && s.id ? s.id : newSourceId(tableId, srcs), tableId }
-        if (hit.conn) src.connectionId = hit.conn
+        if (hit ? hit.conn : conn) src.connectionId = hit ? hit.conn : conn
         if (isObj(s) && Array.isArray(s.departments)) src.departments = s.departments.filter((d): d is string => typeof d === 'string')
+        if (isObj(s) && s.filters != null) {
+          if (!Array.isArray(s.filters) || s.filters.some(badFilter)) errors.push(`Table "${tableId}": "filters" must be a list like [{"field":"Shop","op":"eq","value":"North"}].`)
+          else if (s.filters.length) src.filters = s.filters as TcSource['filters']
+        }
+        if (isObj(s) && s.dateField != null) { if (typeof s.dateField === 'string' && s.dateField) src.dateField = s.dateField; else errors.push(`Table "${tableId}": "dateField" must be the name of a date column.`) }
+        if (direct && !src.dateField && !findTable(map, src)?.cells.date) errors.push(`Table "${tableId}" needs "dateField": the date column that puts its rows on the chart.`)
         srcs.push(src)
       }
       if (ok) out.sources = srcs
@@ -82,13 +129,23 @@ export function readDesign(obj: unknown, current: FieldMap): DesignResult {
     else if (k === 'maxLines') { if (typeof v === 'number' && Number.isInteger(v) && v >= 2 && v <= 12) out.maxLines = v; else errors.push('"maxLines" must be a whole number from 2 to 12.') }
     else if (k === 'from' || k === 'to') { if (v == null || (typeof v === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(v) && !isNaN(Date.parse(v)))) out[k] = v ?? undefined; else errors.push(`"${k}" must be a date like 2026-12-01, or null.`) }
     else if (k === 'refreshSec') { if (v == null || TC_REFRESH_SECONDS.includes(v as number)) out.refreshSec = v ?? undefined; else errors.push(`"refreshSec" must be ${TC_REFRESH_SECONDS.join(', ')} (seconds), or null for instant updates.`) }
+    else if (k === 'measures') { const m = v == null ? undefined : readMeasures(v, map, errors); if (m) out.measures = m }
+    else if (Object.hasOwn(GROUPS, k)) { const g = readGroup(k, v, errors); if (g) out[k] = g }
+    else if (k === 'subtitle') { if (v == null || v === false || typeof v === 'string') out.subtitle = v ?? undefined; else errors.push('"subtitle" must be your own sentence, or false for none.') }
+    else if (k === 'showBasedOn') { if (v == null || typeof v === 'boolean') out.showBasedOn = v ?? undefined; else errors.push('"showBasedOn" must be true or false.') }
+    else if (k === 'describe' && v === false) out.subtitle ??= false
     else if (k === 'describe') { if (v == null || typeof v === 'string') out.describe = v ?? undefined; else errors.push('"describe" must be text.') }
     else if (!(c === obj && ['type', 'title', 'tableId', 'config', 'fieldMap'].includes(k))) errors.push(`Unknown setting "${k}".`)
   }
   if (out.range === 'custom' && (!out.from || !out.to)) errors.push('Custom dates need "from" and "to" (like 2026-12-01).')
-  const agg = (out.measure as { agg?: string } | undefined)?.agg
+  // the numbers in "measures" take the place of "measure"
+  const avg = (Array.isArray(out.measures) && out.measures.length ? (out.measures as { agg?: string }[]) : [(out.measure ?? {}) as { agg?: string }]).some((m) => m.agg === 'avg')
   if (out.chartType === 'stacked' && out.compare && out.compare !== 'none') errors.push('Stacked bars can’t show a comparison. Set "compare" to "none" or "chartType" to "line".')
-  if (out.chartType === 'stacked' && (out.showAs === 'index' || agg === 'avg')) errors.push('Stacked bars add the lines up, so they can’t show an index or an average. Set "chartType" to "line".')
+  if (out.chartType === 'stacked' && (out.showAs === 'index' || avg)) errors.push('Stacked bars add the lines up, so they can’t show an index or an average. Set "chartType" to "line".')
+  const ms = Array.isArray(out.measures) ? (out.measures as { id?: string }[]) : [], hm = (out.headline as { measure?: string } | undefined)?.measure
+  if (ms.length > 1 && out.splitBy && out.splitBy !== 'none') errors.push('A chart can show several "measures", or split one into lines with "splitBy", not both.')
+  if (ms.length && hm && !ms.some((m) => m.id === hm)) errors.push(`"headline": there is no number with the id "${hm}" in "measures".`)
+  if (direct && !out.sources) errors.push('"sources" is needed: the tables to read, like [{"tableId":"…","dateField":"Date"}].')
   if (errors.length) return { errors }
   // the departments of a design with one "departments" list go to each table that takes them from a field
   const departments = out.departments; delete out.departments

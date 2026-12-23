@@ -740,7 +740,7 @@ export function ActionsInspector({ block, sample, onChange, noBulk }: { block: B
 }
 
 /** Page-level button (a block of its own): move it by dragging, size it with Width, align it inside. */
-export function PageButton({ block, getRows, pageName }: { block: Block; getRows: (id: string) => NcRecord[]; pageName: string }) {
+export function PageButton({ block, getRows, pageName }: { block: Block; getRows: (id: string) => NcRecord[] | null; pageName: string }) {
   const b = block.config.button
   const [busy, setBusy] = useState(false)
   const justify = block.config.align === 'center' ? 'center' : block.config.align === 'right' ? 'flex-end' : 'flex-start'
@@ -758,6 +758,7 @@ export function PageButton({ block, getRows, pageName }: { block: Block; getRows
           setBusy(true)
           try {
             const rows = from ? getRows(from) : undefined
+            if (rows === null) throw new Error('Nothing was sent: the list this button sends has not loaded the chosen dates yet. Try again when it has.')
             notify(await runAction(b, block, {}, false, { page: pageName, ...(rows ? { rows } : {}) }))
           } catch (err) { notify(String((err as Error).message), 'error') }
           setBusy(false)

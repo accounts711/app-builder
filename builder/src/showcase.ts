@@ -365,6 +365,27 @@ export function buildShowcase(tableId: string, tableName: string, cols: ColumnMe
     ))
   }
 
+  // 9d. Results: one date range for the whole page, the change on every tile, and charts that read a table's own columns
+  if (DEMO && tableId === 'orders') {
+    const src = (shop?: string) => [{ id: 'r', tableId: 'shop_results', dateField: 'Period Start', ...(shop ? { filters: [{ field: 'Shop', op: 'eq' as const, value: shop }] } : {}) }]
+    const dated = { dateScope: { mode: 'page' as const, field: 'Period Start' } }
+    const tile = (t: string, code: string, fields: string[], more: Partial<SuperSumConfig>): Block => ({ ...newBlock('supersum'), title: t, span: 4, config: { ...dated, supersum: {
+      figures: fields.map((f) => ({ id: f, name: f.toLowerCase().replace(/ /g, '_'), tableId: 'shop_results', agg: 'sum' as const, field: f, filters: [{ field: 'Shop', op: 'eq' as const, value: 'Harbour' }] })), mode: 'code', code, delta: { against: 'prev' }, ...more } } })
+    const chart = (t: string, span: number, config: TimeChartConfig): Block => ({ ...newBlock('timechart'), title: t, span, config: { ...dated, timechart: { periodAuto: false, period: 'week', ...config } } })
+    pages.push({ ...page('Results',
+      note('Try: change the dates at the top. Every tile, chart and list below follows them, and the address keeps your choice so you can share it. Today is not finished, so it is never part of a change.'),
+      tile('Sales, Harbour', 'sales', ['Sales'], { format: 'currency', currency: 'EUR', decimals: 0 }),
+      tile('Orders, Harbour', 'orders', ['Orders'], { delta: { against: 'prev', show: 'both' } }),
+      tile('Ad cost per order', 'div(ad_spend, orders, 0)', ['Ad Spend', 'Orders'], { format: 'currency', currency: 'EUR', decimals: 2, delta: { against: 'prev', goodWhen: 'down' } }),
+      chart('Ads and orders, Harbour', 12, { sources: src('Harbour'), subtitle: 'What was spent on ads each week, and the orders that came in.', measures: [
+        { id: 'ads', label: 'Ad spend', agg: 'sum', field: 'Ad Spend', format: 'currency' }, { id: 'orders', label: 'Orders', agg: 'sum', field: 'Orders', format: 'number', decimals: 0 }],
+      pointDelta: { against: 'prevPoint', labels: 'last' } }),
+      chart('Sales in both shops', 6, { sources: src(), measures: [{ id: 'sales', label: 'Sales', agg: 'sum', field: 'Sales', format: 'currency' }] }),
+      chart('Orders by shop', 6, { sources: src(), splitBy: 'field:Shop', measures: [{ id: 'orders', label: 'Orders', agg: 'sum', field: 'Orders', format: 'number', decimals: 0 }], pointDelta: { against: 'samePointLastYear', labels: 'last' } }),
+      { ...newBlock('grid'), title: 'Day by day', tableId: 'shop_results', span: 12, config: { ...dated, columns: [{ field: 'Period Start' }, { field: 'Shop' }, { field: 'Sales', format: 'currency', currency: 'auto' }, { field: 'Ad Spend', format: 'currency', currency: 'auto' }, { field: 'Orders' }], style: { pageSize: 10 } } },
+    ), dateRange: { enabled: true, default: 'last12w', compare: 'prev' } })
+  }
+
   // 10. Styling
   pages.push(page('Styling',
     note('Try: in Edit, select any block and open “Custom CSS”. This page uses it to give blocks a tint, rounded corners and a bigger heading. Text and Divider elements are on the “+ Add element” menu.'),
@@ -379,7 +400,7 @@ export function buildShowcase(tableId: string, tableName: string, cols: ColumnMe
   const sections: Record<string, string> = {
     Grid: 'Ways to show data', Kanban: 'Ways to show data', Gallery: 'Ways to show data', Calendar: 'Ways to show data', 'Record review': 'Ways to show data',
     'Record popup': 'Working with records', Editing: 'Working with records', Buttons: 'Working with records', Form: 'Working with records',
-    Dashboard: 'Numbers and filters', 'Super sum': 'Numbers and filters', 'Charts over time': 'Numbers and filters', Filters: 'Numbers and filters',
+    Dashboard: 'Numbers and filters', 'Super sum': 'Numbers and filters', 'Charts over time': 'Numbers and filters', Results: 'Numbers and filters', Filters: 'Numbers and filters',
   }
   for (const p of pages) if (sections[p.name]) p.group = sections[p.name]
 
