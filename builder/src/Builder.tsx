@@ -11,6 +11,8 @@ import { DateRangeCtx, usePageDates } from './daterange-ctx'
 import { DateRangeBar } from './DateRangeBar'
 import { DateRangeMenu } from './DateScopeInspector'
 import { newBlock } from './elements'
+import { AddPartDialog, DuplicateDialog, PageMenu, sharePart } from './PagePart'
+import { putPart } from './part-core'
 import { LAYOUT_VERSION } from './portable'
 import { Inspector } from './Inspector'
 import { PortalFrame } from './PortalFrame'
@@ -37,6 +39,7 @@ export function Builder({ appId }: { appId: number | 'new' }) {
   const [selCols, setSelCols] = useState<ColumnMeta[]>([])
   const [selViews, setSelViews] = useState<ViewMeta[]>([])
   const [dragId, setDragId] = useState<string>()
+  const [partDialog, setPartDialog] = useState<'duplicate' | 'add'>()
   // a page being dragged in the side bar, and where it would land (a page it goes in front of, a section's heading, or the top level)
   const [navDrag, setNavDrag] = useState<string>()
   const [navOver, setNavOver] = useState<string>()
@@ -346,6 +349,7 @@ export function Builder({ appId }: { appId: number | 'new' }) {
               <SectionField value={page.group} names={groupNames(app.layout.pages)} onCommit={(name) => edit((ps) => setGroup(ps, page.id, name))} />
               {!page.portal && <DateRangeMenu key={page.id} page={page} onBlocks={editBlocks}
                 onChange={(d) => edit((ps) => ps.map((x) => { if (x.id !== page.id) return x; const { dateRange: _was, ...rest } = x; return d ? { ...rest, dateRange: d } : rest }))} />}
+              <PageMenu layout={app.layout} page={page} onDuplicate={() => setPartDialog('duplicate')} onAdd={() => setPartDialog('add')} />
               <AccessMenu roles={page.roles} onChange={(roles) => edit((ps) => ps.map((x) => (x.id === page.id ? { ...x, roles } : x)))} />
             </header>
             {page.portal ? (
@@ -390,7 +394,7 @@ export function Builder({ appId }: { appId: number | 'new' }) {
                   onChange={(portal) => edit((ps) => ps.map((x) => (x.id === page.id ? { ...x, portal } : x)))}
                   onReload={() => setReloadKey((k) => k + 1)} onForget={(p) => setBlocked((l) => l.filter((x) => x !== p))} />
               : sel
-              ? <Inspector block={sel} pageHasRange={hasDates} tables={tables} columns={selCols} views={selViews} siblings={page.blocks} pages={app.layout.pages.map((p) => ({ id: p.id, name: p.name }))}
+              ? <Inspector block={sel} pageHasRange={hasDates} onTake={(how) => void sharePart(app.layout, page.id, how, sel.id)} tables={tables} columns={selCols} views={selViews} siblings={page.blocks} pages={app.layout.pages.map((p) => ({ id: p.id, name: p.name }))}
                   popupViews={popupViews} onViewsChange={setViews}
                   fieldMap={app.layout.fieldMap} onFieldMapChange={(fieldMap) => editLayout({ fieldMap })}
                   onChange={(nb) => { editBlocks((bs) => bs.map((b) => (b.id === nb.id ? nb : b))); syncViewButtons(sel, nb) }} />
@@ -404,6 +408,10 @@ export function Builder({ appId }: { appId: number | 'new' }) {
           </aside>
         </div>
       )}
+      {partDialog === 'duplicate' && <DuplicateDialog page={page} taken={app.layout.pages.map((p) => p.name)} onClose={() => setPartDialog(undefined)}
+        onDone={(p) => { edit((ps) => ps.flatMap((x) => (x.id === page.id ? [x, p] : [x]))); setPageId(p.id); setSelId(undefined); setPartDialog(undefined) }} />}
+      {partDialog === 'add' && <AddPartDialog pageName={page.name} portal={!!page.portal} onClose={() => setPartDialog(undefined)}
+        onAdd={(part) => { const r = putPart(app.layout, part, page.id); editLayout(r.layout); setPageId(r.pageId); setSelId(r.blockId); setPartDialog(undefined) }} />}
       <Toasts />
     </div></FieldMapCtx.Provider></PopupViewsCtx.Provider>
   )

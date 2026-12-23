@@ -1,9 +1,9 @@
 // "Chart over time": reading a pasted design ("Paste design" in the settings). Every mistake is said in plain words and nothing
 // is applied while there are any. (Only pure files at run time: the tests run this file straight from the TypeScript source.)
 import {
-  CHART_TYPE_OPTIONS, cleanFieldMap, COMPARE_OPTIONS, COMPARE_STYLES, findTable, LINES_OPTIONS, MAX_MEASURES, measureFromKey, measureList, PARTIAL_OPTIONS,
+  CHART_TYPE_OPTIONS, cleanFieldMap, COMPARE_OPTIONS, COMPARE_STYLES, exprProblem, findTable, LINES_OPTIONS, MAX_MEASURES, MAX_MEASURES_ALL, MAX_SMOOTH, MAX_TARGETS, measureFromKey, measureList, PARTIAL_OPTIONS,
   PERIOD_OPTIONS, RANGE_OPTIONS, SHOW_AS_OPTIONS, TC_REFRESH_SECONDS, tableKey, tcConfig,
-  type FieldMap, type TcFull, type TcSource,
+  type FieldMap, type TcFull, type TcMeasureItem, type TcSource,
 } from './timechart-core.ts'
 
 /** A new source id for a table, not used by any of `taken`. */
@@ -29,18 +29,38 @@ const M_KEYS: Record<string, { ok: (v: unknown) => boolean; say: string }> = {
   currency: { ok: (v) => ['EUR', 'GBP', 'USD', 'auto'].includes(v as string), say: '"EUR", "GBP", "USD" or "auto"' }, currencyField: { ok: (v) => typeof v === 'string' && !!v, say: 'a column of the table' },
   decimals: { ok: (v) => Number.isInteger(v) && (v as number) >= 0 && (v as number) <= 4, say: 'a whole number from 0 to 4' },
   axis: { ok: (v) => v === 'left' || v === 'right', say: '"left" or "right"' }, color: { ok: (v) => typeof v === 'string' && /^#[0-9a-f]{6}$/i.test(v), say: 'a colour like "#1c7ed6"' },
+  expr: { ok: (v) => typeof v === 'string', say: 'a formula like "pct(wages, sales)"' }, hidden: { ok: (v) => typeof v === 'boolean', say: 'true or false' },
+  goodWhen: { ok: (v) => v === 'up' || v === 'down', say: '"up" or "down"' },
+  smooth: { ok: (v) => isObj(v) && (v.type === undefined || v.type === 'movingAverage') && Number.isInteger(v.window) && (v.window as number) >= 2 && (v.window as number) <= MAX_SMOOTH, say: `like {"type":"movingAverage","window":7} (2 to ${MAX_SMOOTH} points)` },
+  placeholder: { ok: (v) => isObj(v) && typeof v.label === 'string' && (v.note == null || typeof v.note === 'string'), say: 'like {"label":"Card till","note":"not connected yet"}' },
 }
 function readMeasures(v: unknown, map: FieldMap, errors: string[]): unknown[] | undefined {
-  if (!Array.isArray(v) || !v.length || v.length > MAX_MEASURES) { errors.push(`"measures" must be a list of 1 to ${MAX_MEASURES} numbers, like [{"id":"sales","label":"Sales","agg":"sum","field":"Sales","format":"currency"}].`); return undefined }
+  if (!Array.isArray(v) || !v.length || v.length > MAX_MEASURES_ALL) { errors.push(`"measures" must be a list of 1 to ${MAX_MEASURES} numbers to draw (${MAX_MEASURES_ALL} with the hidden ones), like [{"id":"sales","label":"Sales","agg":"sum","field":"Sales","format":"currency"}].`); return undefined }
   v.forEach((m, i) => {
     const at = `Number ${i + 1} in "measures"`
     if (!isObj(m)) { errors.push(`${at} must be a group of settings in { }.`); return }
     for (const k of Object.keys(m)) { const r = Object.hasOwn(M_KEYS, k) ? M_KEYS[k] : undefined; if (!r) errors.push(`${at}: unknown setting "${k}".`); else if (m[k] != null && !r.ok(m[k])) errors.push(`${at}: "${k}" must be ${r.say}.`) }
+    if (typeof m.expr === 'string') { const why = exprProblem(m as unknown as TcMeasureItem, v.filter(isObj) as unknown as TcMeasureItem[]); if (why) errors.push(`${at}: the formula can’t be worked out. ${why}.`); return }
+    if (m.placeholder) return
     if (m.agg !== 'count' && !m.field && !m.common) errors.push(`${at} needs "field": the column to add up (or "agg":"count" for the number of rows).`)
     if (!m.field && typeof m.common === 'string' && !map.common.some((x) => x.key === m.common)) errors.push(`${at}: "${m.common}" isn’t a common field in “Matching fields”. Use "field" for a column of the table.`)
   })
   const ids = v.flatMap((m) => (isObj(m) && typeof m.id === 'string' ? [m.id] : []))
   if (new Set(ids).size < ids.length) errors.push('Two numbers in "measures" have the same "id".')
+  if (v.filter((m) => isObj(m) && !m.hidden && !m.placeholder).length > MAX_MEASURES) errors.push(`"measures": at most ${MAX_MEASURES} numbers can be drawn. Set "hidden": true on those that only feed a formula.`)
+  return v
+}
+function readTargets(v: unknown, errors: string[]): unknown[] | undefined {
+  if (v == null) return undefined
+  if (!Array.isArray(v) || v.length > MAX_TARGETS) { errors.push(`"targets" must be a list of at most ${MAX_TARGETS}, like [{"measure":"share","value":30,"label":"Target 30%"}].`); return undefined }
+  v.forEach((t, i) => {
+    const at = `Target ${i + 1} in "targets"`
+    if (!isObj(t)) { errors.push(`${at} must be a group of settings in { }.`); return }
+    for (const k of Object.keys(t)) if (!["measure", "value", "label", "style", "color"].includes(k)) errors.push(`${at}: unknown setting "${k}".`)
+    if (typeof t.value !== 'number' || !Number.isFinite(t.value)) errors.push(`${at}: "value" must be a number.`)
+    if (t.style != null && !['dashed', 'dotted', 'solid'].includes(t.style as string)) errors.push(`${at}: "style" must be "dashed", "dotted" or "solid".`)
+    if (t.color != null && !M_KEYS.color.ok(t.color)) errors.push(`${at}: "color" must be ${M_KEYS.color.say}.`)
+  })
   return v
 }
 /** The small groups of settings: which keys each has, and what they may be. */
@@ -130,6 +150,7 @@ export function readDesign(obj: unknown, current: FieldMap): DesignResult {
     else if (k === 'from' || k === 'to') { if (v == null || (typeof v === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(v) && !isNaN(Date.parse(v)))) out[k] = v ?? undefined; else errors.push(`"${k}" must be a date like 2026-12-01, or null.`) }
     else if (k === 'refreshSec') { if (v == null || TC_REFRESH_SECONDS.includes(v as number)) out.refreshSec = v ?? undefined; else errors.push(`"refreshSec" must be ${TC_REFRESH_SECONDS.join(', ')} (seconds), or null for instant updates.`) }
     else if (k === 'measures') { const m = v == null ? undefined : readMeasures(v, map, errors); if (m) out.measures = m }
+    else if (k === 'targets') { const t = readTargets(v, errors); if (t) out.targets = t }
     else if (Object.hasOwn(GROUPS, k)) { const g = readGroup(k, v, errors); if (g) out[k] = g }
     else if (k === 'subtitle') { if (v == null || v === false || typeof v === 'string') out.subtitle = v ?? undefined; else errors.push('"subtitle" must be your own sentence, or false for none.') }
     else if (k === 'showBasedOn') { if (v == null || typeof v === 'boolean') out.showBasedOn = v ?? undefined; else errors.push('"showBasedOn" must be true or false.') }
@@ -143,7 +164,8 @@ export function readDesign(obj: unknown, current: FieldMap): DesignResult {
   if (out.chartType === 'stacked' && out.compare && out.compare !== 'none') errors.push('Stacked bars can’t show a comparison. Set "compare" to "none" or "chartType" to "line".')
   if (out.chartType === 'stacked' && (out.showAs === 'index' || avg)) errors.push('Stacked bars add the lines up, so they can’t show an index or an average. Set "chartType" to "line".')
   const ms = Array.isArray(out.measures) ? (out.measures as { id?: string }[]) : [], hm = (out.headline as { measure?: string } | undefined)?.measure
-  if (ms.length > 1 && out.splitBy && out.splitBy !== 'none') errors.push('A chart can show several "measures", or split one into lines with "splitBy", not both.')
+  for (const t of Array.isArray(out.targets) ? (out.targets as { measure?: string }[]) : []) if (t?.measure && !ms.some((m) => m.id === t.measure)) errors.push(`"targets": there is no number with the id "${t.measure}" in "measures".`)
+  if (ms.filter((m) => !(m as TcMeasureItem).hidden && !(m as TcMeasureItem).placeholder).length > 1 && out.splitBy && out.splitBy !== 'none') errors.push('A chart can show several "measures", or split one into lines with "splitBy", not both.')
   if (ms.length && hm && !ms.some((m) => m.id === hm)) errors.push(`"headline": there is no number with the id "${hm}" in "measures".`)
   if (direct && !out.sources) errors.push('"sources" is needed: the tables to read, like [{"tableId":"…","dateField":"Date"}].')
   if (errors.length) return { errors }

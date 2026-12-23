@@ -4,10 +4,11 @@ import { LAYOUT_VERSION } from './portable'
 import { DEMO, demoSales } from './demo'
 import { demoSalesFieldMap } from './demo-sales'
 import type { FieldMap, TimeChartConfig } from './timechart-core'
+import { USUAL_RULES } from './date-basis-core'
 import { newBlock } from './elements'
 import { fiveBadges, newReviewSource } from './review-core'
 import { newFormField } from './form-core'
-import type { ActionButton, AppLayout, BarFilter, Block, BlockConfig, BlockType, CalSource, ColumnMeta, Filter, FormField, Page, RecordItem, ReviewBadge, ReviewSource, SSFigure, SuperSumConfig } from './types'
+import type { ActionButton, AppLayout, BarFilter, Block, BlockConfig, BlockType, CalSource, ColumnMeta, Filter, FormField, Page, RecordItem, ReviewBadge, ReviewSource, SSFigure, SuperSumConfig, SummaryFigure } from './types'
 
 /**
  * A ready-made "Feature demos" app: one page per feature, each with a short "try this" note,
@@ -369,21 +370,37 @@ export function buildShowcase(tableId: string, tableName: string, cols: ColumnMe
   if (DEMO && tableId === 'orders') {
     const src = (shop?: string) => [{ id: 'r', tableId: 'shop_results', dateField: 'Period Start', ...(shop ? { filters: [{ field: 'Shop', op: 'eq' as const, value: shop }] } : {}) }]
     const dated = { dateScope: { mode: 'page' as const, field: 'Period Start' } }
-    const tile = (t: string, code: string, fields: string[], more: Partial<SuperSumConfig>): Block => ({ ...newBlock('supersum'), title: t, span: 4, config: { ...dated, supersum: {
+    const harbour = [{ field: 'Shop', op: 'eq' as const, value: 'Harbour' }]
+    const orders = (match?: string) => ({ tableId: 'shop_orders', dateField: 'Order Date', columns: ['Order Date', 'Customer', 'Item', 'Amount', 'Class Date'], ...(match ? { match } : { filters: harbour }) })
+    const more = (b: Block, config: Block['config']): Block => ({ ...b, config: { ...b.config, ...config } })
+    const fig = (id: string, field: string, f: Partial<SummaryFigure>): SummaryFigure => ({ id, name: id, tableId: 'shop_results', agg: 'sum', field, filters: harbour, ...f })
+    const tile = (t: string, code: string, fields: string[], more: Partial<SuperSumConfig>): Block => ({ ...newBlock('supersum'), title: t, span: 3, config: { ...dated, supersum: {
       figures: fields.map((f) => ({ id: f, name: f.toLowerCase().replace(/ /g, '_'), tableId: 'shop_results', agg: 'sum' as const, field: f, filters: [{ field: 'Shop', op: 'eq' as const, value: 'Harbour' }] })), mode: 'code', code, delta: { against: 'prev' }, ...more } } })
     const chart = (t: string, span: number, config: TimeChartConfig): Block => ({ ...newBlock('timechart'), title: t, span, config: { ...dated, timechart: { periodAuto: false, period: 'week', ...config } } })
     pages.push({ ...page('Results',
-      note('Try: change the dates at the top. Every tile, chart and list below follows them, and the address keeps your choice so you can share it. Today is not finished, so it is never part of a change.'),
-      tile('Sales, Harbour', 'sales', ['Sales'], { format: 'currency', currency: 'EUR', decimals: 0 }),
-      tile('Orders, Harbour', 'orders', ['Orders'], { delta: { against: 'prev', show: 'both' } }),
-      tile('Ad cost per order', 'div(ad_spend, orders, 0)', ['Ad Spend', 'Orders'], { format: 'currency', currency: 'EUR', decimals: 2, delta: { against: 'prev', goodWhen: 'down' } }),
+      note('Try: change the dates at the top. Every tile, chart and list below follows them, and the address keeps your choice so you can share it. Today is not finished, so it is never part of a change. Click a number, a point on a chart or a line of the list to see the orders behind it. In Edit, “Page” → “Duplicate this page…” makes the same page for the other shop.'),
+      { ...newBlock('summary'), title: 'Harbour in a sentence', config: { ...dated, sources: ['Shop till', 'Ads account'], summary: { figures: [fig('orders', 'Orders', { goodWhen: 'up' }), fig('sales', 'Sales', { format: 'currency', currency: 'auto', decimals: 0, goodWhen: 'up' }), fig('ads', 'Ad Spend', { format: 'currency', currency: 'auto', decimals: 0 })],
+        template: 'Harbour took {orders} orders, {dir(orders)} {pct(orders)} on {before}. Sales are {dir(sales)} {pct(sales)} at {sales}, with {ads} spent on ads.' } } },
+      more(tile('Sales, Harbour', 'sales', ['Sales'], { format: 'currency', currency: 'auto', decimals: 0, spark: { period: 'day', points: 14 } }), { drill: orders(), sources: ['Shop till'], dateNote: 'Counted on the day the order was made' }),
+      more(tile('Orders, Harbour', 'orders', ['Orders'], { delta: { against: 'prev', show: 'both' }, spark: { period: 'week', points: 8 } }), { drill: orders() }),
+      tile('Ad cost per order', 'div(ad_spend, orders, 0)', ['Ad Spend', 'Orders'], { format: 'currency', currency: 'auto', decimals: 2, delta: { against: 'prev', goodWhen: 'down' }, statusDot: true, colors: [{ op: 'lte', value: 3, color: '#2f9e44', label: 'On target' }, { op: 'lte', value: 5, color: '#f59f00', label: 'A little high' }, { op: 'gt', value: 5, color: '#e03131', label: 'Too high' }] }),
+      more({ ...tile('Online shop sales', 'sales', ['Sales'], { format: 'currency', currency: 'auto' }) }, { supersum: { figures: [{ id: 'sales', name: 'sales', tableId: 'shop_results', agg: 'sum', field: 'Sales', filters: [{ field: 'Shop', op: 'eq', value: 'Online' }] }], mode: 'code', code: 'sales', format: 'currency', currency: 'auto' }, emptyState: 'Not connected yet', sources: [{ name: 'Online shop', status: 'pending' }] }),
+      more(chart('Wages as a share of sales, Harbour', 12, { sources: src('Harbour'), range: 'last12w', period: 'day', measures: [
+        { id: 'hours', label: 'Staff hours', agg: 'sum', field: 'Staff Hours', hidden: true }, { id: 'sales', label: 'Sales', agg: 'sum', field: 'Sales', format: 'currency', hidden: true },
+        { id: 'share', label: 'Wages ÷ sales', agg: 'sum', expr: 'pct(hours * 24, sales)', format: 'percent', decimals: 0, goodWhen: 'down', smooth: { type: 'movingAverage', window: 7 } },
+        { id: 'rota', agg: 'sum', placeholder: { label: 'Rota app', note: 'not connected yet' } }],
+      targets: [{ measure: 'share', value: 30, label: 'Target 30%' }] }), { drill: orders() }),
+      { ...newBlock('calendar'), title: 'Good and quiet days, Harbour', config: { calendar: { sources: [], mode: 'heat', heat: { tableId: 'shop_results', dateField: 'Period Start', valueField: 'Sales', filters: harbour, format: 'currency', currency: 'auto', decimals: 0, sublabel: '{Orders} orders' } } } },
       chart('Ads and orders, Harbour', 12, { sources: src('Harbour'), subtitle: 'What was spent on ads each week, and the orders that came in.', measures: [
         { id: 'ads', label: 'Ad spend', agg: 'sum', field: 'Ad Spend', format: 'currency' }, { id: 'orders', label: 'Orders', agg: 'sum', field: 'Orders', format: 'number', decimals: 0 }],
       pointDelta: { against: 'prevPoint', labels: 'last' } }),
+      // these two go by the day of the class, and say so
+      { ...newBlock('number'), title: 'Classes in these dates, Harbour', tableId: 'shop_orders', span: 4, config: { dateScope: { mode: 'page', field: 'Class Date' }, dateNote: true, filters: harbour, agg: 'sum', field: 'Amount', limit: 5000, tile: { caption: 'paid for classes held', format: 'currency', currency: 'auto', decimals: 0 }, drill: { ...orders(), dateField: 'Class Date' } } },
+      { ...newBlock('bar'), title: 'Classes in these dates, by shop', tableId: 'shop_orders', span: 8, config: { dateScope: { mode: 'page', field: 'Class Date' }, dateNote: true, groupBy: 'Shop', agg: 'sum', field: 'Amount', limit: 5000, tile: { format: 'currency', currency: 'auto', decimals: 0 } } },
       chart('Sales in both shops', 6, { sources: src(), measures: [{ id: 'sales', label: 'Sales', agg: 'sum', field: 'Sales', format: 'currency' }] }),
-      chart('Orders by shop', 6, { sources: src(), splitBy: 'field:Shop', measures: [{ id: 'orders', label: 'Orders', agg: 'sum', field: 'Orders', format: 'number', decimals: 0 }], pointDelta: { against: 'samePointLastYear', labels: 'last' } }),
-      { ...newBlock('grid'), title: 'Day by day', tableId: 'shop_results', span: 12, config: { ...dated, columns: [{ field: 'Period Start' }, { field: 'Shop' }, { field: 'Sales', format: 'currency', currency: 'auto' }, { field: 'Ad Spend', format: 'currency', currency: 'auto' }, { field: 'Orders' }], style: { pageSize: 10 } } },
-    ), dateRange: { enabled: true, default: 'last12w', compare: 'prev' } })
+      more(chart('Orders by shop', 6, { sources: src(), splitBy: 'field:Shop', measures: [{ id: 'orders', label: 'Orders', agg: 'sum', field: 'Orders', format: 'number', decimals: 0 }], pointDelta: { against: 'samePointLastYear', labels: 'last' } }), { drill: orders('Shop') }),
+      { ...newBlock('grid'), title: 'Day by day', tableId: 'shop_results', span: 12, config: { ...dated, drill: orders('Shop'), columns: [{ field: 'Period Start' }, { field: 'Shop' }, { field: 'Sales', format: 'currency', currency: 'auto' }, { field: 'Ad Spend', format: 'currency', currency: 'auto' }, { field: 'Orders' }], style: { pageSize: 10 } } },
+    ), dateRange: { enabled: true, default: 'last12w', compare: 'prev', note: USUAL_RULES } })
   }
 
   // 10. Styling

@@ -49,6 +49,7 @@ export function DateRangeBar({ range }: { range?: PageDateRange }) {
   const extra = [...new Set([defaultSel(range).range, sel.range])].filter((r) => !offered.includes(r))
   const list = [...offered.filter((r) => r !== 'custom'), ...extra.filter((r) => r !== 'custom'), ...([...offered, ...extra].includes('custom') ? ['custom' as const] : [])]
   const pick = (r: TcRange) => { if (r !== sel.range) setSel(r === 'custom' ? asCustom(sel, now) : ({ range: r } satisfies RangeSel)) }
+  const note = typeof range?.note === 'string' ? range.note.trim() : ''
   return (
     <div className="dr-bar" role="group" aria-label="Dates shown on this page" onClick={(e) => e.stopPropagation()}>
       <div className="dr-presets">
@@ -62,6 +63,7 @@ export function DateRangeBar({ range }: { range?: PageDateRange }) {
       </label>
       {sel.range === 'custom' && <CustomDates from={sel.from} to={sel.to} onChange={(from, to) => setSel({ range: 'custom', from, to })} />}
       <span className="dr-span" aria-live="polite">{daysOf(sel, now).label}</span>
+      {note && <p className="dr-rules">{note}</p>}
     </div>
   )
 }

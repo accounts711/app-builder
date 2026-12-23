@@ -23,7 +23,7 @@ export function TextInspector({ block, onChange, plain }: { block: Block; onChan
       )}
       <small className="md-help">
         {plain ? 'Notes take Markdown: ' : c.markdown ? 'Markdown: ' : 'Tick “Format as Markdown” to use: '}
-        <code># Heading</code> <code>## Smaller</code> <code>**bold**</code> <code>*italic*</code> <code>- bullet</code> <code>1. numbered</code> <code>[link](https://…)</code> <code>`code`</code>. Emoji work as they are. A blank line starts a new paragraph.
+        <code># Heading</code> <code>## Smaller</code> <code>**bold**</code> <code>*italic*</code> <code>- bullet</code> <code>1. numbered</code> <code>[link](https://…)</code> <code>`code`</code> <code>==pill==</code> <code>==green: On track==</code> (or amber, red, blue). Emoji work as they are. A blank line starts a new paragraph.
       </small>
     </div>
   )

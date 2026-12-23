@@ -1,3 +1,4 @@
+import { HeatInspector } from './HeatInspector'
 import { FiltersEditor } from './FilterEditor'
 import { useEffect, useRef, useState } from 'react'
 import { ActionsInspector } from './Actions'
@@ -335,9 +336,18 @@ export function CalendarInspector({ block, popupViews, onChange }: { block: Bloc
   const setCal = (p: Partial<CalendarConfig>) => onChange({ ...block, config: { ...c, calendar: { ...cal, ...p } } as BlockConfig })
   const setC = (p: Partial<BlockConfig>) => onChange({ ...block, config: { ...c, ...p } })
   const sources = cal.sources
+  const kind = (
+    <label>This calendar shows
+      <select value={cal.mode ?? 'entries'} data-calendar-mode="" onChange={(e) => { const { mode: _was, ...rest } = cal; onChange({ ...block, config: { ...c, calendar: e.target.value === 'heat' ? { ...rest, mode: 'heat' } : rest } }) }}>
+        <option value="entries">Entries from one or more tables</option><option value="heat">One number per day, in colours</option>
+      </select>
+    </label>
+  )
+  if (cal.mode === 'heat') return <>{kind}<HeatInspector block={block} popupViews={popupViews} onChange={onChange} /></>
 
   return (
     <>
+      {kind}
       <small className="hint">Show rows from one or more tables on one calendar. Each table gets its own colours.</small>
       {sources.map((s, i) => (
         <SourceCard key={s.id} src={s} index={i} conns={conns} popupViews={popupViews} blockAllowsHide={cal.allowHide ?? true} legendOn={cal.legend ?? true}

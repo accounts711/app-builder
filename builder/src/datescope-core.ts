@@ -4,7 +4,7 @@
 import { previousWindow, readSearch, windowFilters, windowOf, writeSearch } from './daterange-core.ts'
 import type { DateWindow, RangeSel } from './daterange-core.ts'
 import { addDays, isRealDateField, parseYMD, readDateValue, ymd } from './timechart-core.ts'
-import type { Block, BlockType, ColumnMeta, DateScope, Filter, PageDateRange } from './types'
+import type { Block, BlockType, ColumnMeta, DateScope, Filter, PageDateRange, SSFigure } from './types'
 
 // ---------- the days a range covers ----------
 /**
@@ -33,7 +33,7 @@ export function asCustom(s: RangeSel, now: number): RangeSel {
 /** Elements with one table that the page's dates filter. */
 export const FILTERED_TYPES: BlockType[] = ['grid', 'number', 'bar', 'kanban', 'gallery']
 /** Every element that can follow the page's dates. */
-export const FOLLOW_TYPES: BlockType[] = [...FILTERED_TYPES, 'calendar', 'supersum', 'timechart']
+export const FOLLOW_TYPES: BlockType[] = [...FILTERED_TYPES, 'calendar', 'supersum', 'timechart', 'summary']
 export const canFollow = (t: BlockType) => FOLLOW_TYPES.includes(t)
 
 /** The filters an element gets for its dates: none without dates or without a field to put them on. */
@@ -91,12 +91,14 @@ export function guessDateField(columns: ColumnMeta[]): string | undefined {
   return own.length === 1 ? own[0].title : undefined
 }
 
+/** The figures of an element that has some of its own (a super sum, a summary). */
+export const figuresOf = (b: Block): SSFigure[] => (b.type === 'supersum' ? b.config?.supersum?.figures ?? [] : b.type === 'summary' ? b.config?.summary?.figures ?? [] : [])
 /** The tables whose fields are needed to make these elements follow the page's dates: [connection, table]. */
 export function followTables(blocks: Block[]): [string | undefined, string][] {
   const out: [string | undefined, string][] = []
   for (const b of blocks) {
     if (FILTERED_TYPES.includes(b.type) && b.tableId) out.push([b.connectionId, b.tableId])
-    if (b.type === 'supersum') for (const f of b.config?.supersum?.figures ?? []) if (f?.tableId) out.push([f.connectionId, f.tableId])
+    for (const f of figuresOf(b)) if (f?.tableId) out.push([f.connectionId, f.tableId])
   }
   return out
 }
@@ -105,7 +107,7 @@ export function needsDateField(b: Block): boolean {
   const s = b.config?.dateScope
   if (s?.mode !== 'page') return false
   if (FILTERED_TYPES.includes(b.type)) return !!b.tableId && !s.field
-  if (b.type === 'supersum') return (b.config.supersum?.figures ?? []).some((f) => !!f?.tableId && f.dateScope !== 'none' && !(f.dateField ?? s.field))
+  if (b.type === 'supersum' || b.type === 'summary') return figuresOf(b).some((f) => !!f?.tableId && f.dateScope !== 'none' && !(f.dateField ?? s.field))
   return false
 }
 /** Every element that can, switched to the page's dates. Date fields already chosen stay; a missing one is filled in when `guess` knows it. */
@@ -117,11 +119,11 @@ export function followPage(blocks: Block[], guess: (conn: string | undefined, ta
       const f = field ?? (b.tableId ? guess(b.connectionId, b.tableId) : undefined)
       return { ...b, config: { ...b.config, dateScope: f ? { mode: 'page', field: f } : { mode: 'page' } } }
     }
-    if (b.type === 'supersum' && !field && b.config?.supersum?.figures?.length) {
-      const ss = b.config.supersum, own = ss.figures.map((f) => f.dateField ?? (f.tableId ? guess(f.connectionId, f.tableId) : undefined))
+    if (!field && figuresOf(b).length) {
+      const figs = figuresOf(b), own = figs.map((f) => f.dateField ?? (f.tableId ? guess(f.connectionId, f.tableId) : undefined))
       const same = own.every((x) => x && x === own[0]) ? own[0] : undefined   // one field for the element, or one for each figure
       if (same) return { ...b, config: { ...b.config, dateScope: { mode: 'page', field: same } } }
-      return { ...b, config: { ...b.config, dateScope: { mode: 'page' }, supersum: { ...ss, figures: ss.figures.map((f, i) => (own[i] ? { ...f, dateField: own[i] } : f)) } } }
+      return { ...b, config: { ...b.config, dateScope: { mode: 'page' }, [b.type]: { ...b.config[b.type as 'supersum' | 'summary'], figures: figs.map((f, i) => (own[i] ? { ...f, dateField: own[i] } : f)) } } }
     }
     return { ...b, config: { ...b.config, dateScope: field ? { mode: 'page', field } : { mode: 'page' } } }
   })

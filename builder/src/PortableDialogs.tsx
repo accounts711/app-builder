@@ -9,7 +9,7 @@ import type { AppLayout, AppRow, TableMeta } from './types'
 
 // ---------------------------------------- export ----------------------------------------
 /** The layout's references with the names the server knows them by, so another server can match them up again. */
-async function nameRefs(layout: AppLayout): Promise<ExportRefs> {
+export async function nameRefs(layout: AppLayout): Promise<ExportRefs> {
   const refs = collectRefs(layout)
   const conns = await getConnections().catch(() => [] as ConnInfo[])
   const tables = new Map<string, TableMeta[]>()
@@ -22,7 +22,7 @@ async function nameRefs(layout: AppLayout): Promise<ExportRefs> {
   return { connections, tables: tableRefs, views }
 }
 
-function download(name: string, text: string) {
+export function download(name: string, text: string) {
   const url = URL.createObjectURL(new Blob([text], { type: 'application/json' }))
   const a = document.createElement('a')
   a.href = url; a.download = name
@@ -56,7 +56,7 @@ type Parsed = Extract<ReturnType<typeof parseImport>, { ok: true }>
 const MAX_BYTES = 25 * 1024 * 1024
 const keyT = (c: string | undefined, t: string) => `${c ?? ''}|${t}`
 
-async function buildCatalog(): Promise<TargetCatalog> {
+export async function buildCatalog(): Promise<TargetCatalog> {
   const conns = await getConnections()
   const cat: TargetCatalog = {
     connections: conns.map((c) => ({ id: c.id, name: c.name, kind: isDb(c.type) ? 'database' : 'n8n', type: c.type, isDefault: c.isDefault })),
@@ -69,7 +69,7 @@ async function buildCatalog(): Promise<TargetCatalog> {
   return cat
 }
 
-async function addViews(cat: TargetCatalog, refs: ExportRefs, plan: Mapping): Promise<void> {
+export async function addViews(cat: TargetCatalog, refs: ExportRefs, plan: Mapping): Promise<void> {
   await Promise.all(refs.views.map(async (v) => {
     const nc = v.connectionId === undefined ? '' : plan.connections[v.connectionId]
     const nt = v.tableId === undefined ? null : plan.tables[keyT(v.connectionId, v.tableId)]

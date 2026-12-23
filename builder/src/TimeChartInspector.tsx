@@ -8,7 +8,7 @@ import type { ConnInfo } from './api'
 import { FieldMapEditor } from './FieldMapEditor'
 import { getColumns, getRecords, listTables } from './nocodb'
 import { TablePicker } from './TablePicker'
-import { dateColumns, firstDate, MeasuresEditor, newMeasure, SourceRows, useSourceInfo, WordsAndChanges } from './TimeChartMeasures'
+import { dateColumns, firstDate, drawnMeasures, MeasuresEditor, TargetsEditor, newMeasure, SourceRows, useSourceInfo, WordsAndChanges } from './TimeChartMeasures'
 import { useTcState } from './TimeChartBlock'
 import {
   bothIsOne, buildChart, CHART_TYPE_OPTIONS, cleanFieldMap, commonOf, COMPARE_OPTIONS, COMPARE_STYLE_LABELS, COMPARE_STYLES, DATE_FIELD_OPTIONS,
@@ -495,7 +495,7 @@ function TcInspector({ block, onChange, fieldMap, onFieldMapChange }: TimeChartI
         <div className="tci-presets">
           {PRESETS.map((p) => (
             <button key={p.id} type="button" className="tci-preset" data-chart-preset={p.id} aria-pressed={presetMatches(p.id, c, now)}
-              onClick={() => { setUndo(snapshot()); const next = presetConfig(p.id, c, now); save((c.measures?.length ?? 0) > 1 ? { ...next, splitBy: 'none' } : next) }}>
+              onClick={() => { setUndo(snapshot()); const next = presetConfig(p.id, c, now); save(drawnMeasures(c).length > 1 ? { ...next, splitBy: 'none' } : next) }}>
               <b>{p.title}</b><span>{p.line}</span>
             </button>
           ))}
@@ -573,7 +573,7 @@ function TcInspector({ block, onChange, fieldMap, onFieldMapChange }: TimeChartI
         {reasons.length > 0 && <ul className="reasons" data-reasons="period">{reasons.map((t) => <li key={t}>{t}</li>)}</ul>}
       </Seg>
 
-      {(c.measures?.length ?? 0) < 2 || c.splitBy !== 'none'
+      {drawnMeasures(c).length < 2 || c.splitBy !== 'none'
         ? <Sel k="splitBy" label="Split into lines by" value={c.splitBy} opts={splitOpts} onPick={(v) => set({ splitBy: v })} />
         : <p className="hint" data-hint="splitBy">Each number is a line of its own. To split one number into lines, keep only that number.</p>}
       {splitNote && <p className="hint warn" data-hint="splitBy">{splitNote}</p>}
@@ -622,6 +622,7 @@ function TcInspector({ block, onChange, fieldMap, onFieldMapChange }: TimeChartI
         {noStack.length > 0 && <p className="hint" data-reasons="chartType">Stacked bars add the lines up, so they can’t show {noStack.join(' or ')}. Use Lines{c.compare !== 'none' ? ', or turn Compare off' : ''}.</p>}
       </Seg>
 
+      <TargetsEditor c={c} fm={fm} set={set} />
       <WordsAndChanges c={c} fm={fm} set={set} fieldSplit={c.splitBy.startsWith('field:')} />
 
       {/* ---------- More options ---------- */}

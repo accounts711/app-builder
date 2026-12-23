@@ -17,7 +17,7 @@ aside { background: var(--panel); padding: 12px; overflow: auto; display: flex; 
 aside.left { border-right: 1px solid var(--line); }
 aside.right { border-left: 1px solid var(--line); }
 h2 { font-size: 11px; text-transform: uppercase; letter-spacing: .06em; color: var(--mute); margin: 12px 0 0; }
-h3 { margin: 0 0 4px; text-transform: capitalize; }
+h3 { margin: 0 0 4px; }
 .page input { width: 100%; border-color: transparent; }
 .page.on input { border-color: var(--accent); }
 .palette { display: grid; grid-template-columns: 1fr 1fr; gap: 6px; }
@@ -253,7 +253,7 @@ button:disabled { opacity: .5; cursor: default; }
 .text-block { font-size: 15px; line-height: 1.55; }
 hr.divider { border: 0; border-top: 1px solid var(--line); margin: 10px 0; }
 .stat-v { font-size: 40px; letter-spacing: -.02em; }
-.stat-l { text-transform: capitalize; }
+.stat-l::first-letter { text-transform: uppercase; }
 .bar-f { background: var(--iface, var(--accent)); }
 .badge { background: color-mix(in srgb, var(--accent) 12%, var(--panel)); border-color: transparent; color: var(--accent); font-weight: 500; }
 

@@ -30,6 +30,7 @@ export const HEIGHTS: Partial<Record<BlockType, HeightSpec>> = {
   number: { label: 'Height', min: 60, max: 600, step: 10, box: 'center', hint: 'Automatic: as tall as the number. With a height, the tile is that tall with the number in the middle: handy for lining tiles up with what is beside them.' },
   supersum: { label: 'Height', min: 60, max: 800, step: 10, box: 'center', hint: 'Automatic: as tall as its figures. With a height, the element is that tall with the figures in the middle.' },
   text: { label: 'Height', min: 40, max: 1200, step: 10, box: 'top', hint: 'Automatic: as tall as the text. With a height, the box is that tall and longer text scrolls inside.' },
+  summary: { label: 'Height', min: 40, max: 600, step: 10, box: 'top', hint: 'Automatic: as tall as the sentence. With a height, the box is that tall and longer text scrolls inside.' },
   button: { label: 'Height', min: 40, max: 400, step: 10, box: 'center', hint: 'Automatic: as tall as the button. With a height, the button sits in the middle of that space.' },
   form: { label: 'Height', min: 160, max: 1600, step: 20, box: 'top', hint: 'Automatic: as tall as all its fields. With a height, the form is that tall and scrolls inside.' },
   divider: { label: 'Space', min: 8, max: 300, step: 4, box: 'center', hint: 'Automatic: a thin gap. With a height, the line has that much space around it.' },

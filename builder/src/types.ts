@@ -3,7 +3,7 @@ import type { LinkDisplay } from './link-core'
 import type { FieldMap, TcRange, TimeChartConfig } from './timechart-core'
 /** How editing a value starts: a double-click (a single click opens the record) or one click. */
 export type EditClick = 'single' | 'double'
-export type BlockType = 'grid' | 'kanban' | 'gallery' | 'number' | 'bar' | 'text' | 'button' | 'divider' | 'calendar' | 'supersum' | 'review' | 'form' | 'timeline' | 'notes' | 'timechart'
+export type BlockType = 'grid' | 'kanban' | 'gallery' | 'number' | 'bar' | 'text' | 'button' | 'divider' | 'calendar' | 'supersum' | 'review' | 'form' | 'timeline' | 'notes' | 'timechart' | 'summary'
 export type Agg = 'count' | 'sum' | 'avg' | 'min' | 'max'
 
 /**
@@ -230,10 +230,13 @@ export interface TileConfig {
   color?: string             // colour of the number
   icon?: string              // an emoji shown beside the number
   colors?: SSColorRule[]     // colour the number by its value; the first rule that matches wins
+  statusDot?: boolean        // a small dot in the matching rule's colour, with what it means in words
   format?: 'number' | 'currency' | 'percent' | 'compact'
   decimals?: number
   prefix?: string
   suffix?: string
+  currency?: CurrencyChoice  // format 'currency': whose sign is shown (missing = the prefix, as before). 'auto' never adds two currencies
+  currencyField?: string     // 'auto': the field with each row's currency (default "Currency")
   goto?: { pageId: string; filter?: Filter }   // clicking the tile opens this page; the filter is applied to its blocks that have that field
 }
 
@@ -291,7 +294,7 @@ export interface BlockConfig {
   subtitleFields?: string[]  // kanban / gallery secondary lines
   agg?: Agg                  // number / bar
   field?: string             // number / bar: field to aggregate (not needed for count)
-  tile?: TileConfig          // number: caption, colour, icon, colour rules, click-through
+  tile?: TileConfig          // number: caption, colour, icon, colour rules, click-through. bar: how its numbers are written
   text?: string              // text / notes block body
   markdown?: boolean         // text block: the body is Markdown (headings, bold, lists, links). Missing = plain text (older apps)
   callout?: 'info' | 'warning' | 'success'   // text block: shown as a coloured callout box
@@ -301,6 +304,11 @@ export interface BlockConfig {
   supersum?: SuperSumConfig  // super sum block: a calculation across figures from one or more tables
   form?: FormConfig          // form block: people add records to the table
   review?: ReviewConfig      // record review block: a list of records from one or more tables on the left, the chosen record on the right
+  summary?: SummaryConfig    // summary block: a sentence written from real figures
+  drill?: DrillConfig        // chart, tile, super sum and grid: a click lists the rows behind that number, for the same dates
+  sources?: SourceTag[]      // where the numbers come from: small labels under the title
+  dateNote?: boolean | string // says under the title which date the element goes by: true = the names of its date fields, or your own words
+  emptyState?: string        // number and super sum: shown instead of the number while its tables have no rows, e.g. "Not connected yet"
   timechart?: TimeChartConfig // chart over time block: sales (or anything) from one or more tables over days, weeks and months (see timechart-core.ts)
 }
 
@@ -327,7 +335,7 @@ export type SSOp = '+' | '-' | '*' | '/'
 export type SSNode = { k: 'fig'; name: string } | { k: 'num'; value: number } | { k: 'group'; terms: SSTerm[] }
 /** One step of a point-and-click formula: an operator (not on the first step) and what it applies to. */
 export interface SSTerm { op?: SSOp; node: SSNode }
-export interface SSColorRule { op: 'lt' | 'lte' | 'gt' | 'gte' | 'eq' | 'neq'; value: number; color: string }
+export interface SSColorRule { op: 'lt' | 'lte' | 'gt' | 'gte' | 'eq' | 'neq'; value: number; color: string; label?: string /* said beside the status dot, e.g. "On target" */ }
 export interface SuperSumConfig {
   figures: SSFigure[]
   mode?: 'builder' | 'code'  // how the formula is written
@@ -342,9 +350,47 @@ export interface SuperSumConfig {
   fallback?: string          // shown when it cannot be worked out, e.g. dividing by zero (default —)
   color?: string             // colour of the number
   colors?: SSColorRule[]     // colour the number by its value; the first rule that matches wins
+  statusDot?: boolean        // a small dot in the matching rule's colour beside the number, with what it means in words
+  spark?: SparkConfig        // a tiny line of the same number over its last finished days, weeks or months (needs a date field)
   delta?: DeltaConfig        // the change against an earlier period, under the number (needs dates: BlockConfig.dateScope)
   currency?: CurrencyChoice  // format 'currency': the sign shown. Rows in two currencies are never added together: a warning shows instead
   currencyField?: string     // the field holding each row's currency (default "Currency")
+}
+
+/** A tile's small line: the last `points` finished days, weeks or months. */
+export interface SparkConfig { period?: 'day' | 'week' | 'month'; points?: number }
+
+// ---------- the rows behind a number ----------
+/** What a click on a point, a tile or a row lists: the rows of a table whose `dateField` falls in that period. */
+export interface DrillConfig {
+  connectionId?: string
+  tableId?: string
+  viewId?: string
+  dateField?: string         // which date decides whether a row belongs to the period (it is said on screen)
+  filters?: Filter[]
+  columns?: string[]         // the columns listed, in order (missing = the table's first ones)
+  limit?: number             // most rows listed (default 200, up to 1000)
+  match?: string             // a column here that must equal what was clicked: the line's name (a chart split into lines or currencies), or the same column of a grid's row
+  recordViewId?: string      // saved popup layout opened when a listed row is clicked
+  rowDate?: string           // grid: the row's own date column (missing = the grid's date field)
+  rowPeriod?: 'day' | 'week' | 'month'   // grid: how long one row covers (default day)
+}
+/** Where numbers come from. 'pending' = not connected yet: greyed. */
+export type SourceTag = string | { name: string; status?: 'pending' }
+
+// ---------- summary in words ----------
+/** One number a summary can speak about: a figure like a super sum's, and how it is written. */
+export interface SummaryFigure extends SSFigure {
+  format?: 'number' | 'currency' | 'percent' | 'compact'
+  decimals?: number
+  currency?: CurrencyChoice
+  currencyField?: string
+  goodWhen?: 'up' | 'down'   // colours the words for this number (missing = no colour)
+}
+export interface SummaryConfig {
+  figures: SummaryFigure[]
+  template?: string          // "Orders are {dir(orders)} {pct(orders)} on {before}." (see summary-core.ts)
+  against?: 'prev' | 'lastYear'   // what the changes are measured against (default prev)
 }
 
 // ---------- dates across a page ----------
@@ -355,6 +401,7 @@ export interface PageDateRange {
   from?: string; to?: string // YYYY-MM-DD, for default 'custom' (to = the last day, included)
   presets?: TcRange[]        // the choices offered (missing = the usual ones)
   compare?: 'none' | 'prev' | 'lastYear'   // what "previous" means for figures that read the comparison dates (default prev)
+  note?: string              // a line under the dates: how this page counts
 }
 /** Which dates an element shows. 'page' = the page's date range; 'fixed' = its own `range` (none set = every date); 'none' = never dated. */
 export interface DateScope {
@@ -453,6 +500,27 @@ export interface CalColor {
 /** Overrides applied to entries that match (later rules win). */
 export interface CalRule { field: string; op: FilterOp; value?: string; fill?: string; border?: string; text?: string }
 /** One table shown on the calendar. */
+/** A heat calendar: one number per day, coloured by how it compares with what is usual for that day. */
+export interface HeatConfig {
+  connectionId?: string
+  tableId?: string
+  viewId?: string
+  dateField?: string
+  valueField?: string
+  filters?: Filter[]
+  scale?: 'redGreen' | 'blueOrange'             // default redGreen; blueOrange can be told apart by colour-blind people
+  compare?: 'sameWeekday' | 'rolling' | 'fixed' // against the same weekday (default), every recent day, or fixed amounts
+  window?: number                               // how many weeks back "usual" looks (default 8)
+  min?: number; max?: number                    // compare 'fixed': the lowest and highest amounts of the scale
+  goodWhen?: 'up' | 'down'                      // 'down' turns the colours round, for costs (default up)
+  format?: 'currency' | 'number' | 'percent' | 'compact'
+  decimals?: number
+  currency?: CurrencyChoice
+  currencyField?: string
+  label?: string                                // the text in a day (default "{value}")
+  sublabel?: string                             // a smaller line, e.g. "{Orders Made} orders"
+  recordViewId?: string                         // saved popup layout opened when a day is clicked
+}
 export interface CalSource {
   id: string
   label: string                   // this calendar's name (a nickname only the builder can set); starts as the table's own name
@@ -488,6 +556,8 @@ export interface CalSource {
 }
 export interface CalendarConfig {
   sources: CalSource[]
+  mode?: 'entries' | 'heat'       // 'heat' = one number per day, coloured against what is usual (missing = entries, as before)
+  heat?: HeatConfig
   view?: 'month' | 'week' | 'agenda'
   weekStart?: 0 | 1               // 0 = Sunday, 1 = Monday (default)
   showWeekends?: boolean          // default true
@@ -629,4 +699,5 @@ export const BLOCK_LABELS: Record<BlockType, string> = {
   timeline: 'Timeline',
   notes: 'Editor notes',
   timechart: 'Chart over time',
+  summary: 'Summary in words',
 }

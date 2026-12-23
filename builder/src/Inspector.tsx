@@ -1,6 +1,10 @@
 import { useEffect, useState } from 'react'
 import { ActionsInspector, ButtonInspector } from './Actions'
 import { CalendarInspector } from './CalendarInspector'
+import { DrillInspector, EmptyStateControl } from './DrillInspector'
+import { DateNoteControl } from './DateNote'
+import { SourceTagsControl } from './SourceTags'
+import { SummaryInspector } from './SummaryInspector'
 import { FormInspector } from './FormInspector'
 import { ReviewInspector } from './ReviewInspector'
 import { pictureFieldOptions, PICTURE_LINK_HINT } from './record-core'
@@ -19,7 +23,7 @@ import { TimeChartInspector } from './TimeChartInspector'
 import type { FieldMap } from './timechart-core'
 import { GalleryInspector, KanbanInspector } from './KanbanInspector'
 import { TextInspector } from './TextInspector'
-import { TileInspector } from './TileInspector'
+import { TileInspector, TileMoney } from './TileInspector'
 import { GridInspector } from './GridInspector'
 import { HEIGHTS, heightOf, withFill, withHeight } from './height-core'
 import { RecordInspector } from './RecordView'
@@ -43,6 +47,8 @@ interface Props {
   onFieldMapChange?: (fm: FieldMap) => void
   /** The page has a date range its elements can follow. */
   pageHasRange?: boolean
+  /** Take this element out as text (to the clipboard) or as a file. */
+  onTake?: (how: 'copy' | 'file') => void
 }
 
 const AGGS: Agg[] = ['count', 'sum', 'avg', 'min', 'max']
@@ -59,7 +65,7 @@ export function Inspector(props: Props) {
   return <SettingsBoundary block={props.block}><KnownInspector {...props} block={normalizeBlock(props.block)} /></SettingsBoundary>
 }
 
-function KnownInspector({ block, tables, columns, views, siblings, pages, popupViews, onViewsChange, onChange, fieldMap, onFieldMapChange, pageHasRange = false }: Props) {
+function KnownInspector({ block, tables, columns, views, siblings, pages, popupViews, onViewsChange, onChange, fieldMap, onFieldMapChange, pageHasRange = false, onTake }: Props) {
   const c = block.config
   const [sample, setSample] = useState<NcRecord>()
   const [conns, setConns] = useState<ConnInfo[]>([])
@@ -118,6 +124,8 @@ function KnownInspector({ block, tables, columns, views, siblings, pages, popupV
         <CalendarInspector block={block} popupViews={popupViews} onChange={onChange} />
       ) : block.type === 'supersum' ? (
         <SuperSumInspector block={block} onChange={onChange} pageHasRange={pageHasRange} />
+      ) : block.type === 'summary' ? (
+        <SummaryInspector block={block} onChange={onChange} pageHasRange={pageHasRange} />
       ) : block.type === 'form' ? (
         <FormInspector block={block} columns={columns} blockTables={blockTables} conns={conns} onChange={onChange} />
       ) : block.type === 'review' ? (
@@ -227,9 +235,24 @@ function KnownInspector({ block, tables, columns, views, siblings, pages, popupV
                 <Select label="Field" value={c.field} opts={numeric.length ? numeric : names} onPick={(v) => setC({ field: v })} />
               )}
               {block.type === 'number' && <TileInspector block={block} columns={columns} pages={pages} onChange={onChange} />}
+              {block.type === 'bar' && <TileMoney block={block} columns={columns} onChange={onChange} />}
             </>
           )}
         </>
+      )}
+
+      {['number', 'supersum', 'summary'].includes(block.type) && <EmptyStateControl block={block} onChange={onChange} />}
+      {(['timechart', 'supersum'].includes(block.type) || (['number', 'grid'].includes(block.type) && block.tableId)) && <DrillInspector block={block} popupViews={popupViews} columns={columns} onChange={onChange} />}
+      <DateNoteControl block={block} onChange={onChange} />
+      {!['text', 'divider', 'button', 'notes'].includes(block.type) && <SourceTagsControl block={block} onChange={onChange} />}
+      {onTake && (
+        <details className="sect" data-take="">
+          <summary>Use this element somewhere else</summary>
+          <div className="stack">
+            <div className="frow"><button type="button" onClick={() => onTake('copy')}>Copy as text</button><button type="button" onClick={() => onTake('file')}>Save as a file</button></div>
+            <small className="hint">To put it on another page or in another app, open that page and choose “Page” → “Add from a file or text”. It holds no passwords and no rows.</small>
+          </div>
+        </details>
       )}
 
       <details className="sect" open={!!c.css}>

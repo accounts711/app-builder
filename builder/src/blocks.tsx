@@ -2,12 +2,15 @@ import { useContext } from 'react'
 import { heightPx } from './height-core'
 import type { KeyboardEvent } from 'react'
 import { aggregate, fmt, groupRows } from './data'
+import { rowsCurrency } from './supersum-dates-core'
 import type { EditApi } from './editing'
 import { GalleryBlock } from './GalleryBlock'
 import { GridBlock } from './GridBlock'
 import { KanbanBlock } from './KanbanBlock'
 import { Markdown } from './Markdown.tsx'   // the extension matters: markdown.ts (the reader) sits beside it on a case-blind disk
 import { NavCtx } from './navctx'
+import { StatusDot, StatusText } from './Spark'
+import { statusOf } from './spark-core'
 import { colorFor, formatResult } from './supersum-core'
 import type { Block, BlockConfig, ColumnMeta, NcRecord, TileConfig } from './types'
 import './css/theme.css'
@@ -19,6 +22,7 @@ interface Props {
   onOpen: (r: NcRecord) => void
   editing?: EditApi
   loading?: boolean          // the first load has not finished yet (number tiles show a placeholder instead of 0)
+  onDrill?: () => void       // number tiles: a click lists the rows behind the number (when no page opens instead)
   total?: number             // number tiles: the database counted the rows itself, so use this instead of counting what was loaded
 }
 
@@ -36,38 +40,45 @@ function TextBlock({ c }: { c: BlockConfig }) {
 /** The default line under a number: "count", "sum of Price"... exactly as before. */
 export const defaultCaption = (c: BlockConfig) => (c.agg ?? 'count') + (c.field && c.agg !== 'count' ? ` of ${c.field}` : '')
 /** The number as text: the old plain style unless the tile asks for a format, prefix or suffix. */
-export function tileText(v: number, t?: TileConfig): string {
+export function tileText(v: number, t?: TileConfig, sign?: string): string {
+  if (sign !== undefined) return formatResult(v, { ...t, prefix: sign })
   if (!t || (!t.format && t.decimals == null && !t.prefix && !t.suffix)) return fmt(v)
   return formatResult(v, t)
 }
 
-function NumberTile({ block, rows, loading, total }: { block: Block; rows: NcRecord[]; loading?: boolean; total?: number }) {
+function NumberTile({ block, rows, loading, total, onDrill }: { block: Block; rows: NcRecord[]; loading?: boolean; total?: number; onDrill?: () => void }) {
   const c = block.config
   const t = c.tile
   const nav = useContext(NavCtx)
   const v = total ?? aggregate(rows, c.agg ?? 'count', c.field)
   const color = t ? colorFor(v, t) : undefined
-  const canGo = !!(t?.goto?.pageId && nav.go)
-  const go = () => { if (canGo) nav.go!(t!.goto!.pageId, t!.goto!.filter) }
+  const toPage = !!(t?.goto?.pageId && nav.go), canGo = toPage || !!onDrill
+  const go = () => { if (toPage) nav.go!(t!.goto!.pageId, t!.goto!.filter); else onDrill?.() }
   const onKey = (e: KeyboardEvent) => { if (canGo && (e.key === 'Enter' || e.key === ' ')) { e.preventDefault(); go() } }
   const cls = 'stat tile' + (canGo ? ' go' : '')
   // Only the first load shows the placeholder: once there is a number, a reload keeps it on screen.
   const showSkel = loading && total === undefined && rows.length === 0
+  // money in two currencies is never added together: a warning takes the place of the number
+  const money = showSkel ? undefined : rowsCurrency(t, c.agg ?? 'count', c.field, rows), say = (n: number) => tileText(n, t, money?.sign)
+  const status = t?.statusDot && !showSkel && !money?.mixed ? statusOf(v, t.colors, say) : undefined
+  // not connected yet: said in words for as long as there is not a single row
+  const off = c.emptyState?.trim() && !loading && !rows.length && !total ? c.emptyState.trim() : ''
   return (
     <div className={cls} role={canGo ? 'button' : undefined} tabIndex={canGo ? 0 : undefined} onClick={canGo ? (e) => { e.stopPropagation(); go() } : undefined} onKeyDown={canGo ? onKey : undefined}
-      title={canGo ? 'Open the page for these' : undefined}>
+      title={toPage ? 'Open the page for these' : canGo ? 'See the rows behind this number' : undefined}>
       <div className="stat-row">
         {t?.icon && <span className="stat-icon" aria-hidden="true">{t.icon}</span>}
-        {showSkel ? <span className="stat-skel" aria-label="Loading" /> : <div className="stat-v" style={color ? { color } : undefined}>{tileText(v, t)}</div>}
+        {off ? <div className="stat-off">{off}</div> : showSkel ? <span className="stat-skel" aria-label="Loading" /> : money?.mixed ? <div className="ss-warn" role="status">⚠ {money.mixed}</div> : <div className="stat-v" style={color ? { color } : undefined}>{status && <StatusDot color={status.color} />}{say(v)}</div>}
       </div>
+      {status && !off && <StatusText text={status.text} />}
       <div className={'stat-l' + (t?.caption ? ' cap' : '')}>{t?.caption || defaultCaption(c)}</div>
     </div>
   )
 }
 
-export function BlockView({ block, rows, columns, onOpen, editing, loading, total }: Props) {
+export function BlockView({ block, rows, columns, onOpen, editing, loading, total, onDrill }: Props) {
   const c = block.config
-  if (block.type === 'calendar' || block.type === 'supersum' || block.type === 'review' || block.type === 'form' || block.type === 'timechart') return null // drawn by LiveBlock (they load their own tables)
+  if (block.type === 'calendar' || block.type === 'supersum' || block.type === 'review' || block.type === 'form' || block.type === 'timechart' || block.type === 'summary') return null // drawn by LiveBlock (they load their own tables)
   if (block.type === 'divider') return <hr className="divider" />
   if (block.type === 'text') return <TextBlock c={c} />
   if (block.type === 'notes') {
@@ -89,18 +100,21 @@ export function BlockView({ block, rows, columns, onOpen, editing, loading, tota
     case 'gallery':
       return <GalleryBlock block={block} rows={rows} columns={columns} onOpen={onOpen} editing={editing} />
     case 'number':
-      return <NumberTile block={block} rows={rows} loading={loading} total={total} />
+      return <NumberTile block={block} rows={rows} loading={loading} total={total} onDrill={onDrill} />
     case 'bar': {
       if (!c.groupBy) return <div className="empty">Choose a "group by" field →</div>
-      const data = [...groupRows(rows, c.groupBy)].map(([k, rs]) => [k, aggregate(rs, c.agg ?? 'count', c.field)] as const)
-      const max = Math.max(1, ...data.map((d) => d[1]))
+      const agg = c.agg ?? 'count'
+      const data = [...groupRows(rows, c.groupBy)].map(([k, rs]) => [k, aggregate(rs, agg, c.field), rowsCurrency(c.tile, agg, c.field, rs)] as const)
+      const max = Math.max(1, ...data.filter((d) => !d[2]?.mixed).map((d) => d[1]))
+      const signs = new Set(data.flatMap((d) => (d[2]?.sign ? [d[2].sign] : [])))
       return (
-        <div className={'bars' + (heightPx(block) ? ' fixed-h' : '')} style={heightPx(block) ? { height: heightPx(block) } : undefined}>
-          {data.map(([k, v]) => (
+        <div className={'bars' + (c.tile ? ' money' : '') + (heightPx(block) ? ' fixed-h' : '')} style={heightPx(block) ? { height: heightPx(block) } : undefined}>
+          {signs.size > 1 && <div className="dr-note">These bars are in different currencies: compare only the lengths of bars with the same sign.</div>}
+          {data.map(([k, v, money]) => (money?.mixed ? <div className="bar-row" key={k}><span className="bar-k">{k}</span><div className="ss-warn" role="status">⚠ {money.mixed}</div></div> :
             <div className="bar-row" key={k}>
               <span className="bar-k">{k}</span>
               <div className="bar-t"><div className="bar-f" style={{ width: `${(v / max) * 100}%` }} /></div>
-              <span className="bar-v">{fmt(v)}</span>
+              <span className="bar-v">{tileText(v, c.tile, money?.sign)}</span>
             </div>
           ))}
         </div>

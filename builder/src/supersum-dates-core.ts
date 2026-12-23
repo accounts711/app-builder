@@ -169,6 +169,25 @@ export function currenciesIn(cfg: SuperSumConfig, rows: Record<string, Row[] | u
   return [...out]
 }
 
+/** The same for a plain Number tile or one bar: a single summary of some rows. */
+export function rowsCurrency(t: { format?: string; currency?: SuperSumConfig['currency']; currencyField?: string } | undefined, agg: SSFigure['agg'], field: string | undefined, rows: Row[]): TileCurrency | undefined {
+  if (!t || agg === 'count' || agg === 'distinct') return undefined
+  return tileCurrency({ format: t.format as SuperSumConfig['format'], currency: t.currency, currencyField: t.currencyField, mode: 'code', code: 'n', figures: [{ id: 'n', name: 'n', tableId: '-', agg, field }] }, { n: rows })
+}
+/** For the editor: money added up with no currency chosen, from rows that name more than one. (What people see stays as it was saved.) */
+export function currencyWarning(cfg: SuperSumConfig, rows: Record<string, Row[] | undefined>): string | undefined {
+  if (cfg.currency) return undefined
+  const names = currenciesIn(cfg, rows).map((c) => signOf(c).trim())
+  return names.length > 1 ? `This adds up ${names.slice(0, -1).join(', ')} and ${names[names.length - 1]} as if they were the same money. In the settings, choose Money as the format and “The currency of the rows” as the currency, or filter to one currency.` : undefined
+}
+
+/** The same warning for a Number tile (one group of rows) or a bar chart (a group for each bar). */
+export function rowsWarning(t: { currency?: SuperSumConfig['currency']; currencyField?: string } | undefined, agg: SSFigure['agg'], field: string | undefined, groups: Row[][]): string | undefined {
+  if (agg === 'count' || agg === 'distinct' || !field) return undefined
+  for (const rows of groups) { const w = currencyWarning({ currency: t?.currency, currencyField: t?.currencyField, mode: 'code', code: 'n', figures: [{ id: 'n', name: 'n', tableId: '-', agg, field }] }, { n: rows }); if (w) return w }
+  return undefined
+}
+
 export interface TileCurrency { sign: string; mixed?: string; none?: boolean }
 const signOf = (code: string) => currencySign(code) ?? `${code} `
 /**

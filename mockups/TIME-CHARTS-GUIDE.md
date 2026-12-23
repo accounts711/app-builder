@@ -840,6 +840,8 @@ On the page (`pages[].dateRange`):
 | `presets` | the choices in the bar, in order |
 | `compare` | what tiles compare with when they don't say themselves: `prev`, `lastYear`, `none` |
 
+| `note` | a line under the dates saying how the page counts, in your own words. “Write the usual rules” in the panel fills in a start |
+
 The choice is kept in the page address, so a link opens on the same dates. Each element says whether it follows it, in `config.dateScope`:
 
 ```json
@@ -848,6 +850,14 @@ The choice is kept in the page address, so a link opens on the same dates. Each 
 
 - `mode`: `page` follows the page. `fixed` keeps its own dates. `none` ignores dates. **Missing = as before: it does not follow.** Write `"mode": "page"` on every element that should.
 - `field`: the date column the range is applied to. A chart uses it for tables with no `dateField` of their own. With `measures` it is used even while the page has no date range.
+
+### Say which date counts
+
+An order has the day it was placed and the day the class is on. **Any element that goes by the day of an event must say so on screen.** Use `config.dateNote`:
+
+- `true`: the app names the date column under the title: “By the date in “Class Date””. With two dates it says what each is for.
+- Text: your own words instead, such as `"Counted on the day the order was made"`. Best for a results table, whose own date column only says which day a row is for.
+- Missing: nothing is said, as before. New elements on a page with dates get `true`. “Say on every element which date counts” in the page's **Dates** menu adds it to all of them at once.
 
 ### Changes on Super sum tiles
 
@@ -888,7 +898,7 @@ Use this when the table is already a results table (one row per day or week) or 
 |---|---|
 | `sources[].dateField` | the date column. Needed for a table that isn't in “Matching fields”; wins over the matched Sale date when both are there |
 | `sources[].filters` | only matching rows are read from the database (same shape as every other filter in the app). Prefer this to `departments`, which reads everything and leaves rows out afterwards |
-| `measures[]` | 1 to 6 numbers, a line each. `id`, `label`, `agg` (`sum`, `avg`, `count`), `field` (column name) or `common` (a “Matching fields” key), `format` (`currency`, `number`, `percent`, `hours`, `compact`), `decimals` (0 to 4), `axis`, `color` (`#rrggbb`) |
+| `measures[]` | up to 6 numbers, a line each. `id`, `label`, `agg` (`sum`, `avg`, `count`), `field` (column name) or `common` (a “Matching fields” key), `format` (`currency`, `number`, `percent`, `hours`, `compact`), `decimals` (0 to 4), `axis`, `color` (`#rrggbb`) |
 | `measures[].currency` | `auto` (the default for money: read from each row's `Currency` column, or the one named in `currencyField`), `EUR`, `GBP`, `USD`. With `auto`, two currencies in the rows give two lines, never one sum |
 | `measures[].axis` | missing = left, or right when its unit differs from the first number's. Set `right` by hand for a small number next to a big one in the same unit. Three kinds of unit don't fit two scales, so each number gets a small chart |
 | `headline` | the big number: `show`, `measure` (an id from `measures`), `agg` (`avg` = average per finished period, leaving out weeks or months the range cuts short; for a number that is itself an average it is the average over the whole range), `label`. Several numbers: hidden unless `measure` is set |
@@ -904,6 +914,109 @@ A tick-box column counts 1 for each ticked row. Charts on a page that read the s
 ### Lists
 
 A money column can say its currency: `"format": "currency", "currency": "auto"` reads each row's `Currency` column (or `currencyField`); `"currency": "GBP"` fixes it. A date column can be written `"dateLook": "week"` (“w/c 14 Dec”) or `"day"`. Lists ask the database only for the columns they show.
+
+### Numbers worked out from other numbers, targets, rolling averages
+
+```json
+"measures": [
+  { "id": "wages", "field": "Wages", "agg": "sum", "hidden": true },
+  { "id": "sales", "field": "Sales", "agg": "sum", "hidden": true },
+  { "id": "share", "label": "Wages as % of sales", "expr": "pct(wages, sales)", "format": "percent", "goodWhen": "down",
+    "smooth": { "type": "movingAverage", "window": 7 } },
+  { "id": "till", "placeholder": { "label": "Card till", "note": "not connected yet" } }
+],
+"targets": [{ "measure": "share", "value": 30, "label": "Target 30%", "style": "dashed" }]
+```
+
+| Key | What it does |
+|---|---|
+| `measures[].expr` | a formula of the other numbers' `id`s, with the functions of a Super sum (`div`, `pct`, `coalesce`, `round`, `if`…). Worked out from each period's totals. Nothing to divide by leaves a gap. It can use another formula, but not itself, and never mixes currencies |
+| `measures[].hidden` | `true`: only feeds a formula, not drawn. Up to 6 numbers are drawn, 14 in all |
+| `measures[].goodWhen` | `up` or `down` for this number's changes; missing = the chart's |
+| `measures[].smooth` | a rolling average over `window` points (2 to 60): drawn solid, with the numbers themselves faint behind it. It counts **points**, so 7 is a week only on a chart by day. It stops at the last finished period. A formula is smoothed from its totals, not by averaging percentages |
+| `measures[].placeholder` | a source that isn't connected yet: greyed in the legend with its note, draws nothing |
+| `targets[]` | up to 6 lines at a value: `value`, `label`, `measure` (missing = the first number drawn), `style` (`dashed`, `dotted`, `solid`), `color`. Shown with “Amounts” |
+
+### More on a tile (Super sum)
+
+| Key | What it does |
+|---|---|
+| `supersum.colors[]` | as before, and each rule can say what it means: `{ "op": "lte", "value": 30, "color": "green", "label": "On target" }`. The first rule that fits wins. `amber` works as a colour |
+| `supersum.statusDot` | `true`: a dot beside the number in the rule's colour, with its `label` in words underneath (without one: “at most 30%”). Also on a Number tile, as `tile.statusDot` |
+| `supersum.spark` | `{ "period": "day", "points": 14 }`: a small line of the same number over the last finished days, weeks or months (2 to 60). Needs a date field. Not drawn for rows in two currencies |
+
+**A missing figure in a sum:** a figure whose table has no matching rows counts as 0 in `a + b`. A figure that can't be read at all (no table chosen yet, or an average of no rows) makes the whole result a dash. Write `coalesce(a, 0) + b` when that figure should count as 0.
+
+**A plain Number tile or a bar chart** writes money with `tile`: `{ "format": "currency", "currency": "auto", "decimals": 0 }` (and `currencyField` when the column isn't called `Currency`). With `auto` a tile, or a single bar, whose rows are in two currencies shows a warning in place of the number. Without `currency` it looks as before, but the editor warns whoever builds the page when euros and pounds are being added up.
+
+### On any element: sources, “not connected yet”, and the rows behind a number
+
+These sit in `config`, beside `supersum`, `timechart` and so on:
+
+```json
+"sources": ["Ticket shop", "Ads account", { "name": "Card till", "status": "pending" }],
+"emptyState": "Not connected yet",
+"drill": {
+  "tableId": "ORDERS_TABLE", "dateField": "Order Placed At",
+  "filters": [{ "field": "Order Status", "op": "neq", "value": "refunded" }],
+  "columns": ["Order ID", "Order Placed At", "Customer Paid", "Platform"], "limit": 200
+}
+```
+
+- `sources`: small labels under the title. `pending` ones are greyed and say “not connected yet”. They are only words.
+- `emptyState` (Number, Super sum, Summary): shown in place of 0 or a dash while no figure has any rows.
+- `drill` (chart, Super sum, Number, grid): a click opens a side panel with the rows of `tableId` for the same dates, read at that moment. The panel says which date decides (“by the date in Order Placed At”), so pick the date your sales are counted on. `limit` is 200 unless set, 1000 at most, newest first.
+  - `match`: a column that must equal what was clicked: the name of the line on a split chart, or the same column of the clicked row in a grid.
+  - Grid only: `rowDate` (the row's own date column; missing = the grid's `dateScope.field`) and `rowPeriod` (`day`, `week`, `month`; missing = a week when that column is written “w/c”, otherwise a day).
+  - `recordViewId`: a saved popup layout for a click on a listed row. `connectionId`, `viewId`: as everywhere.
+  - **Everyone who can open the page can read the drill's table**, like any table an element shows.
+
+### Heat calendar
+
+```json
+{ "type": "calendar", "title": "Good and quiet days", "config": { "calendar": {
+  "sources": [], "mode": "heat",
+  "heat": { "tableId": "TABLE_ID", "dateField": "Period Start", "valueField": "Sales",
+            "filters": [{ "field": "Shop", "op": "eq", "value": "North" }],
+            "scale": "redGreen", "compare": "sameWeekday", "window": 8,
+            "format": "currency", "currency": "auto", "label": "{value}", "sublabel": "{Orders} orders" } } } }
+```
+
+- `compare`: `sameWeekday` (the middle value of the same weekday over the last `window` weeks), `rolling` (of every day in those weeks) or `fixed` (`min` and `max`, cut into five equal steps).
+- Five steps: under 60% of usual, under 85%, about usual, over 115%, over 140%. A day needs at least 3 earlier days to compare with. Each day also has a mark (▼▼ ▼ = ▲ ▲▲) and its number, so colour is never the only sign. `scale: "blueOrange"` is easier for colour-blind people. `goodWhen: "down"` turns the colours round, for costs.
+- Today is grey until it is finished. Rows in two currencies are refused: filter to one.
+- `label` and `sublabel` take `{value}`, `{usual}`, `{change}` and any column. `recordViewId`: the saved popup layout a click opens.
+- People turn the months themselves. With `dateScope` `"mode": "page"` it opens on the month where the page's dates end.
+
+### Summary in words
+
+```json
+{ "type": "summary", "title": "In short", "config": {
+  "dateScope": { "mode": "page", "field": "Period Start" },
+  "summary": {
+    "figures": [
+      { "id": "o", "name": "orders", "tableId": "TABLE_ID", "agg": "sum", "field": "Orders", "goodWhen": "up" },
+      { "id": "a", "name": "ads", "tableId": "TABLE_ID", "agg": "sum", "field": "Ad Spend", "format": "currency", "currency": "auto" }],
+    "template": "Orders are {dir(orders)} {pct(orders)} on {before} while ad spend is {dir(ads)} {pct(ads)}." } } }
+```
+
+Figures are the same as a Super sum's, plus `format`, `decimals`, `currency`, `goodWhen`. The app does the arithmetic with the same rules as the tiles (no AI writes it), so the sentence always agrees with the numbers beside it. `against`: `prev` or `lastYear`.
+
+| Mark | Becomes |
+|---|---|
+| `{orders}` | the number |
+| `{prev(orders)}` | the number in the earlier days |
+| `{dir(orders)}` | up, down or flat. Your own words: `{dir(orders, grew, fell, held steady)}` |
+| `{pct(orders)}`, `{change(orders)}` | how much it changed, without a sign. Left out right after its own “flat” |
+| `{before}`, `{dates}` | “the 7 days before”, and the dates shown |
+
+### Pages and elements as text
+
+In Edit, **📄 Page** copies or saves the page, and **Use this element somewhere else** does the same for one element. **Add from a file or text** puts either into any app. It also takes plain JSON written by hand: a page `{ "name": "…", "blocks": [ … ] }` or one element `{ "type": "…", "title": "…", "config": { … } }`. Ids are made new, tables are matched by name, broken settings are repaired, and nothing already there is changed.
+
+**Duplicate this page…** makes the page for another department: it swaps one filter value in every element, figure, chart, drill and heat calendar, and in filter code. Fixed currencies are not changed, so prefer `"currency": "auto"`.
+
+In a text with Markdown on, `==a pill==` draws a pill, and `==green: On track==` a coloured one (`green`, `amber`, `red`, `blue`).
 
 ### Mistakes are refused on saving
 

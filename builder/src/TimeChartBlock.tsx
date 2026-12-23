@@ -2,12 +2,15 @@
 // year to compare. The maths is in timechart-core.ts (buildChart); this file loads the rows, keeps them live, and draws the
 // model like the approved mockup's staff card: headline, summary, quick controls, a legend in words, an SVG chart with one
 // tooltip per period (mouse and keyboard), small multiples, "Show as table", notes and "Based on…".
+import { drillReady } from './drill-core'
+import type { DrillAt } from './drill-core'
+import { DrillPanel } from './DrillPanel'
 import { heightPx } from './height-core'
 import { memo, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import type { FocusEvent as ReactFocusEvent, KeyboardEvent as ReactKeyboardEvent, MouseEvent as ReactMouseEvent, ReactNode, RefObject } from 'react'
 import './css/charts.css'
 import { startLive } from './live'
-import { buildChart, cleanFieldMap, darkColor, fitPeriod, fmtAxis, niceTicks, pairScales, periodOptions, pointLabel, rangeOf, tcConfig, tooltipOf, unitFor, withScopeDate, yMaxFor, yMinFor } from './timechart-core'
+import { buildChart, cleanFieldMap, darkColor, fitPeriod, fmtAxis, fmtVal, niceTicks, pairScales, periodOptions, pointLabel, rangeOf, tcConfig, tooltipOf, unitFor, withScopeDate, yMaxFor, yMinFor } from './timechart-core'
 import type { ChartModel, FieldMap, TcCompareStyle, TcLine, TcPeriod, TcCompare, TimeChartConfig, ViewerState } from './timechart-core'
 import { FieldMapCtx } from './timechart-ctx'
 import { scopeSel, windowOf } from './daterange-core'
@@ -133,10 +136,12 @@ const ChartSvg = memo(function ChartSvg({ model, keys, W, small, view, yTop, yBo
   const Ls = keys.map((k) => lineOf(model, k)).filter((L): L is TcLine => !!L && !(L.isTotal && type !== 'line'))
   const multi = model.lines.length > 1, named = type === 'line' && !small && multi && W >= 560, short = type === 'line' && !small && multi && !named && W >= 300
   // end labels: the name and the last value ("so far" when that period isn't over); a narrow chart uses the first word of the name
-  const lastIdx = (L: TcLine) => { for (let i = n - 1; i >= 0; i--) if (L.cur[i] != null) return i; return -1 }
+  // (a line drawn as a rolling average is labelled with that average, at the last finished period it has)
+  const lineOfL = (L: TcLine) => L.roll ?? L.cur
+  const lastIdx = (L: TcLine) => { const v = lineOfL(L); for (let i = n - 1; i >= 0; i--) if (v[i] != null) return i; return -1 }
   const endName = (L: TcLine) => (named ? L.name + ' ' : short ? L.name.split(' ')[0] + ' ' : '')
   const soFar = (i: number) => (i >= 0 && i === model.partialIdx && model.showAs !== 'share' && cfg.partial === 'mark' ? ' so far' : '')
-  const endText = (L: TcLine) => { const i = lastIdx(L); return endName(L) + fmtAxis(i < 0 ? 0 : L.cur[i] ?? 0, unitFor(model, L)) + soFar(i) }
+  const endText = (L: TcLine) => { const i = lastIdx(L), u = unitFor(model, L); return endName(L) + (u.ratio ? fmtVal : fmtAxis)(i < 0 ? 0 : lineOfL(L)[i] ?? 0, u) + soFar(i) }
   const endW = named || short ? Math.min(named ? 190 : 130, Math.max(0, ...Ls.map((L) => endText(L).length)) * 6.6 + 20) : (small ? 46 : 58) + (Ls.some((L) => soFar(lastIdx(L))) ? 40 : 0)
   const H = fixedH ? (small ? Math.max(120, Math.round(fixedH / 2)) : fixedH) : small ? 170 : Math.round(Math.min(340, Math.max(240, W * 0.34)))
   // two scales: the right-hand one sits between the drawing and the names of the lines, and each has its name above it
@@ -176,6 +181,17 @@ const ChartSvg = memo(function ChartSvg({ model, keys, W, small, view, yTop, yBo
   const lw = Math.max(0, ...model.labels.map((l) => l.length)) * 6.4 + 14, maxL = Math.max(2, Math.floor(pw / lw)), step = Math.ceil(n / maxL)
   for (let i = 0; i < n; i += step) grid.push(<text key={'x' + i} x={X(i).toFixed(1)} y={H - 7} textAnchor="middle">{model.labels[i]}</text>)
 
+  // targets: a line right across at its value, named at the left, just above it. Neutral ink, so it is never taken for a line of data
+  const marks: ReactNode[] = []
+  if (type !== 'table') for (const [j, t] of model.targets.entries()) {
+    if (t.line !== undefined && !Ls.some((L) => L.key === t.line)) continue
+    const y = (ax && t.right ? YR : Y)(t.value), tl = t.text.length > Math.floor(pw / 6.6) ? t.text.slice(0, Math.max(3, Math.floor(pw / 6.6) - 1)) + '…' : t.text
+    marks.push(<g key={'t' + j} className="tgt">
+      <line className={'tgl ' + t.style} x1={m.l} x2={W - m.r} y1={y.toFixed(1)} y2={y.toFixed(1)} style={t.color ? { stroke: col(t.color) } : undefined} />
+      <text x={m.l + 4} y={(y - 5 < m.t ? y + 13 : y - 5).toFixed(1)}>{tl}</text>
+    </g>)
+  }
+
   // the points: one Tab stop per chart (the point last reached with the arrow keys, else the latest point of the focused or
   // first line); the arrow keys move between them
   const hasPt = (L: TcLine, i: number) => (type === 'stacked' ? !!L.cur[i] : L.cur[i] != null)
@@ -211,7 +227,7 @@ const ChartSvg = memo(function ChartSvg({ model, keys, W, small, view, yTop, yBo
   if (type === 'line') {
     const endList: { L: TcLine; x: number; y: number; v: number; ly: number }[] = []
     for (const L of Ls) {
-      const k = L.key, v = L.cur, o = on(L), c = col(L.color), Y = yOf(L)
+      const k = L.key, v = L.cur, o = on(L), c = col(L.color), Y = yOf(L), raw = L.roll ? ' raw' : ''
       if (cmpOn(L)) cm.forEach((x) => {
         const d = pathD(L.cmp[cm.indexOf(x)], X, Y, 0, n - 1)
         if (d) body.push(<path key={`c${k}${x.kind}`} className={`ln ${x.style}${o}${hc(k, x.kind)}`} d={d} stroke={c} data-sp={k} data-kind={x.kind} />,
@@ -220,17 +236,18 @@ const ChartSvg = memo(function ChartSvg({ model, keys, W, small, view, yTop, yBo
       const last = lastIdx(L)
       const short = pIdx > 0 ? pIdx : eIdx, solidTo = short > 0 && short === last ? short - 1 : n - 1, solidFrom = cIdx === 0 && v[0] != null && v[1] != null ? 1 : 0
       const d = pathD(v, X, Y, solidFrom, solidTo)
-      const seg = (j: number) => <path key={`s${k}${j}`} className={`ln part${o}${hc(k, 'cur')}`} d={`M${X(j - 1).toFixed(1)} ${Y(v[j - 1] as number).toFixed(1)}L${X(j).toFixed(1)} ${Y(v[j] as number).toFixed(1)}`} stroke={c} data-sp={k} data-kind="cur" />
-      if (d) body.push(<path key={`l${k}`} className={`ln${o}${hc(k, 'cur')}`} d={d} stroke={c} data-sp={k} data-kind="cur" />, <path key={`lh${k}`} className={`hit${o}${hc(k, 'cur')}`} d={d} data-sp={k} data-kind="cur" />)
+      const seg = (j: number) => <path key={`s${k}${j}`} className={`ln part${raw}${o}${hc(k, 'cur')}`} d={`M${X(j - 1).toFixed(1)} ${Y(v[j - 1] as number).toFixed(1)}L${X(j).toFixed(1)} ${Y(v[j] as number).toFixed(1)}`} stroke={c} data-sp={k} data-kind="cur" />
+      if (d) body.push(<path key={`l${k}`} className={`ln${raw}${o}${hc(k, 'cur')}`} d={d} stroke={c} data-sp={k} data-kind="cur" />, <path key={`lh${k}`} className={`hit${o}${hc(k, 'cur')}`} d={d} data-sp={k} data-kind="cur" />)
       // dotted: the unfinished last period, and the cut-short first one (once, when they are the same segment)
       const parts = new Set<number>()
       if (solidTo < last && v[short - 1] != null && v[short] != null) parts.add(short)
       if (solidFrom === 1) parts.add(1)
       for (const j of parts) body.push(seg(j))
+      if (L.roll) body.push(<path key={`r${k}`} className={`ln${o}${hc(k, 'cur')}`} d={pathD(L.roll, X, Y, 0, n - 1)} stroke={c} data-sp={k} data-kind="cur" />)
       for (let i = 0; i < n; i++) {
         const vi = v[i]
         if (vi == null) continue
-        const hollow = i === pIdx || i === cIdx || i === eIdx, visible = (n <= 16 && Ls.length <= 3) || i === last || hollow
+        const hollow = i === pIdx || i === cIdx || i === eIdx, visible = !L.roll && ((n <= 16 && Ls.length <= 3) || i === last || hollow)
         const cx = X(i), cy = Y(vi)
         pos.set(k + ':' + i, { cx, cy })
         pts.push(<circle key={`p${k}:${i}`} className={`pt${visible ? '' : ' hid'}${o}${hc(k, 'cur')}`} cx={cx.toFixed(1)} cy={cy.toFixed(1)} r={small ? 2.8 : 3.4}
@@ -239,7 +256,7 @@ const ChartSvg = memo(function ChartSvg({ model, keys, W, small, view, yTop, yBo
       // the end label, unless the last point is an unfinished period that has hardly started (under a tenth of it gone)
       const ls = model.slots[last], tiny = last >= 0 && last === model.partialIdx && !cfg.cumulative && (ls.cut - ls.a) / (ls.b - ls.a) < 0.1
       tag(L, (i) => (v[i] == null ? undefined : { x: X(i), y: Y(v[i] as number) }))
-      if (last >= 0 && !tiny && !noEnds) endList.push({ L, x: X(last), y: Y(v[last] as number), v: v[last] as number, ly: 0 })
+      if (last >= 0 && !tiny && !noEnds) endList.push({ L, x: X(last), y: Y(lineOfL(L)[last] as number), v: lineOfL(L)[last] as number, ly: 0 })
     }
     // more than 6 lines: only the focused one, the total and the top 3 get labels; then nudge labels apart so they never overlap
     let shown = endList
@@ -279,7 +296,7 @@ const ChartSvg = memo(function ChartSvg({ model, keys, W, small, view, yTop, yBo
           const part = i === pIdx || i === cIdx || i === eIdx, h = Math.max(v !== 0 ? 1 : 0, Math.abs(Y(0) - Y(v))), x = x0 + j * bw + 0.5, y = v < 0 ? Y(0) : Y(0) - h, w = Math.max(1, bw - 1.5)
           pos.set(k + ':' + i, { x, y, w, h })
           pts.push(<rect key={`p${k}:${i}`} className={`pt${o}${hc(k, 'cur')}`} x={x.toFixed(1)} y={y.toFixed(1)} width={w.toFixed(1)} height={h.toFixed(1)} rx={bw > 8 ? 2 : 0} fill={c}
-            fillOpacity={part ? 0.45 : undefined} stroke={part ? c : undefined} strokeWidth={part ? 1.3 : undefined} strokeDasharray={part ? '2 2' : undefined}  {...ptProps(k, i)} />)
+            fillOpacity={L.roll ? 0.3 : part ? 0.45 : undefined} stroke={part ? c : undefined} strokeWidth={part ? 1.3 : undefined} strokeDasharray={part ? '2 2' : undefined}  {...ptProps(k, i)} />)
           if (labels) {
             const cx = (x0 + j * bw + bw / 2).toFixed(1)
             ends.push(<text key={`v${k}${i}`} className={`vl${hc(k, 'cur')}`} x={cx} y={(Math.min(Y(v), Y(0)) - 5).toFixed(1)} textAnchor="middle" data-sp={k} data-kind="cur">{fmtAxis(v, uOf(L))}</text>)
@@ -289,6 +306,7 @@ const ChartSvg = memo(function ChartSvg({ model, keys, W, small, view, yTop, yBo
         j++
       }
     }
+    for (const L of Ls) if (L.roll) marks.push(<path key={'r' + L.key} className={`ln${on(L)}${hc(L.key, 'cur')}`} d={pathD(L.roll, X, yOf(L), 0, n - 1)} stroke={col(L.color)} />)
     for (const L of Ls) tag(L, (i) => { const b = pos.get(L.key + ':' + i); return b && 'w' in b ? { x: b.x + b.w / 2, y: b.y - (labels ? 13 : 0) } : undefined })
   } else if (type === 'stacked') {
     const gw = band * 0.7
@@ -314,7 +332,7 @@ const ChartSvg = memo(function ChartSvg({ model, keys, W, small, view, yTop, yBo
     <svg className={'tcs' + (hasFocus ? ' has-focus' : '') + (hl ? ' fading' : '')} viewBox={`0 0 ${W} ${H}`} width={W} height={H} role="group" aria-label={label}
       data-ml={m.l} data-pw={pw} data-n={n} data-type={type} data-w={W} data-sps={Ls.map((L) => L.key).join(',')} data-panel={panel}>
       <line className="guide" x1={guideX ?? 0} x2={guideX ?? 0} y1={m.t} y2={m.t + ph} visibility={guideX == null ? 'hidden' : 'visible'} />
-      {grid}{body}{pts}{tags}{ends}{ringEl}
+      {grid}{body}{pts}{marks}{tags}{ends}{ringEl}
     </svg>
   )
 })
@@ -353,6 +371,7 @@ function Tip({ model, keys, i, hl, dark }: { model: ChartModel; keys: string[]; 
       {t.single ? t.rows.slice(0, 1).map((r) => (
         <div key={r.key}>
           <div className="tt-r"><Sample style="solid" color={col(r.color)} bars={bars} /><span>{r.name}: <b>{r.value}</b>{r.raw}{r.delta && <Change d={r.delta} />}</span></div>
+          {r.roll && <div className="tt-r sub"><span>{r.roll.name.charAt(0).toUpperCase() + r.roll.name.slice(1)}: {r.roll.value}</span></div>}
           {r.cmps.map((c, ci) => (
             <div key={ci} className="tt-r sub"><Sample style={c.style} color={col(r.color)} bars={bars} />
               <span>{c.name}: {c.value}{c.change.text && <> · <b className={'chg ' + chg(c.change.dir)}>{c.change.text}</b></>}</span></div>
@@ -361,6 +380,7 @@ function Tip({ model, keys, i, hl, dark }: { model: ChartModel; keys: string[]; 
       )) : t.rows.map((r) => (
         <div key={r.key} className={'tt-r' + (r.on ? ' on' : '') + (r.isTotal ? ' tot' : '')}><Sample style="solid" color={col(r.color)} bars={bars} />
           <span><span className="nm">{r.name}</span> <b>{r.value}</b>{r.raw}{r.delta && <Change d={r.delta} />}
+            {r.roll && <> · {r.roll.name} {r.roll.value}</>}
             {r.cmps.map((c, ci) => <span key={ci}> · {c.name} {c.value}{c.change.text && <> · <b className={'chg ' + chg(c.change.dir)}>{c.change.text}</b></>}</span>)}</span>
         </div>
       ))}
@@ -375,7 +395,7 @@ interface SrcData { key: string; base: string; from?: string; to?: string; rows?
 interface TipState { panel: string; i: number; gx: number; keys: string[]; hl?: string }
 
 /** A "Chart over time" on a page. The field map comes from FieldMapCtx (or the `fieldMap` prop). */
-export function TimeChartBlock({ block, fieldMap: fmProp }: { block: Block; fieldMap?: FieldMap }) {
+export function TimeChartBlock({ block, fieldMap: fmProp, editor }: { block: Block; fieldMap?: FieldMap; editor?: boolean }) {
   const ctxMap = useContext(FieldMapCtx)
   const rawCfg = (block.config as { timechart?: TimeChartConfig }).timechart
   const cfgKey = JSON.stringify(rawCfg ?? null)
@@ -586,11 +606,22 @@ export function TimeChartBlock({ block, fieldMap: fmProp }: { block: Block; fiel
     } else if (el.matches('[data-hl-kind]')) setHl({ sp: null, kind: (el as HTMLElement).dataset.hlKind ?? null })
   }
   const onBlur = () => { setTip(null); setHl(null); setRing(null) }
+  // a click on a point lists the rows behind it (never in the editor, where a click picks the element)
+  const drillCfg = block.config.drill, canDrill = !editor && drillReady(drillCfg) && !model.cats && model.state === 'ready'
+  const [drill, setDrill] = useState<DrillAt>()
+  const openDrill = (i: number, k?: string) => {
+    const s = model.slots[i]
+    if (!canDrill || !s || s.future) return
+    const L = k ? lineOf(model, k) : undefined, one = drillCfg?.match && L?.drill !== undefined ? L : undefined
+    setTip(null)
+    setDrill({ title: [block.title || 'Rows', one?.name, tooltipOf(model, [], i).head].filter(Boolean).join(' · '), start: s.a, end: s.b, ...(one ? { value: one.blank ? '' : one.drill } : {}) })
+  }
   // arrow keys inside a chart: Left/Right along a line, Up/Down between lines, Home/End to the first/last point
   const onKeyDown = (e: ReactKeyboardEvent) => {
     if (e.key === 'Escape') { setTip(null); return }
     const el = e.target as SVGElement
     if (!el.matches?.('[data-pt]') || !el.ownerSVGElement) return
+    if (canDrill && (e.key === 'Enter' || e.key === ' ')) { e.preventDefault(); openDrill(+(el.dataset.i ?? 0), el.dataset.sp); return }
     const svg = el.ownerSVGElement
     const all = [...svg.querySelectorAll<SVGElement>('[data-pt]')], sps = [...new Set(all.map((p) => p.dataset.sp ?? ''))]
     const row = (sp: string) => all.filter((p) => p.dataset.sp === sp).sort((a, b) => +(a.dataset.i ?? 0) - +(b.dataset.i ?? 0))
@@ -616,7 +647,11 @@ export function TimeChartBlock({ block, fieldMap: fmProp }: { block: Block; fiel
   const onClick = (e: ReactMouseEvent) => {
     // clicking a line in an overlapping chart focuses that department (a point itself shows its tooltip instead)
     const el = (e.target as Element).closest?.('svg.tcs [data-sp]:not([data-pt])') as SVGElement | null
-    if (el && model.lines.length > 1 && !model.multiples) { const L = lineOf(model, el.dataset.sp ?? ''); if (L) setFocus(L.name) }
+    if (el && model.lines.length > 1 && !model.multiples) { const L = lineOf(model, el.dataset.sp ?? ''); if (L) setFocus(L.name); return }
+    if (!canDrill || showTable) return
+    const svg = (e.target as Element).closest?.('svg.tcs') as SVGSVGElement | null, pt = (e.target as Element).closest?.('[data-pt]') as SVGElement | null
+    if (pt) openDrill(+(pt.dataset.i ?? 0), pt.dataset.sp)
+    else if (svg) { const at = slotAt(svg, e.clientX), ks = keysOf(svg); if (at) openDrill(at.i, ks.length === 1 ? ks[0] : undefined) }
   }
   const refocus = (sel: string) => requestAnimationFrame(() => (hostRef.current?.querySelector(sel) as HTMLElement | null)?.focus())
   const setHidden = (hidden: string[]) => setView((v) => ({ ...v, hidden }))
@@ -753,6 +788,10 @@ export function TimeChartBlock({ block, fieldMap: fmProp }: { block: Block; fiel
       )
     } else if (keyItems) legend = <div className="tc-legend">{keyItems}</div>
   }
+  // sources that aren't connected yet: greyed, with their note, and never a line
+  const pending = model.pending.length > 0 && !setup && !firstLoad && state !== 'empty' && (
+    <ul className="tc-pending" data-chart-pending="">{model.pending.map((p, i) => <li key={i}><i aria-hidden="true" />{p.label} <small>{p.note}</small></li>)}</ul>
+  )
   const fs = model.focusState
   const focusState = lgd?.multi && !showTable && drawn && fs && (
     <p className="tc-state" data-chart-focus-state="" aria-live="polite">
@@ -771,7 +810,7 @@ export function TimeChartBlock({ block, fieldMap: fmProp }: { block: Block; fiel
   const foot = cfg.showBasedOn === false ? '' : firstLoad ? 'Times in studio time' : model.based
 
   return (
-    <div className={'tc' + (dark ? ' dk' : '')} ref={hostRef} data-chart-card={block.id} data-ms={model.ms.toFixed(1)}
+    <div className={'tc' + (dark ? ' dk' : '') + (canDrill ? ' can-drill' : '')} ref={hostRef} data-chart-card={block.id} data-ms={model.ms.toFixed(1)}
       onMouseMove={onMouseMove} onMouseLeave={onMouseLeave} onMouseOver={onMouseOver} onMouseOut={onMouseOut}
       onFocus={onFocus} onBlur={onBlur} onKeyDown={onKeyDown} onClick={onClick}>
       {(model.sentence || kpi || sel) && !setup && (
@@ -784,8 +823,10 @@ export function TimeChartBlock({ block, fieldMap: fmProp }: { block: Block; fiel
       {pickPanel}
       {model.viewerNote && !quiet && <p className="tc-note" data-chart-viewer-note="">{model.viewerNote}</p>}
       {legend}
+      {pending}
       {focusState}
       <div className="tc-body" data-chart-state={state}>{body}</div>
+      {canDrill && drawn && !showTable && <p className="tc-note">Click a point to see the rows behind it (by the date in “{drillCfg!.dateField}”).</p>}
       {notes.map((t, i) => <p className="tc-note" key={i}>{t}</p>)}
       {(listed.length > 0 || errNotes.length > 0) && (
         <ul className="tc-notes" data-chart-leftout="">
@@ -802,6 +843,7 @@ export function TimeChartBlock({ block, fieldMap: fmProp }: { block: Block; fiel
           <Tip model={model} keys={tip.keys} i={tip.i} hl={tip.hl} dark={dark} />
         </div>
       )}
+      {drill && drillReady(drillCfg) && <DrillPanel drill={drillCfg} at={drill} onClose={() => setDrill(undefined)} />}
     </div>
   )
 }

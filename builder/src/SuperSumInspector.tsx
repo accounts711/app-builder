@@ -9,6 +9,7 @@ import { useSSState } from './SuperSumBlock'
 import { AGG_LABEL, checkFormula, FIGURE_LIMIT, FIGURE_LIMIT_MAX, formatResult, formulaCode, FUNCTION_HELP, OP_SYMBOL, parse, renameInCode, renameInTerms, validName } from './supersum-core'
 import { FiltersEditor } from './FilterEditor'
 import { TablePicker } from './TablePicker'
+import { SPARK_DEFAULT, SPARK_MAX, sparkProblem } from './spark-core'
 import type { Block, BlockConfig, ColumnMeta, CurrencyChoice, DateScope, DeltaConfig, FigAgg, SSColorRule, SSFigure, SSNode, SSOp, SSTerm, SuperSumConfig, TableMeta, ViewMeta } from './types'
 import { checkWhere } from './where'
 
@@ -24,7 +25,7 @@ function nextName(taken: string[]): string {
   while (t.has(`figure_${k}`)) k++
   return `figure_${k}`
 }
-const newFigure = (taken: string[]): SSFigure => ({ id: uid(), name: nextName(taken), agg: 'sum' })
+export const newFigure = (taken: string[]): SSFigure => ({ id: uid(), name: nextName(taken), agg: 'sum' })
 
 const WHERE_HELP = [
   '(Status,eq,Ready)', '(Total,gt,20)~and(Item,like,mug)', '((Status,eq,Ready)~or(Status,eq,Firing))~and(Total,gt,0)',
@@ -32,7 +33,7 @@ const WHERE_HELP = [
 ]
 
 // ---------------------------------------- one figure ----------------------------------------
-function FigureCard({ fig, index, conns, taken, onChange, onRename, onRemove, blockId, scope }: {
+export function FigureCard({ fig, index, conns, taken, onChange, onRename, onRemove, blockId, scope }: {
   fig: SSFigure; index: number; conns: ConnInfo[]; taken: string[]; blockId: string; scope?: DateScope
   onChange: (f: SSFigure) => void; onRename: (to: string) => void; onRemove: () => void
 }) {
@@ -410,7 +411,8 @@ export function SuperSumInspector({ block, onChange, pageHasRange = false }: { b
           <label>Number colour<ColorInput value={cfg.color} onChange={(v) => setCfg({ color: v || undefined })} /></label>
           <fieldset><legend>Colour by value</legend>
             {colors.map((r, i) => (
-              <div className="frow" key={i}>
+              <div key={i} className="rule-row">
+              <div className="frow">
                 <select value={r.op} aria-label="When" onChange={(e) => updColor(i, { op: e.target.value as SSColorRule['op'] })}>
                   <option value="lt">below</option><option value="lte">at most</option><option value="gt">above</option><option value="gte">at least</option><option value="eq">exactly</option><option value="neq">not</option>
                 </select>
@@ -418,9 +420,24 @@ export function SuperSumInspector({ block, onChange, pageHasRange = false }: { b
                 <ColorInput value={r.color} onChange={(v) => updColor(i, { color: v })} />
                 <button type="button" onClick={() => setCfg({ colors: colors.filter((_, j) => j !== i) })}>✕</button>
               </div>
+                {cfg.statusDot && <input value={r.label ?? ''} aria-label="What it means" placeholder="What it means, e.g. On target" onChange={(e) => updColor(i, { label: e.target.value || undefined })} />}
+              </div>
             ))}
+            {colors.length > 0 && <label className="check"><input type="checkbox" checked={cfg.statusDot ?? false} data-status-dot="" onChange={(e) => setCfg({ statusDot: e.target.checked || undefined })} />Show a small dot with what it means in words</label>}
             <button type="button" onClick={() => setCfg({ colors: [...colors, { op: 'lt', value: 0, color: '#dc2626' }] })}>+ Colour rule</button>
             <small className="hint">The first rule that matches wins. Example: below 20 → red, at least 50 → green.</small>
+          </fieldset>
+          <fieldset><legend>Small line of the last days</legend>
+            <label className="check"><input type="checkbox" checked={!!cfg.spark} data-spark="" onChange={(e) => setCfg({ spark: e.target.checked ? { period: 'day', points: SPARK_DEFAULT } : undefined })} />Show a small line under the number</label>
+            {cfg.spark && (
+              <div className="frow">
+                <label style={{ flex: 1 }}>The last<input type="number" min={2} max={SPARK_MAX} value={cfg.spark.points ?? SPARK_DEFAULT} onChange={(e) => setCfg({ spark: { ...cfg.spark, points: Math.max(2, Math.min(SPARK_MAX, Math.round(+e.target.value) || SPARK_DEFAULT)) } })} /></label>
+                <label style={{ flex: 1.3 }}>finished
+                  <select value={cfg.spark.period ?? 'day'} onChange={(e) => setCfg({ spark: { ...cfg.spark, period: e.target.value as 'day' } })}><option value="day">days</option><option value="week">weeks</option><option value="month">months</option></select>
+                </label>
+              </div>
+            )}
+            {sparkProblem(cfg, c.dateScope) && <small className="ss-err">{sparkProblem(cfg, c.dateScope)}</small>}
           </fieldset>
           <label>Live updates
             <select value={c.refreshSec ?? 'auto'} onChange={(e) => onChange({ ...block, config: { ...c, refreshSec: e.target.value === 'auto' ? undefined : +e.target.value } })}>

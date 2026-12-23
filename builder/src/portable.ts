@@ -171,7 +171,7 @@ export function rewriteRefs(layout: AppLayout, rw: Rewriter): AppLayout {
       if (!isObj(b)) continue
       const bc: Obj = isObj(b.config) ? b.config : {}
       holder(bc, typeof b.connectionId === 'string' ? b.connectionId : undefined)
-      for (const s of [...(Array.isArray(bc.calendar?.sources) ? bc.calendar.sources : []), ...(Array.isArray(bc.review?.sources) ? bc.review.sources : [])]) {
+      for (const s of [...(Array.isArray(bc.calendar?.sources) ? bc.calendar.sources : []), ...(Array.isArray(bc.review?.sources) ? bc.review.sources : []), bc.calendar?.heat, bc.drill]) {
         if (isObj(s)) holder(s, typeof s.connectionId === 'string' ? s.connectionId : undefined)
       }
       db(b)
@@ -184,6 +184,9 @@ export function rewriteRefs(layout: AppLayout, rw: Rewriter): AppLayout {
       each(c.review?.sources, db)
       each(c.review?.sources, (s) => each(s.actions, button))
       each(c.timechart?.sources, db)
+      each(c.summary?.figures, db)
+      if (isObj(c.calendar)) db(c.calendar.heat)
+      db(c.drill)
     }
   }
   // the shared "Matching fields" of charts over time: one entry per table (a list, so each is remapped like any other)

@@ -221,6 +221,15 @@ test('a super sum block opens up every table its figures use (and only those)', 
   assert.equal((await sup('GET', `/nocodb/@${connId}/api/v2/tables/payroll/records`)).status, 403)
 })
 
+test('a heat calendar, a summary in words and the rows behind a number open up their tables (and only those)', async () => {
+  const at = (tableId) => ({ connectionId: connId, tableId }), el = (id, type, config) => ({ id, type, title: id, span: 6, config })
+  const blocks = [el('h', 'calendar', { calendar: { sources: [], mode: 'heat', heat: { ...at('heat_days'), dateField: 'D', valueField: 'N' } } }), el('s', 'summary', { summary: { figures: [{ id: 'f', name: 'n', agg: 'count', ...at('sum_rows') }] } }), el('d', 'supersum', { supersum: { figures: [] }, drill: { ...at('drill_rows'), dateField: 'D' } })]
+  assert.equal((await admin('PUT', '/api/apps', { mode: 'publish', layout: { version: 2, name: 'P3 app', pages: [{ id: 'p', name: 'P', blocks }], popupViews: [] } })).status, 200)
+  for (const t of ['heat_days', 'sum_rows', 'drill_rows']) assert.notEqual((await sup('GET', `/nocodb/@${connId}/api/v2/tables/${t}/records`)).status, 403, t)
+  assert.equal((await sup('GET', `/nocodb/@${connId}/api/v2/tables/payroll/records`)).status, 403)
+  assert.equal((await admin('PUT', '/api/apps', { mode: 'draft', layout: { version: 2, name: 'Bad', pages: [{ id: 'p', name: 'P', blocks: [el('x', 'number', { drill: { filters: 'x' } })] }] } })).status, 400)
+})
+
 test('a record review block opens up every table it lists (and only those)', async () => {
   const rv = { id: 'rv1', type: 'review', title: 'Review', span: 12, config: { review: { sources: [
     { id: 'a', label: 'Jobs', connectionId: connId, tableId: 'jobs', badges: [] },

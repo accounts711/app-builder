@@ -9,6 +9,27 @@ export const DEMO_RESULTS = {
     { title: 'Sales', uidt: 'Decimal' }, { title: 'Ad Spend', uidt: 'Decimal' }, { title: 'Orders', uidt: 'Number' }, { title: 'Staff Hours', uidt: 'Decimal' },
   ] as ColumnMeta[],
 }
+/** The single orders behind the last weeks of "Shop results": they add up to it, so a click on a number finds its rows. */
+export const DEMO_ORDERS = {
+  id: 'shop_orders', title: 'Shop orders',
+  columns: [
+    { title: 'Id', uidt: 'ID', pk: true }, { title: 'Order Date', uidt: 'Date' }, { title: 'Customer', uidt: 'SingleLineText', pv: true }, { title: 'Shop', uidt: 'SingleSelect', options: ['Harbour', 'Hillside'] },
+    { title: 'Item', uidt: 'SingleLineText' }, { title: 'Amount', uidt: 'Decimal' }, { title: 'Currency', uidt: 'SingleSelect', options: ['EUR', 'GBP'] }, { title: 'Class Date', uidt: 'Date' },
+  ] as ColumnMeta[],
+}
+export function demoOrders(results: NcRecord[], days = 120): NcRecord[] {
+  let s = 4711
+  const rnd = () => { s = (s * 1103515245 + 12345) % 2147483648; return s / 2147483648 }
+  const out: NcRecord[] = [], who = ['Aoife', 'Ciarán', 'Niamh', 'Seán', 'Orla', 'Tadhg', 'Maeve', 'Fionn'], what = ['Wheel class', 'Hand building', 'Gift card', 'Glaze set']
+  for (const r of results.slice(-days * 2)) {
+    const n = Number(r.Orders), cents = Math.round(Number(r.Sales) * 100), each = Math.floor(cents / Math.max(1, n)), [y, m, d] = String(r['Period Start']).split('-').map(Number)
+    for (let i = 0; i < n; i++) {
+      const c = new Date(y, m - 1, d + 3 + Math.floor(rnd() * 25))
+      out.push({ Id: out.length + 1, 'Order Date': r['Period Start'], Customer: `${who[Math.floor(rnd() * who.length)]} ${'BCDKLMNOR'[Math.floor(rnd() * 9)]}.`, Shop: r.Shop, Item: what[Math.floor(rnd() * what.length)], Amount: (i === n - 1 ? cents - each * (n - 1) : each) / 100, Currency: r.Currency, 'Class Date': `${c.getFullYear()}-${pad(c.getMonth() + 1)}-${pad(c.getDate())}` })
+    }
+  }
+  return out
+}
 const pad = (n: number) => String(n).padStart(2, '0')
 export function demoResults(now: Date, days = 800): NcRecord[] {
   let s = 20261222

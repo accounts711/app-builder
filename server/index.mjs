@@ -465,6 +465,7 @@ function tablesOf(apps) {
     for (const s of b.config?.calendar?.sources ?? []) if (s?.tableId) set.add(`${s.connectionId || def}|${s.tableId}`) // calendar blocks read several tables
     for (const f of b.config?.supersum?.figures ?? []) if (f?.tableId) set.add(`${f.connectionId || def}|${f.tableId}`) // super sum blocks read several tables
     for (const s of b.config?.review?.sources ?? []) if (s?.tableId) set.add(`${s.connectionId || def}|${s.tableId}`) // record review blocks read several tables
+    for (const t of [b.config?.calendar?.heat, b.config?.drill, ...(Array.isArray(b.config?.summary?.figures) ? b.config.summary.figures : [])]) if (t?.tableId) set.add(`${t.connectionId || def}|${t.tableId}`) // a heat calendar, the rows behind a number, a summary in words
     for (const k of timechartTables(b, def)) set.add(k) // chart over time blocks read several tables (never the app's field map on its own)
   }
   for (const a of apps) for (const k of relatedTables(a.layout, def)) set.add(k) // tables a popup's "Related records" list reads

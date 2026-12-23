@@ -3,7 +3,7 @@
 import { useEffect, useState } from 'react'
 import { FiltersEditor, isDateCol } from './FilterEditor'
 import { getColumns, getTableTitle } from './nocodb'
-import { asMoney, MAX_MEASURES, measureLabel, readsCurrency, tableKey, TC_PALETTE, type FieldMap, type TcFull, type TcMeasureItem, type TcSource } from './timechart-core'
+import { asMoney, MAX_MEASURES, MAX_MEASURES_ALL, MAX_TARGETS, exprProblem, measureLabel, readsCurrency, tableKey, TC_PALETTE, type FieldMap, type TcFull, type TcMeasureItem, TcTarget, type TcSource } from './timechart-core'
 import type { ColumnMeta } from './types'
 
 const NUMERIC = ['Number', 'Decimal', 'Currency', 'Percent', 'Rating', 'Duration', 'Year', 'Formula', 'Lookup', 'Rollup', 'Count', 'Links', 'Checkbox']
@@ -42,9 +42,12 @@ export function newMeasure(cols: ColumnMeta[] | undefined, have: TcMeasureItem[]
 }
 const formatOf = (c: ColumnMeta | undefined): Partial<TcMeasureItem> => (c?.uidt === 'Currency' ? { format: 'currency' } : c?.uidt === 'Percent' ? { format: 'percent', agg: 'avg' } : { format: 'number' })
 
+/** The numbers a chart draws: not those that only feed a formula or wait for their source. */
+export const drawnMeasures = (c: Pick<TcFull, 'measures'>): TcMeasureItem[] => (c.measures ?? []).filter((m) => !m.hidden && !m.placeholder)
+
 /** "Numbers to show": one card per line of the chart. */
 export function MeasuresEditor({ c, fm, info, set }: { c: TcFull; fm: FieldMap; info: SourceInfo; set: (p: Partial<TcFull>) => void }) {
-  const list = c.measures ?? []
+  const list = c.measures ?? [], full = list.length >= MAX_MEASURES_ALL || list.filter((m) => !m.hidden && !m.placeholder).length >= MAX_MEASURES
   const cols = [...new Map(c.sources.flatMap((s) => info[tableKey(s)]?.columns ?? []).map((x) => [x.title, x])).values()]
   const numbers = numberColumns(cols), upd = (i: number, p: Partial<TcMeasureItem>) => set({ measures: list.map((m, j) => (j === i ? { ...m, ...p } : m)) })
   const move = (i: number, d: number) => { const next = [...list], [x] = next.splice(i, 1); next.splice(i + d, 0, x); set({ measures: next }) }
@@ -52,7 +55,7 @@ export function MeasuresEditor({ c, fm, info, set }: { c: TcFull; fm: FieldMap; 
     <fieldset className="fs" data-chart-setting="measures" aria-label="Numbers to show">
       <legend>Numbers to show</legend>
       {list.map((m, i) => {
-        const name = measureLabel(m, fm), missing = m.agg !== 'count' && m.field && cols.length > 0 && !cols.some((x) => x.title === m.field)
+        const name = measureLabel(m, fm), kind = m.placeholder ? 'later' : m.expr !== undefined ? 'expr' : m.agg, wrong = kind === 'expr' ? exprProblem(m, list) : null, missing = m.agg !== 'count' && m.field && cols.length > 0 && !cols.some((x) => x.title === m.field)
         return (
           <div key={m.id} className="fcard tc-meas" role="group" aria-label={`Number ${i + 1}: ${name}`} data-measure={m.id}>
             <div className="row">
@@ -63,11 +66,17 @@ export function MeasuresEditor({ c, fm, info, set }: { c: TcFull; fm: FieldMap; 
             </div>
             <div className="frow">
               <label className="fld"><span>Work out</span>
-                <select aria-label="Work out" data-measure-setting="agg" value={m.agg} onChange={(e) => { const agg = e.target.value as TcMeasureItem['agg']; upd(i, { agg, ...(agg !== 'count' && !m.field && !m.common ? { field: numbers[0]?.title } : {}) }) }}>
+                <select aria-label="Work out" data-measure-setting="agg" value={kind} onChange={(e) => {
+                  if (e.target.value === 'expr') { const a = list.filter((x) => x.id !== m.id && x.expr === undefined && !x.placeholder); upd(i, { expr: a.length > 1 ? `pct(${a[0].id}, ${a[1].id})` : '', agg: 'sum', field: undefined, common: undefined, placeholder: undefined, format: 'percent', currency: undefined, hidden: undefined }); return }
+                  if (e.target.value === 'later') { upd(i, { placeholder: { label: m.label ?? 'New source', note: 'not connected yet' }, expr: undefined, hidden: undefined, smooth: undefined }); return }
+                  const agg = e.target.value as TcMeasureItem['agg'], was = { expr: undefined, placeholder: undefined }
+                  if (kind === 'expr' || kind === 'later') { upd(i, { ...newMeasure(cols, list.filter((x) => x.id !== m.id)), id: m.id, agg, ...(agg !== 'count' && !m.field ? { field: numbers[0]?.title } : {}), ...was }); return }
+                  upd(i, { agg, ...(agg !== 'count' && !m.field && !m.common ? { field: numbers[0]?.title } : {}) }) }}>
                   <option value="sum">Total</option><option value="avg">Average</option><option value="count">Number of rows</option>
+                  <option value="expr">From the other numbers (formula)</option><option value="later">Nothing yet: not connected</option>
                 </select>
               </label>
-              {m.agg !== 'count' && (
+              {m.agg !== 'count' && kind !== 'expr' && kind !== 'later' && (
                 <label className="fld"><span>Column</span>
                   <select aria-label="Column" data-measure-setting="field" value={m.field ?? ''} onChange={(e) => { const col = cols.find((x) => x.title === e.target.value); upd(i, { field: e.target.value || undefined, common: undefined, ...(m.format ? {} : formatOf(col)), agg: m.agg }) }}>
                     <option value="">{m.common ? `${name} (from Matching fields)` : '— choose —'}</option>
@@ -77,6 +86,23 @@ export function MeasuresEditor({ c, fm, info, set }: { c: TcFull; fm: FieldMap; 
                 </label>
               )}
             </div>
+            {m.placeholder && (
+              <>
+                <div className="frow">
+                  <label className="fld"><span>Name in the legend</span><input aria-label="Name in the legend" data-measure-setting="placeholderLabel" value={m.placeholder.label} onChange={(e) => upd(i, { placeholder: { ...m.placeholder!, label: e.target.value } })} /></label>
+                  <label className="fld"><span>Note beside it</span><input aria-label="Note beside it" data-measure-setting="placeholderNote" value={m.placeholder.note ?? ''} placeholder="not connected yet" onChange={(e) => upd(i, { placeholder: { ...m.placeholder!, note: e.target.value || undefined } })} /></label>
+                </div>
+                <small className="hint">Greyed in the legend, and draws nothing.</small>
+              </>
+            )}
+            {kind === 'expr' && (
+              <>
+                <label className="fld"><span>Formula</span><input aria-label="Formula" data-measure-setting="expr" spellCheck={false} className={wrong ? 'bad' : ''} value={m.expr} placeholder="pct(wages, sales)" onChange={(e) => upd(i, { expr: e.target.value })} /></label>
+                <div className="ss-chips">{list.filter((x) => x.id !== m.id && !x.placeholder).map((x) => <button type="button" key={x.id} className="ss-chip" title={`Add ${measureLabel(x, fm)} to the formula`} onClick={() => upd(i, { expr: `${m.expr}${x.id}` })}>{x.id} = {measureLabel(x, fm)}</button>)}</div>
+                {wrong ? <small className="ss-err" role="status">{wrong}.</small> : <small className="hint">Worked out from each period’s totals. Nothing to divide by leaves a gap, not a zero. <code>pct(a, b)</code> is a as a percentage of b, <code>div(a, b)</code> is a ÷ b, <code>coalesce(a, 0)</code> counts a missing number as 0.</small>}
+              </>
+            )}
+            {!m.placeholder && <>
             <label className="fld"><span>Name on the chart</span><input aria-label="Name on the chart" data-measure-setting="label" value={m.label ?? ''} placeholder={measureLabel({ ...m, label: undefined }, fm)} onChange={(e) => upd(i, { label: e.target.value || undefined })} /></label>
             <div className="frow">
               <label className="fld"><span>Written as</span>
@@ -107,21 +133,62 @@ export function MeasuresEditor({ c, fm, info, set }: { c: TcFull; fm: FieldMap; 
                 )}
               </div>
             )}
-            {readsCurrency(asMoney(m, fm)) && <small className="hint">Different currencies get a line each. They are never added together.</small>}
+            {kind !== 'expr' && readsCurrency(asMoney(m, fm)) && <small className="hint">Different currencies get a line each. They are never added together.</small>}
             <div className="frow">
               <label className="fld"><span>Scale</span>
                 <select aria-label="Scale" data-measure-setting="axis" value={m.axis ?? ''} onChange={(e) => upd(i, { axis: (e.target.value || undefined) as TcMeasureItem['axis'] })}>
                   <option value="">Automatic</option><option value="left">Left</option><option value="right">Right</option>
                 </select>
               </label>
-              <label className="fld"><span>Colour</span><input type="color" aria-label={`Colour of ${name}`} data-measure-setting="color" value={m.color ?? TC_PALETTE[i % TC_PALETTE.length].hex} onChange={(e) => upd(i, { color: e.target.value })} /></label>
+              {!m.hidden && <label className="fld"><span>Colour</span><input type="color" aria-label={`Colour of ${name}`} data-measure-setting="color" value={m.color ?? TC_PALETTE[drawnMeasures(c).indexOf(m) % TC_PALETTE.length].hex} onChange={(e) => upd(i, { color: e.target.value })} /></label>}
             </div>
+            <div className="frow">
+              <label className="fld"><span>Rolling average</span>
+                <select aria-label="Rolling average" data-measure-setting="smooth" value={m.smooth?.window ?? ''} onChange={(e) => upd(i, { smooth: e.target.value ? { type: 'movingAverage', window: +e.target.value } : undefined })}>
+                  <option value="">Off</option>{[...new Set([3, 4, 7, 14, 28, ...(m.smooth ? [m.smooth.window] : [])])].sort((a, b) => a - b).map((n) => <option key={n} value={n}>Over {n} points</option>)}
+                </select>
+              </label>
+              <label className="fld"><span>Good news is</span>
+                <select aria-label="Good news for this number" data-measure-setting="goodWhen" value={m.goodWhen ?? ''} onChange={(e) => upd(i, { goodWhen: (e.target.value || undefined) as TcMeasureItem['goodWhen'] })}>
+                  <option value="">As the chart</option><option value="up">Going up</option><option value="down">Going down</option>
+                </select>
+              </label>
+            </div>
+            {m.smooth && <small className="hint">Over 7 points on a chart by day is a 7-day average. The numbers themselves stay behind it, faint.</small>}
+            <label className="check"><input type="checkbox" data-measure-setting="hidden" checked={m.hidden ?? false} onChange={(e) => upd(i, { hidden: e.target.checked || undefined })} /><span>Only used in a formula: don’t draw it</span></label>
+            </>}
           </div>
         )
       })}
-      <div className="row"><button type="button" className="mini" data-chart-action="add-measure" disabled={list.length >= MAX_MEASURES} onClick={() => set({ measures: [...list, newMeasure(cols, list)] })}>+ Add a number</button></div>
-      <p className="hint">Numbers in different units each get their own scale: the first on the left, the other on the right. Put a much smaller number on the “Right” scale to see it next to a big one.{list.length >= MAX_MEASURES ? ` ${MAX_MEASURES} is the most one chart can show.` : ''}</p>
+      <div className="row"><button type="button" className="mini" data-chart-action="add-measure" disabled={full} onClick={() => set({ measures: [...list, newMeasure(cols, list)] })}>+ Add a number</button></div>
+      <p className="hint">Numbers in different units each get their own scale: the first on the left, the other on the right. Put a much smaller number on the “Right” scale to see it next to a big one.{full ? ` ${MAX_MEASURES} is the most one chart can show.` : ''}</p>
     </fieldset>
+  )
+}
+
+/** Lines at a value people aim for, such as "Target 30%". */
+export function TargetsEditor({ c, fm, set }: { c: TcFull; fm: FieldMap; set: (p: Partial<TcFull>) => void }) {
+  const list = c.targets ?? [], ms = drawnMeasures(c)
+  const put = (t: TcTarget[]) => set({ targets: t.length ? t : undefined }), upd = (i: number, p: Partial<TcTarget>) => put(list.map((t, j) => (j === i ? { ...t, ...p } : t)))
+  return (
+    <details className="sect" data-chart-setting="targets" open={list.length > 0 || undefined}>
+      <summary>Targets{list.length ? ` (${list.length})` : ''}</summary>
+      <div className="stack">
+        {list.map((t, i) => (
+          <div key={i} className="fcard" role="group" aria-label={`Target ${i + 1}`}>
+            <div className="frow">
+              <label className="fld"><span>Value</span><input type="number" step="any" aria-label="Target value" data-target-setting="value" value={t.value} onChange={(e) => { if (e.target.value !== '') upd(i, { value: +e.target.value }) }} /></label>
+              <label className="fld"><span>Line</span><select aria-label="Target line" data-target-setting="style" value={t.style ?? 'dashed'} onChange={(e) => upd(i, { style: e.target.value as TcTarget['style'] })}><option value="dashed">Dashed</option><option value="dotted">Dotted</option><option value="solid">Solid</option></select></label>
+              <button type="button" className="mini" aria-label={`Remove target ${i + 1}`} onClick={() => put(list.filter((_, j) => j !== i))}>✕</button>
+            </div>
+            <label className="fld"><span>Name</span><input aria-label="Target name" data-target-setting="label" value={t.label ?? ''} placeholder="Target" onChange={(e) => upd(i, { label: e.target.value || undefined })} /></label>
+            {ms.length > 1 && <label className="fld"><span>For</span><select aria-label="Target for" data-target-setting="measure" value={t.measure ?? ''} onChange={(e) => upd(i, { measure: e.target.value || undefined })}><option value="">{measureLabel(ms[0], fm)} (the first)</option>{ms.slice(1).map((m) => <option key={m.id} value={m.id}>{measureLabel(m, fm)}</option>)}</select></label>}
+          </div>
+        ))}
+        <div className="row"><button type="button" className="mini" data-chart-action="add-target" disabled={list.length >= MAX_TARGETS} onClick={() => put([...list, { value: 0, ...(ms.length > 1 ? { measure: ms[0].id } : {}) }])}>+ Add a target</button></div>
+        <p className="hint">A line across the chart at a value. Shown with “Amounts”.</p>
+      </div>
+    </details>
   )
 }
 
@@ -157,7 +224,7 @@ export function SourceRows({ c, fm, info, set }: { c: TcFull; fm: FieldMap; info
 
 /** "Words and changes": the sentence, the big number, the small print, and "▲ 12%" at the points. */
 export function WordsAndChanges({ c, fm, set, fieldSplit }: { c: TcFull; fm: FieldMap; set: (p: Partial<TcFull>) => void; fieldSplit: boolean }) {
-  const ms = c.measures ?? [], h = c.headline, d = c.pointDelta, sub = c.subtitle
+  const ms = drawnMeasures(c), h = c.headline, d = c.pointDelta, sub = c.subtitle
   const shown = h ? h.show : ms.length < 2, setH = (p: Partial<NonNullable<TcFull['headline']>>) => set({ headline: { show: shown, ...h, ...p } })
   const setD = (p: Partial<NonNullable<TcFull['pointDelta']>>) => d && set({ pointDelta: { ...d, ...p } })
   return (

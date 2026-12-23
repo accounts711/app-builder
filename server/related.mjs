@@ -8,7 +8,7 @@ function* recordLayouts(layout, def) {
   for (const pg of layout?.pages ?? []) for (const b of pg?.blocks ?? []) {
     const cfg = b?.config ?? {}
     yield { conn: b.connectionId || def, rec: of(cfg) }
-    for (const s of [...(cfg.calendar?.sources ?? []), ...(cfg.review?.sources ?? [])]) if (s) yield { conn: s.connectionId || def, rec: of(s) }
+    for (const s of [...(cfg.calendar?.sources ?? []), ...(cfg.review?.sources ?? []), cfg.calendar?.heat, cfg.drill]) if (s) yield { conn: s.connectionId || def, rec: of(s) }
   }
 }
 

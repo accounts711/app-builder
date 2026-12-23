@@ -339,11 +339,13 @@ export function formatResult(n: number, cfg: Pick<SuperSumConfig, 'format' | 'de
   return (n < 0 && Math.abs(n) >= 0.5 * 10 ** -(d ?? 2) ? '−' : '') + prefix + body + suffix
 }
 
+/** A colour as CSS knows it: “amber” is a word people use, but not one a browser has. */
+export const colorName = (c: string): string => (/^amber$/i.test(c.trim()) ? '#f59f00' : c)
 export function colorFor(n: number, cfg: Pick<SuperSumConfig, 'color' | 'colors'>): string | undefined {
   if (Number.isFinite(n)) {
     for (const r of cfg.colors ?? []) {
       const hit = r.op === 'lt' ? n < r.value : r.op === 'lte' ? n <= r.value : r.op === 'gt' ? n > r.value : r.op === 'gte' ? n >= r.value : r.op === 'eq' ? n === r.value : n !== r.value
-      if (hit && r.color) return r.color
+      if (hit && r.color) return colorName(r.color)
     }
   }
   return cfg.color

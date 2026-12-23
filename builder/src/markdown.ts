@@ -7,7 +7,9 @@ export type Inline =
   | { k: 'em'; children: Inline[] }
   | { k: 'code'; text: string }
   | { k: 'link'; href: string; children: Inline[] }
+  | { k: 'pill'; tone: PillTone; children: Inline[] }
   | { k: 'br' }
+export type PillTone = '' | 'green' | 'amber' | 'red' | 'blue'
 export type MdBlock =
   | { k: 'heading'; level: 1 | 2 | 3; children: Inline[] }
   | { k: 'paragraph'; children: Inline[] }
@@ -22,7 +24,7 @@ export function safeHref(href: string): string | undefined {
 
 const text = (t: string): Inline => ({ k: 'text', text: t })
 
-/** Reads the marks inside one line: **bold**, *italic*, `code`, [links](https://...). Everything else is text. */
+/** Reads the marks inside one line: **bold**, *italic*, `code`, ==pill==, [links](https://...). Everything else is text. */
 export function parseInline(src: string): Inline[] {
   const out: Inline[] = []
   let buf = ''
@@ -30,10 +32,18 @@ export function parseInline(src: string): Inline[] {
   let i = 0
   while (i < src.length) {
     const ch = src[i]
-    if (ch === '\\' && i + 1 < src.length && /[\\`*_\[\]()#]/.test(src[i + 1])) { buf += src[i + 1]; i += 2; continue }
+    if (ch === '\\' && i + 1 < src.length && /[\\`*_\[\]()#=]/.test(src[i + 1])) { buf += src[i + 1]; i += 2; continue }
     if (ch === '`') {
       const end = src.indexOf('`', i + 1)
       if (end > i + 1) { flush(); out.push({ k: 'code', text: src.slice(i + 1, end) }); i = end + 1; continue }
+    }
+    // ==a pill==, or ==green: a pill== in one of four colours
+    if (src.startsWith('==', i) && /[^\s=]/.test(src[i + 2] ?? '')) {
+      const end = src.indexOf('==', i + 3), body = end > 0 ? src.slice(i + 2, end) : ''
+      if (body && !/\s$/.test(body)) {
+        const m = /^(green|amber|red|blue):\s*(?=\S)/i.exec(body)
+        flush(); out.push({ k: 'pill', tone: (m?.[1].toLowerCase() ?? '') as PillTone, children: parseInline(m ? body.slice(m[0].length) : body) }); i = end + 2; continue
+      }
     }
     if (src.startsWith('**', i)) {
       const end = src.indexOf('**', i + 2)

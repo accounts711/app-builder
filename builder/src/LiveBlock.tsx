@@ -8,6 +8,13 @@ import { ConnContext } from './attachments'
 import { updateRecord } from './api'
 import { BlockView } from './blocks'
 import { CalendarBlock } from './CalendarBlock'
+import { drillReady, rowDays } from './drill-core'
+import type { DrillAt } from './drill-core'
+import { DrillPanel } from './DrillPanel'
+import { HeatCalendarBlock } from './HeatCalendarBlock'
+import { DateNote } from './DateNote'
+import { SourceTags } from './SourceTags'
+import { SummaryBlock } from './SummaryBlock'
 import { FormBlock } from './FormBlock'
 import { ReviewBlock } from './ReviewBlock'
 import { SuperSumBlock } from './SuperSumBlock'
@@ -23,6 +30,8 @@ import type { HistoryCtx } from './RecordHistory'
 import { RecordView, resolveRecord } from './RecordView'
 import { RelatedEditCtx } from './RelatedRecords'
 import { startLive } from './live'
+import { groupRows } from './data'
+import { rowsWarning } from './supersum-dates-core'
 import { filterMatches } from './filter-core'
 import { NavCtx } from './navctx'
 import { EVERY_FIELD, gridFields, gridFieldsKey, isSlim, markSlim, waitingRow, wholeRow } from './grid-fields'
@@ -297,6 +306,21 @@ function KnownLiveBlock({ block, pageName, popupViews, edit, onRows, getRows, se
     addRow: (row: NcRecord) => setRows((rs) => [row, ...rs]),
   }), [block.id, keyField, load, step])
 
+  // A click on a number tile, or on a row of a table, lists the rows behind it instead of opening anything else. Never in the editor.
+  const [drill, setDrill] = useState<DrillAt>()
+  const drillCfg = !edit && (block.type === 'grid' || block.type === 'number') && drillReady(block.config.drill) ? block.config.drill : undefined
+  const drillRow = drillCfg && block.type === 'grid' ? (r: NcRecord) => {
+    const at = rowDays(drillCfg, r, scope?.field, block.config.columns)
+    if (!at) { setOpen(r); return }      // no date in this row: its record opens, as without the setting
+    const v = drillCfg.match ? r[drillCfg.match] : undefined
+    setDrill({ title: block.title || 'Rows', ...at, ...(drillCfg.match ? { value: v == null ? '' : String(v) } : {}) })
+  } : undefined
+  // (a list whose rows open nothing still answers the click this setting asks for)
+  const drawn = useMemo(() => (drillRow && block.config.style?.rowClick === 'none' ? { ...block, config: { ...block.config, style: { ...block.config.style, rowClick: 'detail' as const } } } : block), [block, !!drillRow])   // eslint-disable-line react-hooks/exhaustive-deps
+  const drillTile = drillCfg && block.type === 'number' ? () => { const w = sel ? daysOf(sel, today) : undefined; setDrill({ title: block.title || 'Rows', ...(w ? { start: w.start, end: w.end } : {}) }) } : undefined
+
+  // in the editor: a sum that takes euros and pounds together (what people see stays as it was saved)
+  const adds = edit && (block.type === 'number' || block.type === 'bar') ? rowsWarning(block.config.tile, block.config.agg ?? 'count', block.config.field, block.type === 'bar' && block.config.groupBy ? [...groupRows(shown, block.config.groupBy).values()] : [shown]) : undefined
   const bare = ['text', 'divider', 'button', 'notes'].includes(block.type)
   const box = boxHeight(block)   // tiles, super sums, text, buttons, forms, dividers: a height for the whole element (height-core.ts)
   if (block.type === 'notes' && !edit) return null   // notes are for whoever edits the app; people using it never see them
@@ -343,20 +367,26 @@ function KnownLiveBlock({ block, pageName, popupViews, edit, onRows, getRows, se
           )}
         </header>
       )}
+      {!bare && <SourceTags sources={block.config.sources} />}
+      {!bare && <DateNote block={block} />}
+      {drill && drillCfg && <DrillPanel drill={drillCfg} at={drill} onClose={() => setDrill(undefined)} />}
       {block.type === 'button' ? <PageButton block={block} getRows={getRows} pageName={pageName} /> :
+        block.type === 'calendar' && block.config.calendar?.mode === 'heat' ? <HeatCalendarBlock block={block} editor={!!edit} /> :
+        block.type === 'summary' ? <SummaryBlock block={block} hints={!!edit} /> :
         block.type === 'calendar' ? <CalendarBlock block={block} popupViews={popupViews} /> :
         block.type === 'supersum' ? <SuperSumBlock block={block} hints={!!edit} /> :
         block.type === 'review' ? <ReviewBlock block={block} popupViews={popupViews} /> :
         block.type === 'form' ? <FormBlock block={block} /> :
-        block.type === 'timechart' ? <TimeChartBlock block={block} /> :
+        block.type === 'timechart' ? <TimeChartBlock block={block} editor={!!edit} /> :
         err ? <div className="empty err">{err}</div> : <>
           {sel && dated && <div className="dr-note">{updating ? 'Updating…' : daysOf(sel, today).label}</div>}
+          {adds && <div className="dr-note warn">{adds}</div>}
           {edit && sel && <DateHint field={scope?.field} columns={cols} />}
           {incoming && <div className="incoming-filter" title="Filtered by the tile you clicked. Choose a page in the side bar to clear it.">Showing: {filterText(incoming)}</div>}
           {block.config.filterBar?.length || block.config.allowFilters ? <FilterBar block={block} columns={cols} rows={rows} state={bar} onChange={setBar} /> : null}
           {block.type === 'timeline'
             ? <TimelineBlock block={block} rows={shown} columns={cols} onOpen={setOpen} />
-            : <BlockView block={block} rows={shown} columns={cols} onOpen={setOpen} editing={editing} loading={loading} total={bar.adhoc.length || Object.keys(bar.preset).length ? undefined : total} />}
+            : <BlockView block={drawn} rows={shown} columns={cols} onOpen={drillRow ?? setOpen} onDrill={drillTile} editing={editing} loading={loading} total={bar.adhoc.length || Object.keys(bar.preset).length ? undefined : total} />}
         </>}
     </section>
     </ActionCtx.Provider>

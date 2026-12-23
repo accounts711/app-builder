@@ -17,6 +17,7 @@ export const ELEMENT_GROUPS: { title: string; items: ElementInfo[] }[] = [
     { type: 'supersum', desc: 'A KPI worked out from figures in one or more tables', glyph: 'Σ' },
     { type: 'review', desc: 'Step through records from several tables, with status badges', glyph: '☰' },
     { type: 'timeline', desc: 'Records as bars over the days of a week or two', glyph: '⟷' },
+    { type: 'summary', desc: 'A sentence written from real figures, such as “Orders are up 12%”', glyph: '¶' },
     { type: 'timechart', desc: 'Sales or anything else over days, weeks and months, with last year to compare', glyph: '📈' },
   ] },
   { title: 'Input', items: [
@@ -30,18 +31,18 @@ export const ELEMENT_GROUPS: { title: string; items: ElementInfo[] }[] = [
   ] },
 ]
 
-const NO_TABLE: BlockType[] = ['text', 'button', 'divider', 'calendar', 'supersum', 'review', 'notes', 'timechart']
+const NO_TABLE: BlockType[] = ['text', 'button', 'divider', 'calendar', 'supersum', 'review', 'notes', 'timechart', 'summary']
 
 /** `dated`: the page has a date range, so a new element that can follow it does. */
 export function newBlock(type: BlockType, tableId?: string, dated = false): Block {
   const b = plainBlock(type, tableId)
-  return dated && canFollow(type) ? { ...b, config: { ...b.config, dateScope: { mode: 'page' } } } : b
+  return dated && canFollow(type) ? { ...b, config: { ...b.config, dateScope: { mode: 'page' }, dateNote: true } } : b
 }
 function plainBlock(type: BlockType, tableId?: string): Block {
   return {
     id: uid(), type, title: BLOCK_LABELS[type],
-    config: type === 'button' ? { button: { id: uid(), label: 'Run automation', webhook: '' } } : type === 'calendar' ? { calendar: { sources: [], allowHide: false } } : type === 'supersum' ? { supersum: { figures: [], mode: 'builder', terms: [] } } : type === 'review' ? { review: { sources: [] } } : type === 'form' ? { form: { fields: [], roles: ['supervisor'] } } : type === 'timeline' ? { timeline: { days: 7, weekStart: 1 } } : type === 'timechart' ? { timechart: { sources: [] } } : type === 'text' ? { markdown: true } : type === 'notes' ? { text: 'A note for whoever edits this app. People using the app never see it.', markdown: true } : {},
-    span: type === 'divider' || type === 'text' || type === 'calendar' || type === 'review' || type === 'timeline' || type === 'timechart' || type === 'notes' ? 12 : type === 'number' || type === 'button' || type === 'supersum' ? 3 : 6,
+    config: type === 'button' ? { button: { id: uid(), label: 'Run automation', webhook: '' } } : type === 'calendar' ? { calendar: { sources: [], allowHide: false } } : type === 'supersum' ? { supersum: { figures: [], mode: 'builder', terms: [] } } : type === 'review' ? { review: { sources: [] } } : type === 'form' ? { form: { fields: [], roles: ['supervisor'] } } : type === 'timeline' ? { timeline: { days: 7, weekStart: 1 } } : type === 'timechart' ? { timechart: { sources: [] } } : type === 'summary' ? { summary: { figures: [] } } : type === 'text' ? { markdown: true } : type === 'notes' ? { text: 'A note for whoever edits this app. People using the app never see it.', markdown: true } : {},
+    span: type === 'divider' || type === 'text' || type === 'calendar' || type === 'review' || type === 'timeline' || type === 'timechart' || type === 'notes' || type === 'summary' ? 12 : type === 'number' || type === 'button' || type === 'supersum' ? 3 : 6,
     tableId: NO_TABLE.includes(type) ? undefined : tableId,
   }
 }

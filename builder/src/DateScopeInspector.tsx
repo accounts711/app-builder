@@ -5,7 +5,8 @@ import { Popover } from './chrome'
 import { cleanSel, presetsOf, defaultSel, PAGE_PRESETS, rangeKey } from './daterange-core'
 import { useToday } from './daterange-ctx'
 import { CustomDates } from './DateRangeBar'
-import { asCustom, canFollow, followPage, followTables, guessDateField, needsDateField, switchRange } from './datescope-core'
+import { sayDates, USUAL_RULES } from './date-basis-core'
+import { asCustom, canFollow, figuresOf, followPage, followTables, guessDateField, needsDateField, switchRange } from './datescope-core'
 import { getColumns } from './nocodb'
 import { isRealDateField, RANGE_LABELS, RANGE_OPTIONS } from './timechart-core'
 import type { TcRange } from './timechart-core'
@@ -50,7 +51,7 @@ export function DateScopeControl({ block, columns, onChange, pageHasRange }: { b
     else set(chart ? undefined : { mode: 'fixed', ...keep, ...(cleanSel(s?.range, s?.from, s?.to) ?? { range: 'last28' }) })
   }
   // a super sum's figures can each have a date field of their own: then the element needs none
-  const figs = block.type === 'supersum' ? (block.config.supersum?.figures ?? []).filter((f) => f.tableId && f.dateScope !== 'none') : []
+  const figs = figuresOf(block).filter((f) => f.tableId && f.dateScope !== 'none')
   const ownFields = figs.length > 0 && figs.every((f) => f.dateField)
   const none = chart ? 'Its own time range' : calendar ? 'Opens on today' : 'Every date'
   const missing = !!s?.field && columns.length > 0 && !dates.some((c) => c.title === s.field)
@@ -93,7 +94,7 @@ export function DateRangeMenu({ page, onChange, onBlocks }: { page: Page; onChan
   const opening = defaultSel(d), offered = presetsOf(d)
   const patch = (p: Partial<PageDateRange>) => {
     const n: PageDateRange = { enabled: true, ...d, ...p }
-    for (const k of ['from', 'to', 'presets', 'compare'] as const) if (n[k] === undefined) delete n[k]
+    for (const k of ['from', 'to', 'presets', 'compare', 'note'] as const) if (n[k] === undefined) delete n[k]
     onChange(n)
   }
   const tick = (r: TcRange) => {
@@ -131,10 +132,15 @@ export function DateRangeMenu({ page, onChange, onBlocks }: { page: Page; onChan
                   <option value="lastYear">the same time last year</option>
                 </select>
               </label>
+              <label className="pop-field">How this page counts (a line under the dates)
+                <textarea rows={3} value={d?.note ?? ''} placeholder="e.g. Sales count on the day the order was made" onChange={(e) => patch({ note: e.target.value || undefined })} />
+              </label>
+              {!d?.note && <div className="dr-follow"><button type="button" onClick={() => patch({ note: USUAL_RULES })}>Write the usual rules</button></div>}
               <div className="pop-title">Elements</div>
               <div className="dr-follow">
                 <span>{!can.length ? 'No element on this page can follow the dates yet.' : `${follow.length} of ${can.length} element${can.length === 1 ? '' : 's'} that can follow these dates ${follow.length === 1 ? 'does' : 'do'}.`}</span>
                 {follow.length < can.length && <button type="button" disabled={busy} onClick={() => void followAll()}>{busy ? 'Looking up date fields…' : 'Make every element on this page follow it'}</button>}
+                <button type="button" onClick={() => { onBlocks(sayDates); setSaid('Done. Each element that goes by a date now says which one, under its title.') }}>Say on every element which date counts</button>
                 <span role="status">{said}</span>
                 {todo.length > 0 && <small className="ss-err">Still showing every date until you pick a date field in the settings: {names(todo)}.</small>}
               </div>

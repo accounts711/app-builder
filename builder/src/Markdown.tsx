@@ -2,6 +2,7 @@ import { Fragment } from 'react'
 import type { ReactNode } from 'react'
 import { parseMarkdown } from './markdown.ts'   // the extension matters: this file sits beside it on a case-blind disk
 import type { Inline } from './markdown.ts'
+import './css/results.css'
 
 /** Draws the marks inside a line as React elements (never as HTML). */
 function Inlines({ nodes }: { nodes: Inline[] }) {
@@ -11,6 +12,7 @@ function Inlines({ nodes }: { nodes: Inline[] }) {
       case 'strong': return <strong key={i}><Inlines nodes={n.children} /></strong>
       case 'em': return <em key={i}><Inlines nodes={n.children} /></em>
       case 'code': return <code key={i}>{n.text}</code>
+      case 'pill': return <span key={i} className={'pill' + (n.tone ? ' ' + n.tone : '')}><Inlines nodes={n.children} /></span>
       case 'br': return <br key={i} />
       case 'link': return <a key={i} href={n.href} target="_blank" rel="noopener noreferrer"><Inlines nodes={n.children} /></a>
     }

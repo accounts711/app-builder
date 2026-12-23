@@ -6,7 +6,7 @@ import type { AppLayout, Block, BlockConfig } from './types'
 const isObj = (x: unknown): x is Record<string, unknown> => !!x && typeof x === 'object' && !Array.isArray(x)
 const COLOR_MODES = ['auto', 'none', 'same', 'fixed', 'field', 'option']
 /** Lists in an element's settings: anything else saved there is left out. */
-const LISTS = ['actions', 'filterBar', 'editRoles', 'editFields', 'popupEditFields', 'allowFilterFields', 'columns', 'rules', 'filters', 'fields', 'laneOrder', 'hiddenLanes', 'subtitleFields'] as const
+const LISTS = ['actions', 'filterBar', 'editRoles', 'editFields', 'popupEditFields', 'allowFilterFields', 'columns', 'rules', 'filters', 'fields', 'laneOrder', 'hiddenLanes', 'subtitleFields', 'sources'] as const
 
 /** Only the entries that are objects, or undefined when that is all of them already. */
 const objectsOnly = (v: unknown): Record<string, unknown>[] | undefined => (!Array.isArray(v) ? [] : v.every(isObj) ? undefined : v.filter(isObj))
@@ -20,6 +20,7 @@ function calendarSource(s: Record<string, unknown>, i: number): Record<string, u
   for (const k of ['filters', 'detailFields', 'rules', 'actions']) if (s[k] !== undefined && !Array.isArray(s[k])) fix[k] = undefined
   return Object.keys(fix).length ? { ...s, ...fix } : s
 }
+const figure = (f: Record<string, unknown>, i: number) => { const p: Record<string, unknown> = {}; if (typeof f.id !== 'string' || !f.id) p.id = `f${i + 1}`; if (typeof f.name !== 'string') p.name = `figure${i + 1}`; if (f.filters !== undefined && !Array.isArray(f.filters)) p.filters = undefined; return Object.keys(p).length ? { ...f, ...p } : f }
 /** A list whose entries each go through `one`; the same list when nothing changed. */
 function each(list: unknown, one: (x: Record<string, unknown>, i: number) => Record<string, unknown>): unknown[] {
   const good = objectsOnly(list) ?? (list as Record<string, unknown>[]), out = good.map(one)
@@ -34,17 +35,29 @@ export function normalizeBlock(b: Block): Block {
   const saved: Record<string, unknown> = isObj(b.config) ? (b.config as Record<string, unknown>) : {}
   const fix: Record<string, unknown> = {}
   for (const k of LISTS) if (saved[k] !== undefined && saved[k] !== null && !Array.isArray(saved[k])) fix[k] = undefined
+  if (saved.emptyState !== undefined && typeof saved.emptyState !== 'string') fix.emptyState = undefined
+  if (saved.dateNote !== undefined && !['boolean', 'string'].includes(typeof saved.dateNote)) fix.dateNote = undefined
+  if (saved.drill !== undefined) {
+    const d = saved.drill, bad = isObj(d) ? ['filters', 'columns'].filter((k) => d[k] !== undefined && !Array.isArray(d[k])) : []
+    if (!isObj(d)) fix.drill = undefined
+    else if (bad.length) fix.drill = { ...d, ...Object.fromEntries(bad.map((k) => [k, undefined])) }
+  }
   // dates written beside the settings instead of inside them
   if (!isObj(saved.dateScope)) { const s = (b as { dateScope?: unknown }).dateScope; if (isObj(s)) fix.dateScope = s; else if (saved.dateScope !== undefined) fix.dateScope = undefined }
   if (b.type === 'calendar') {
     const c = isObj(saved.calendar) ? saved.calendar : {}, sources = each(c.sources, calendarSource)
-    if (c !== saved.calendar || sources !== c.sources) fix.calendar = { ...c, sources }
+    const heat = c.heat === undefined || (isObj(c.heat) && (c.heat.filters === undefined || Array.isArray(c.heat.filters))) ? undefined : { heat: isObj(c.heat) ? { ...c.heat, filters: undefined } : undefined }
+    if (c !== saved.calendar || sources !== c.sources || heat) fix.calendar = { ...c, ...heat, sources }
   } else if (b.type === 'supersum') {
     const c = isObj(saved.supersum) ? saved.supersum : {}
-    const figures = each(c.figures, (f, i) => { const p: Record<string, unknown> = {}; if (typeof f.id !== 'string' || !f.id) p.id = `f${i + 1}`; if (typeof f.name !== 'string') p.name = `figure${i + 1}`; if (f.filters !== undefined && !Array.isArray(f.filters)) p.filters = undefined; return Object.keys(p).length ? { ...f, ...p } : f })
+    const figures = each(c.figures, figure)
     const more: Record<string, unknown> = {}
     for (const k of ['terms', 'colors']) if (c[k] !== undefined && !Array.isArray(c[k])) more[k] = undefined
+    if (c.spark !== undefined && !isObj(c.spark)) more.spark = undefined
     if (c !== saved.supersum || figures !== c.figures || Object.keys(more).length) fix.supersum = { ...c, ...more, figures }
+  } else if (b.type === 'summary') {
+    const c = isObj(saved.summary) ? saved.summary : {}, figures = each(c.figures, figure), bad = c.template !== undefined && typeof c.template !== 'string'
+    if (c !== saved.summary || figures !== c.figures || bad) fix.summary = { ...c, ...(bad ? { template: undefined } : {}), figures }
   } else if (b.type === 'review' && saved.review !== undefined) {
     const c = isObj(saved.review) ? saved.review : {}, sources = each(c.sources, (s, i) => { const p: Record<string, unknown> = {}; if (typeof s.id !== 'string' || !s.id) p.id = `src${i + 1}`; if (!Array.isArray(s.badges)) p.badges = []; return Object.keys(p).length ? { ...s, ...p } : s })
     if (c !== saved.review || sources !== c.sources) fix.review = { ...c, sources }
@@ -57,14 +70,22 @@ export function normalizeBlock(b: Block): Block {
   return out
 }
 
-const GROUPS = ['record', 'style', 'sort', 'button', 'tile', 'calendar', 'timeline', 'supersum', 'form', 'review', 'timechart', 'dateScope']
-const INNER: [string, string][] = [['calendar', 'sources'], ['supersum', 'figures'], ['supersum', 'terms'], ['supersum', 'colors'], ['review', 'sources'], ['timechart', 'sources'], ['timechart', 'measures']]
+const GROUPS = ['record', 'style', 'sort', 'button', 'tile', 'calendar', 'timeline', 'supersum', 'form', 'review', 'timechart', 'dateScope', 'drill', 'summary']
+const INNER: [string, string][] = [['calendar', 'sources'], ['supersum', 'figures'], ['supersum', 'terms'], ['supersum', 'colors'], ['review', 'sources'], ['timechart', 'sources'], ['timechart', 'measures'], ['timechart', 'targets'], ['summary', 'figures'], ['drill', 'filters']]
+/** Settings inside a group that must be a list, a group or some text: [group, setting, kind]. The same list as server/layout-check.mjs. */
+const PARTS: [string, string, 'list' | 'group' | 'text'][] = [['drill', 'columns', 'list'], ['calendar', 'heat', 'group'], ['supersum', 'spark', 'group'], ['summary', 'template', 'text']]
+const isKind = { list: Array.isArray, group: isObj, text: (v: unknown) => typeof v === 'string' }
 /** An element's settings without the parts of the wrong kind; the very same object when there are none. */
 function rightKinds(saved: Record<string, unknown>): Record<string, unknown> {
   let out = saved
   const put = (k: string, v: unknown) => { if (out === saved) out = { ...saved }; if (v === undefined) delete out[k]; else out[k] = v }
   for (const k of LISTS) if (saved[k] != null && !Array.isArray(saved[k])) put(k, undefined)
   for (const k of GROUPS) if (saved[k] != null && !isObj(saved[k])) put(k, undefined)
+  if (saved.emptyState != null && typeof saved.emptyState !== 'string') put('emptyState', undefined)
+  if (saved.dateNote != null && !['boolean', 'string'].includes(typeof saved.dateNote)) put('dateNote', undefined)
+  for (const [g, k, kind] of PARTS) { const group = out[g]; if (isObj(group) && group[k] != null && !isKind[kind](group[k])) { const { [k]: _bad, ...rest } = group; put(g, rest) } }
+  const cal = out.calendar
+  if (isObj(cal) && isObj(cal.heat) && cal.heat.filters != null) { const f = objectsOnly(cal.heat.filters); if (f) put('calendar', { ...cal, heat: { ...cal.heat, filters: f } }) }
   for (const [g, k] of INNER) {
     const group = out[g], list = isObj(group) ? group[k] : undefined
     if (!isObj(group) || list == null) continue
@@ -94,6 +115,7 @@ export function repairLayout(layout: AppLayout): { layout: AppLayout; fixed: num
         const d = { ...p.dateRange }
         if (d.presets !== undefined && !Array.isArray(d.presets)) delete d.presets
         if (d.default !== undefined && !RANGES.includes(d.default as string)) delete d.default
+        if (d.note != null && typeof d.note !== 'string') delete d.note
         if (Object.keys(d).length !== Object.keys(p.dateRange).length) fix.dateRange = d
       }
     }

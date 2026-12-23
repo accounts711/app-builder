@@ -600,6 +600,20 @@ For a page that answers "how are we doing?". Everything here is optional: pages 
   right scale. A chart can also show the change at each point, your own sentence, and only the rows you filter for.
 - **Currencies are never added together.** Money can take its currency from a column of the row. Euros and pounds get a
   line each on a chart, their own sign in a list, and a warning on a tile.
+- **Which date counts.** An element can say under its title which date it goes by ("By the date in “Class Date”", or your own
+  words). The **Dates** button can switch that on for the whole page, and add a line saying how the page counts.
+- **Number tiles and bars in euros and pounds** can take the currency of their rows. Two currencies in one number give a warning.
+- **Ratios and targets.** A chart can work a line out from its other numbers (wages as a % of sales), draw a target line, and
+  show a rolling average with the daily numbers faint behind it.
+- **More on a tile.** A small line of the last days, and a dot that says in words whether the number is on target.
+- **Click a number to see its rows.** A chart point, a tile or a line of a list can open the orders behind it. You choose
+  the table and which date counts, and the panel names that date. Everyone who can open the page can read that table.
+- **Heat calendar.** One number per day, coloured against the same weekday in the weeks before. Today stays grey until it is over.
+- **Summary in words.** A sentence you write, with the real numbers put in: "Orders are up 12% on the 7 days before".
+- **Not connected yet.** Name the sources under a title, and show the ones still to come greyed, on charts and tiles too.
+- **Copying pages.** In Edit, the **Page** button duplicates a page for another department (one filter value changes in every
+  element), saves a page as a file or text, and adds one from another app. Single elements can be copied the same way.
+- **Pills in text.** With Markdown on, `==pill==` or `==green: On track==`.
 - **Less to load.** Lists ask only for the columns they use, and charts reading the same rows for the same dates share one request.
 - **One broken element can't blank the page.** It shows a message in its own box, and a layout with a wrong setting is
   refused on saving with the element and setting named.

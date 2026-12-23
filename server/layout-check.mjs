@@ -2,10 +2,13 @@
 // the element and the setting. Only the kind is checked: unknown settings and element types are left alone, because a newer
 // builder may have made them, and parts that are merely missing are filled in when the element is drawn (normalize-core.ts).
 const isObj = (x) => !!x && typeof x === 'object' && !Array.isArray(x)
-const LISTS = ['actions', 'filterBar', 'editRoles', 'editFields', 'popupEditFields', 'allowFilterFields', 'columns', 'rules', 'filters', 'fields', 'laneOrder', 'hiddenLanes', 'subtitleFields']
-const OBJECTS = ['record', 'style', 'sort', 'button', 'tile', 'calendar', 'timeline', 'supersum', 'form', 'review', 'timechart', 'dateScope']
+const LISTS = ['actions', 'filterBar', 'editRoles', 'editFields', 'popupEditFields', 'allowFilterFields', 'columns', 'rules', 'filters', 'fields', 'laneOrder', 'hiddenLanes', 'subtitleFields', 'sources']
+const OBJECTS = ['record', 'style', 'sort', 'button', 'tile', 'calendar', 'timeline', 'supersum', 'form', 'review', 'timechart', 'dateScope', 'drill', 'summary']
 /** Lists of objects inside an element's own settings: [settings key, list key]. */
-const INNER = [['calendar', 'sources'], ['supersum', 'figures'], ['supersum', 'terms'], ['supersum', 'colors'], ['review', 'sources'], ['timechart', 'sources'], ['timechart', 'measures']]
+const INNER = [['calendar', 'sources'], ['supersum', 'figures'], ['supersum', 'terms'], ['supersum', 'colors'], ['review', 'sources'], ['timechart', 'sources'], ['timechart', 'measures'], ['timechart', 'targets'], ['summary', 'figures'], ['drill', 'filters']]
+/** Settings inside a group that must be a list, a group or some text: [group, setting, kind]. */
+const PARTS = [['drill', 'columns', 'list'], ['calendar', 'heat', 'group'], ['supersum', 'spark', 'group'], ['summary', 'template', 'text']]
+const KINDS = { list: [Array.isArray, 'a list'], group: [isObj, 'a group of settings ({ … })'], text: [(v) => typeof v === 'string', 'some text'] }
 const RANGES = ['today', 'last7', 'last28', 'last30', 'thisWeek', 'lastWeek', 'last12w', 'thisMonth', 'lastMonth', 'last3m', 'thisYear', 'ytd', 'last12m', 'custom']
 
 /**
@@ -25,6 +28,7 @@ export function layoutIssues(layout) {
       if (!isObj(p.dateRange)) add('dateRange', `On ${page}: "dateRange" must be a group of settings ({ … }).`)
       else {
         if (p.dateRange.presets !== undefined && !Array.isArray(p.dateRange.presets)) add('dateRange.presets', `On ${page}: "dateRange.presets" must be a list.`)
+        if (p.dateRange.note !== undefined && p.dateRange.note !== null && typeof p.dateRange.note !== 'string') add('dateRange.note', `On ${page}: "dateRange.note" must be some text.`)
         if (p.dateRange.default !== undefined && !RANGES.includes(p.dateRange.default)) add('dateRange.default', `On ${page}: "dateRange.default" must be one of ${RANGES.join(', ')}.`)
       }
     }
@@ -46,6 +50,14 @@ export function layoutIssues(layout) {
       const c = b.config
       for (const k of LISTS) if (c[k] !== undefined && c[k] !== null && !Array.isArray(c[k])) bad(k, 'a list')
       for (const k of OBJECTS) if (c[k] !== undefined && c[k] !== null && !isObj(c[k])) bad(k, 'a group of settings ({ … })')
+      if (c.emptyState !== undefined && c.emptyState !== null && typeof c.emptyState !== 'string') bad('emptyState', KINDS.text[1])
+      if (c.dateNote !== undefined && c.dateNote !== null && !['boolean', 'string'].includes(typeof c.dateNote)) bad('dateNote', 'true, false or some text')
+      for (const [g, k, kind] of PARTS) {
+        const v = isObj(c[g]) ? c[g][k] : undefined
+        if (v !== undefined && v !== null && !KINDS[kind][0](v)) bad(`${g}.${k}`, KINDS[kind][1])
+      }
+      const heat = isObj(c.calendar) && isObj(c.calendar.heat) ? c.calendar.heat : undefined
+      if (heat && heat.filters !== undefined && heat.filters !== null && !(Array.isArray(heat.filters) && heat.filters.every(isObj))) bad('calendar.heat.filters', 'a list of filters')
       for (const [g, k] of INNER) {
         const v = isObj(c[g]) ? c[g][k] : undefined
         if (v === undefined || v === null) continue

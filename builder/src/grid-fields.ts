@@ -24,7 +24,7 @@ function wanted(block: Block, extra: string[]): string[] | undefined {
   if (bar.some((b) => b.changeField && !b.fieldChoices?.length)) return undefined
   const shown = resolveColumns(c, [])
   const out: (string | undefined)[] = [
-    ...extra, c.groupBy, c.dateScope?.field,
+    ...extra, c.groupBy, c.dateScope?.field, ...(c.drill?.tableId ? [c.drill.rowDate, c.drill.match] : []),
     ...shown.map((k) => k.field),
     ...shown.filter((k) => k.format === 'currency' && k.currency === 'auto').map(currencyFieldOf),
     ...(c.rules ?? []).map((r) => r.field),
