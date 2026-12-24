@@ -2,7 +2,7 @@ import { useContext, useEffect, useLayoutEffect, useMemo, useRef, useState } fro
 import type { CSSProperties, KeyboardEvent as ReactKeyboardEvent, MouseEvent as ReactMouseEvent, ReactNode, RefObject } from 'react'
 import { ActionBtn } from './Actions'
 import { askConfirm, askText } from './dialogs'
-import { CellEditor, TouchEditor, editKind, editTip, isTicked } from './editing'
+import { CellEditor, QuickSelect, TouchEditor, clickFor, editKind, editTip, isTicked } from './editing'
 import type { EditApi } from './editing'
 import { notify } from './n8n'
 import { RecordHistory } from './RecordHistory'
@@ -101,7 +101,7 @@ export function FieldValue({ v, col, mode, links }: { v: unknown; col?: ColumnMe
   return <>{valueText(v, col) || '—'}</>
 }
 
-/** A field value in the popup. When editing is on, double-click it to change it. */
+/** A field value in the popup. When editing is on, double-click it to change it (a dropdown: one click). */
 function PopupValue({ row, field, col, mode, links, editing, block, sourceId }: { row: NcRecord; field: string; col?: ColumnMeta; mode?: RecordItem['imageMode']; links?: LinkDisplay; editing?: EditApi; block?: Block; sourceId?: string }) {
   const [ed, setEd] = useState(false)
   const [flash, setFlash] = useState(false)
@@ -124,15 +124,16 @@ function PopupValue({ row, field, col, mode, links, editing, block, sourceId }: 
       </label>
     )
   }
+  const commit = async (v: unknown) => {
+    setEd(false)
+    try { await editing.save(row, field, v); setFlash(true); window.setTimeout(() => setFlash(false), 1200) } catch (e) { notify((e as Error).message, 'error') }
+  }
   if (ed) {
     // block and sourceId let the editor offer pickers for link and picture fields (optional props of CellEditor)
     // (asked through the element itself: `block` may be one made up here for a table of a record review or calendar)
     const extra = { block: editing.block ?? block, sourceId }
     return (
-      <CellEditor col={col} value={row[field]} {...extra} onCancel={() => setEd(false)} onCommit={async (v) => {
-        setEd(false)
-        try { await editing.save(row, field, v); setFlash(true); window.setTimeout(() => setFlash(false), 1200) } catch (e) { notify((e as Error).message, 'error') }
-      }} />
+      <CellEditor col={col} value={row[field]} {...extra} onCancel={() => setEd(false)} onCommit={commit} />
     )
   }
   // Enter or Space on the value itself opens the editor; on a link or a viewer button inside it, that keeps its own meaning
@@ -147,13 +148,14 @@ function PopupValue({ row, field, col, mode, links, editing, block, sourceId }: 
       </span>
     )
   }
+  const quick = <QuickSelect col={col} value={row[field]} onPick={commit} />
   if (editing.box) {
     return (
-      <span className={'ed-val box' + (flash ? ' flash' : '')} data-ed={kind} role="textbox" tabIndex={0} title={editTip('single')} onClick={() => setEd(true)} onKeyDown={open}>{view}</span>
+      <span className={'ed-val box' + (flash ? ' flash' : '')} data-ed={kind} role="textbox" tabIndex={0} title={editTip('single')} onClick={() => setEd(true)} onKeyDown={open}>{view}{quick}</span>
     )
   }
-  if (editing.click === 'single') {
-    return <span className={'ed-val one' + (flash ? ' flash' : '')} data-ed={kind} role="button" tabIndex={0} title={editTip('single')} onClick={() => setEd(true)} onKeyDown={open}>{view}</span>
+  if (clickFor(editing.click, col) === 'single') {
+    return <span className={'ed-val one' + (flash ? ' flash' : '')} data-ed={kind} role="button" tabIndex={0} title={editTip('single')} onClick={() => setEd(true)} onKeyDown={open}>{view}{quick}</span>
   }
   // keyboard users can reach a double-click value too (Tab, then Enter)
   return <span className={'ed-val' + (flash ? ' flash' : '')} data-ed={kind} tabIndex={0} title={editTip('double')} onDoubleClick={() => setEd(true)} onKeyDown={open}>{view}</span>

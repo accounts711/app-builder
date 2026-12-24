@@ -64,6 +64,8 @@ export function editKind(c?: ColumnMeta): 'select' | 'date' | 'check' | 'link' |
 }
 /** A tick box value (NocoDB sends true, 1, '1' or 'true'). */
 export const isTicked = (v: unknown) => v === true || v === 1 || v === '1' || v === 'true'
+/** How editing starts for one field: a dropdown always opens with one click (nothing changes until a choice is picked), the rest as set. */
+export const clickFor = (click: EditClick, c?: ColumnMeta): EditClick => (editKind(c) === 'select' ? 'single' : click)
 /** The tooltip on an editable value. */
 export const editTip = (click: EditClick) => (click === 'single' ? 'Click to edit' : 'Double-click to edit')
 
@@ -161,6 +163,25 @@ function AttachmentEditor({ col, value, block, sourceId, onCommit, onCancel, tou
   )
 }
 
+function Choices({ col, now }: { col: ColumnMeta; now: string }) {
+  const opts = col.options ?? []
+  return <><option value="">(empty)</option>{now && !opts.includes(now) ? <option value={now}>{now}</option> : null}{opts.map((o) => <option key={o}>{o}</option>)}</>
+}
+
+/**
+ * Safari cannot open a dropdown's list for us (no showPicker). There an unseen dropdown lies over the value, so the person's own
+ * click opens the list: one click there too. Other browsers draw nothing here.
+ */
+const OPENS = typeof HTMLSelectElement === 'undefined' || 'showPicker' in HTMLSelectElement.prototype
+export function QuickSelect({ col, value, onPick }: { col?: ColumnMeta; value: unknown; onPick: (v: unknown) => void }) {
+  if (OPENS || !col || editKind(col) !== 'select') return null
+  const now = toText(value), stop = (e: React.SyntheticEvent) => e.stopPropagation()
+  return (
+    <select className="quick-sel" tabIndex={-1} aria-label={col.title} title={editTip('single')} value={now} onClick={stop} onDoubleClick={stop} onKeyDown={stop}
+      onChange={(e) => { e.target.blur(); onPick(e.target.value || null) }}><Choices col={col} now={now} /></select>
+  )
+}
+
 /**
  * The little editor that replaces a value after a double click. Enter or clicking away saves, Esc cancels. `block` and
  * `sourceId` say where pictures are uploaded to and which table link choices come from (the record review and calendar pass a source).
@@ -173,7 +194,14 @@ export function CellEditor({ col, value, onCommit, onCancel, block, sourceId }: 
   const [draft, setDraft] = useState<string>(start)
   const done = useRef(false)
   const ref = useRef<HTMLInputElement & HTMLSelectElement & HTMLTextAreaElement>(null)
-  useEffect(() => { ref.current?.focus(); if (!['SingleSelect', 'Date', 'DateTime'].includes(col.uidt)) ref.current?.select?.() }, [col.uidt])
+  const opened = useRef(0), skip = useRef(0)   // a dropdown: when its list opened; until when a choice belongs to the second half of a double-click
+  useEffect(() => {
+    ref.current?.focus()
+    if (col.uidt === 'SingleSelect') {
+      // the click that brought the dropdown here also opens its list (a browser that cannot do that: see QuickSelect)
+      try { if (ref.current?.showPicker) { ref.current.showPicker(); opened.current = Date.now() } } catch { /* not after a click or key: it stays closed */ }
+    } else if (!['Date', 'DateTime'].includes(col.uidt)) ref.current?.select?.()
+  }, [col.uidt])
 
   const finish = (v: unknown, changed: boolean) => {
     if (done.current) return
@@ -203,15 +231,34 @@ export function CellEditor({ col, value, onCommit, onCancel, block, sourceId }: 
     )
   }
   if (col.uidt === 'SingleSelect') {
-    const opts = col.options ?? []
+    const choose = (v: string) => finish(v || null, v !== start)
+    // Where the browser draws the open list itself (styles.css), clicks and keys on it arrive here with the option as their target.
+    // Picking the choice it already has is no "change", but it closes the box as well.
+    const optionOf = (e: React.SyntheticEvent) => (e.target as HTMLElement).closest?.('option') as HTMLOptionElement | null
+    // The second half of a double-click (an old habit) must not shut the list again, nor pick the choice that has just opened under it.
+    const again = (e: React.MouseEvent) => {
+      const yes = e.detail > 1 && Date.now() - opened.current < 700
+      if (yes) e.preventDefault()
+      return yes
+    }
+    const keys = (e: React.KeyboardEvent) => {
+      e.stopPropagation()
+      skip.current = 0
+      const o = optionOf(e)
+      if (e.key === 'Escape') { e.preventDefault(); finish(null, false) }
+      else if (e.key === 'Enter' && o) { e.preventDefault(); choose(o.value) }
+      // Space on the choice it already has only shuts the list: the box goes too (a new choice has been saved by then)
+      else if (e.key === ' ' && o) window.setTimeout(() => { if (ref.current && !ref.current.matches(':open')) finish(null, false) })
+      // (elsewhere Enter belongs to the system's own list, if that is open)
+    }
     return (
-      <select ref={ref} className="celled" value={draft} onClick={stop} onDoubleClick={stop} onKeyDown={key(false)}
-        onChange={(e) => finish(e.target.value || null, e.target.value !== toText(value))}
-        // Where the browser draws the open list itself (styles.css), focus moves onto its options: that is not leaving the box.
+      <select ref={ref} className="celled" value={draft} aria-label={col.title} onDoubleClick={stop} onKeyDown={keys}
+        onMouseDown={(e) => { skip.current = again(e) ? Date.now() + 300 : 0 }} onMouseUp={again}
+        onClick={(e) => { e.stopPropagation(); const o = optionOf(e); if (o && !again(e)) choose(o.value) }}
+        onChange={(e) => { if (Date.now() > skip.current) choose(e.target.value) }}
+        // focus moving onto the options of the open list is not leaving the box
         onBlur={(e) => { if (!e.currentTarget.contains(e.relatedTarget as Node | null)) finish(null, false) }}>
-        <option value="">(empty)</option>
-        {!opts.includes(toText(value)) && value ? <option value={toText(value)}>{toText(value)}</option> : null}
-        {opts.map((o) => <option key={o}>{o}</option>)}
+        <Choices col={col} now={start} />
       </select>
     )
   }
@@ -453,7 +500,7 @@ export function EditingInspector({ block, columns, onChange, panelOnly }: { bloc
 
             <fieldset className="radios"><legend>Start editing with</legend>
               <label className="check"><input type="radio" name={radioGroup} checked={c.editClick !== 'single'} onChange={() => set({ editClick: undefined })} />
-                <span>A double-click<small className="hint">{panelOnly ? 'Safer: a stray tap changes nothing.' : 'Safer: a single click opens the record, as now.'}</small></span></label>
+                <span>A double-click<small className="hint">{panelOnly ? 'Safer: a stray click changes nothing.' : 'Safer: a single click opens the record.'} Dropdowns always open with one click.</small></span></label>
               <label className="check"><input type="radio" name={radioGroup} checked={c.editClick === 'single'} onChange={() => set({ editClick: 'single' })} />
                 <span>One click<small className="hint">{panelOnly ? 'Quicker on tablets.' : 'Quicker on tablets. Open a record with the ⤢ button at the start of its row (or a click on a value that can’t be edited).'}</small></span></label>
             </fieldset>

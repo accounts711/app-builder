@@ -263,7 +263,7 @@ export interface BlockConfig {
   align?: 'left' | 'center' | 'right'   // 'button' block alignment
   sendFrom?: string          // 'button' block: id of a block whose visible rows are sent along
   filterBar?: BarFilter[]    // viewer-facing filters above the block
-  editable?: boolean         // people may edit records (double-click a value, or one click: editClick)
+  editable?: boolean         // people may edit records (double-click a value, or one click: editClick; dropdowns always one click)
   editRoles?: Who[]          // which roles and named people may edit (admins always can)
   editFields?: string[]      // fields editable in the block itself (grid cells). Missing = every editable field except `readOnly` columns (older apps)
   popupEditFields?: string[] // fields editable in the record popup. Missing = same as editFields
@@ -473,7 +473,7 @@ export interface ReviewSource {
   editRoles?: Who[]          // which roles and named people may edit (admins always can)
   editFields?: string[]      // the fields that may be edited. Nothing is editable until fields are ticked.
   editStyle?: 'plain' | 'box' // 'box' = editable values in the record panel look like text boxes and open with one click
-  editClick?: EditClick      // 'single' = one click starts editing (default double-click)
+  editClick?: EditClick      // 'single' = one click starts editing (default double-click; dropdowns always one)
   recordViewId?: string      // OR a saved popup layout shared with other elements (wins over `record`)
   limit?: number             // most rows loaded (default 300, up to 1000)
 }
@@ -552,7 +552,7 @@ export interface CalSource {
   editRoles?: Who[]               // which roles and named people may edit (admins always can)
   editFields?: string[]           // the fields that may be edited. Nothing is editable until fields are ticked.
   editStyle?: 'plain' | 'box'     // 'box' = editable values look like text boxes and open with one click
-  editClick?: EditClick           // 'single' = one click starts editing (default double-click)
+  editClick?: EditClick           // 'single' = one click starts editing (default double-click; dropdowns always one)
 }
 export interface CalendarConfig {
   sources: CalSource[]

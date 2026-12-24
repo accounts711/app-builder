@@ -379,7 +379,7 @@ function KnownLiveBlock({ block, pageName, popupViews, edit, onRows, getRows, se
         <header draggable={!!edit} onDragStart={edit ? (e) => { e.dataTransfer.effectAllowed = 'move'; e.dataTransfer.setData('text/plain', block.title || block.id); edit.onDragStart() } : undefined} onDragEnd={edit?.onDragEnd} title={edit ? 'Drag to move this element' : undefined}>
           <span>{edit ? '⋮⋮' : ''}{!bare && <> {block.title}</>}</span>
           {live}
-          {editing && <span className="editchip" title={`${editing.click === 'single' ? 'Click' : 'Double-click'} a value to edit it. Changes save straight to the database.`}>✎ Editable</span>}
+          {editing && <span className="editchip" title={`${editing.click === 'single' ? 'Click a value' : 'Click a dropdown, or double-click any other value,'} to edit it. Changes save straight to the database.`}>✎ Editable</span>}
           {edit?.selected && (
             <span className="tools">
               <button onClick={(e) => { e.stopPropagation(); edit.onMove(-1) }} title="Move earlier">↑</button>

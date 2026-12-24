@@ -354,7 +354,7 @@ function Detail({ item, views, editing, pos, total, labels, onPrev, onNext, hist
     <ConnContext.Provider value={s.connectionId}>
       <div className="rv-dhead">
         <span className="rv-chip" style={{ '--c': accentOf(s, item.index) } as CSSProperties}><span className="cal-sw" />{s.label}</span>
-        {editing && !touch && <span className="editchip" title={`${editing.click === 'single' ? 'Click' : 'Double-click'} a value to edit it. Changes save straight to the database.`}>✎ Editable</span>}
+        {editing && !touch && <span className="editchip" title={`${editing.click === 'single' ? 'Click a value' : 'Click a dropdown, or double-click any other value,'} to edit it. Changes save straight to the database.`}>✎ Editable</span>}
         {history && <button type="button" className="rv-hbtn" aria-pressed={history.open} onClick={history.toggle} title="Who changed what, and when">{touch ? 'History' : '🕘 History'}</button>}
         <span className="rv-nav">
           <button type="button" onClick={onPrev} disabled={pos <= 0} aria-label="Previous record">‹</button>

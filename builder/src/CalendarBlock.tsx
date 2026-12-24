@@ -76,7 +76,7 @@ function RecordModal({ entry, block, views, main, missing, scope, onClose }: {
             <RelatedEditCtx.Provider value={related}>
               <RecordView row={entry.row} cols={entry.cols} layout={r.layout} block={r.block} editing={editing} onClose={onClose} sourceId={s.id} />
             </RelatedEditCtx.Provider>
-            {editing && <p className="cal-edit-hint">{editing.click === 'single' ? 'Click a value to change it.' : 'Double-click a value to change it.'}</p>}
+            {editing && <p className="cal-edit-hint">{editing.click === 'single' ? 'Click a value to change it.' : 'Click a dropdown, or double-click any other value, to change it.'}</p>}
             {linked}
             {buttons}
           </ActionCtx.Provider>

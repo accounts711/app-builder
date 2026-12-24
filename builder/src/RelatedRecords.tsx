@@ -6,7 +6,7 @@ import { createPortal } from 'react-dom'
 import { updateRelatedRecord } from './api'
 import { ConnContext, Thumbs, attachments, pictureItems } from './attachments'
 import { showText } from './data'
-import { CellEditor, EditCtx, TouchEditor, editClickOf, editKind, editTip, isEditableType, isTicked } from './editing'
+import { CellEditor, EditCtx, QuickSelect, TouchEditor, clickFor, editClickOf, editKind, editTip, isEditableType, isTicked } from './editing'
 import { FiltersEditor } from './FilterEditor'
 import { LINKABLE_TYPES } from './link-core'
 import { notify } from './n8n'
@@ -206,7 +206,7 @@ export function RelatedList({ it, row, cols, block, preview, click: popupClick }
   const fields = r.fields ?? []
   const paths = cleanPaths(r)
   const canEdit = !preview && !!edit.allowed && app.appId != null && !!edit.blockId && (r.editFields?.length ?? 0) > 0
-  // one click or a double-click, the same as the popup's own values (record review and calendar keep it per table, so it
+  // one click or a double-click (a dropdown: always one click), the same as the popup's own values (record review and calendar keep it per table, so it
   // comes from the popup's editing; the block's setting otherwise)
   const click: EditClick = popupClick ?? (block ? editClickOf(block.config, 'popup') : 'double')
   const save = async (x: RelatedRow, field: string, value: unknown) => {
@@ -233,6 +233,9 @@ export function RelatedList({ it, row, cols, block, preview, click: popupClick }
   const found = touch && ed ? state.rows.find((x) => idOf(x) === ed.key) : undefined
   if (found) kept.current = found
   const edRow = found ?? (touch && ed && idOf(kept.current) === ed.key ? kept.current : undefined), edCol = edRow?.cols.find((c) => c.title === ed!.field)
+  // with a mouse: when every column shown takes the click itself (dropdowns, tick boxes), the row gets a button to open its record by
+  const taken = (x: RelatedRow, f: string) => { const c = x.cols.find((y) => y.title === f); return canEdit && !!r.editFields?.includes(f) && relatedEditable(c) && (editKind(c) === 'check' || clickFor(click, c) === 'single') }
+  const openBtn = !touch && state.rows.some((x) => fields.every((f) => taken(x, f)))
   return (
     <div className="rel-list">
       {(title || r.showCount) && <div className="rel-title">{title}{r.showCount && !state.loading && <small> ({state.total})</small>}</div>}
@@ -242,7 +245,7 @@ export function RelatedList({ it, row, cols, block, preview, click: popupClick }
         : (
           <div className="rel-scroll">
             <table className="rel-table">
-              <thead><tr>{fields.map((f) => <th key={f}>{f}</th>)}{touch && <th aria-label="Open" />}</tr></thead>
+              <thead><tr>{fields.map((f) => <th key={f}>{f}</th>)}{(touch || openBtn) && <th className={openBtn ? 'open-cell' : undefined} aria-label="Open" />}</tr></thead>
               <tbody>
                 {state.rows.map((x) => (
                   <tr key={`${x.tableId}|${String(x.key)}`} onClick={() => !ed && setOpen(x)} title="Open this record">
@@ -264,15 +267,18 @@ export function RelatedList({ it, row, cols, block, preview, click: popupClick }
                         return <td key={f} className="rel-check" onClick={(e) => e.stopPropagation()}><input type="checkbox" checked={on} aria-label={f} onChange={() => { setEd(undefined); void save(x, f, !on) }} /></td>
                       }
                       const me = ed && ed.key === `${x.tableId}|${String(x.key)}` && ed.field === f
-                      if (can && me) return <td key={f} className="editing" onClick={(e) => e.stopPropagation()}><CellEditor col={col!} value={v} onCancel={() => setEd(undefined)} onCommit={(nv) => { setEd(undefined); void save(x, f, nv) }} /></td>
+                      const pick = can && me && editKind(col) === 'select'   // a dropdown lies over its cell, so nothing in the list moves
+                      if (can && me) return <td key={f} className={pick ? 'ed-cell one picking' : 'editing'} data-ed={pick ? 'select' : undefined} onClick={(e) => e.stopPropagation()}>{pick && cellOf(v, col, conn)}<CellEditor col={col!} value={v} onCancel={() => setEd(undefined)} onCommit={(nv) => { setEd(undefined); void save(x, f, nv) }} /></td>
+                      const how = clickFor(click, col)
                       const start = (e: React.MouseEvent) => { e.stopPropagation(); setEd({ key: `${x.tableId}|${String(x.key)}`, field: f }) }
                       return (
-                        <td key={f} className={can ? 'ed-cell' + (click === 'single' ? ' one' : '') : undefined} data-ed={can ? editKind(col) : undefined} title={can ? editTip(click) : undefined}
-                          onClick={can && click === 'single' ? start : undefined} onDoubleClick={can ? start : undefined}>
-                          {cellOf(v, col, conn)}
+                        <td key={f} className={can ? 'ed-cell' + (how === 'single' ? ' one' : '') : undefined} data-ed={can ? editKind(col) : undefined} title={can ? editTip(how) : undefined}
+                          onClick={can && how === 'single' ? start : undefined} onDoubleClick={can ? start : undefined}>
+                          {cellOf(v, col, conn)}{can && <QuickSelect col={col} value={v} onPick={(nv) => void save(x, f, nv)} />}
                         </td>
                       )
                     })}
+                    {openBtn && <td className="open-cell" onClick={(e) => e.stopPropagation()}><button type="button" className="row-open" title="Open this record" aria-label="Open this record" onClick={() => setOpen(x)}>⤢</button></td>}
                     {touch && <td className="row-go"><button type="button" aria-label="Open this record" onClick={(e) => { e.stopPropagation(); setOpen(x) }}>›</button></td>}
                   </tr>
                 ))}

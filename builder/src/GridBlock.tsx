@@ -4,7 +4,7 @@ import { ActionBtn } from './Actions'
 import { isAttachmentValue, linkAtt, Thumbs } from './attachments'
 import { BulkBar, useSelection } from './BulkBar'
 import { cellText, formatCell, groupRows, resolveColumns, ruleMatches } from './data'
-import { CellEditor, editKind, editTip, isTicked, TouchEditor } from './editing'
+import { CellEditor, QuickSelect, clickFor, editKind, editTip, isTicked, TouchEditor } from './editing'
 import type { EditApi } from './editing'
 import { Chip, GroupLabel } from './KanbanBlock'
 import { sectionOrder, toggled } from './kanban-core'
@@ -38,7 +38,7 @@ export function GridBlock({ block, rows, columns, onOpen, editing }: {
   // row opens the record at once. With a mouse nothing of this applies.
   const touch = useTouch()
   // Inline editing: double-click a value (a single click still opens the record, after a short wait so a double-click can
-  // win), or with one-click editing a click on an editable value edits it and the row's ⤢ button opens the record.
+  // win; a dropdown opens with one click), or with one-click editing a click on an editable value edits it and the row's ⤢ button opens the record.
   const keyField = columns.find((x) => x.pk)?.title
   const [ed, setEd] = useState<{ key: unknown; field: string; row?: NcRecord }>()
   const [flash, setFlash] = useState<string>()
@@ -97,8 +97,10 @@ export function GridBlock({ block, rows, columns, onOpen, editing }: {
   // Frozen first column: the small leading columns and the first data column stay put when scrolling sideways. Their left
   // offsets are measured from the table itself, so column widths (set or automatic) are always right.
   // One-click editing takes the click on a value, so each row gets a small "open" button for its record.
-  const oneClick = editing?.click === 'single'
-  const openBtn = oneClick && s.rowClick !== 'none' && !touch
+  // (So does a dropdown or a tick box always: a table with nothing else in it needs the button too.)
+  const oneClick = (f: string) => !!editing?.can(f) && clickFor(editing.click, columns.find((x) => x.title === f)) === 'single'
+  const noPlain = !!editing && cols.length > 0 && cols.every((k) => oneClick(k.field) || (editing.can(k.field) && editKind(columns.find((x) => x.title === k.field)) === 'check'))
+  const openBtn = (editing?.click === 'single' || noPlain) && s.rowClick !== 'none' && !touch
   const chev = touch && s.rowClick !== 'none'   // for a finger: a › at the end of every row, always in view to open it by
   const lead: Lead[] = [...(first ? ['actions' as const] : []), ...(bulk ? ['tick' as const] : []), ...(openBtn ? ['open' as const] : []), ...(s.showRowNumbers ? ['num' as const] : [])]
   const frozenN = s.freezeFirst && cols.length ? lead.length + 1 : 0
@@ -226,7 +228,7 @@ export function GridBlock({ block, rows, columns, onOpen, editing }: {
           const canEd = !!editing && !!keyField && editing.can(k.field)
           const cid = canEd ? `${String(r[keyField!])}|${k.field}` : ''
           const isEd = canEd && !!ed && ed.key === r[keyField!] && ed.field === k.field
-          const kind = canEd ? editKind(col) : undefined
+          const kind = canEd ? editKind(col) : undefined, one = canEd && oneClick(k.field)
           const startEd = (e: React.MouseEvent) => { e.stopPropagation(); window.clearTimeout(timer.current); setEd({ key: r[keyField!], field: k.field }) }
           if (touch && canEd && col) {
             const busy = ticking.has(cid), name = k.label || k.field, cls = 'tv-cell' + (flash === cid ? ' flash' : '') + frozen(j)
@@ -267,18 +269,21 @@ export function GridBlock({ block, rows, columns, onOpen, editing }: {
               </td>
             )
           }
+          const shows = pics ? <Thumbs value={raw} size={k.imgSize} />
+            : links.length ? <Thumbs items={links} size={k.imgSize} />
+            : k.format === 'badge' && text ? <Chip color={col?.colors?.[cellText(raw)]}>{text}</Chip> : text
+          const pick = isEd && kind === 'select'   // a dropdown lies over its cell, so nothing in the table moves
           return (
-            <td key={k.field} className={(canEd ? 'ed-cell ' + (oneClick ? 'one ' : '') : '') + (isEd ? 'editing ' : '') + (flash === cid && cid ? 'flash' : '') + frozen(j)}
-              data-ed={isEd ? undefined : kind}
-              title={canEd && !isEd ? editTip(editing!.click) : undefined}
-              onClick={canEd && oneClick && !isEd ? startEd : undefined}
+            <td key={k.field} className={(canEd ? 'ed-cell ' + (one ? 'one ' : '') : '') + (pick ? 'picking ' : isEd ? 'editing ' : '') + (flash === cid && cid ? 'flash' : '') + frozen(j)}
+              data-ed={isEd && !pick ? undefined : kind}
+              title={canEd && !isEd ? editTip(one ? 'single' : 'double') : undefined}
+              onClick={one && !isEd ? startEd : undefined}
               onDoubleClick={canEd && !isEd ? startEd : undefined}
               style={cell({ textAlign: k.align, fontWeight: k.bold ? 700 : undefined, background: cellRule?.bg, color: cellRule?.fg, verticalAlign: pics || links.length ? 'middle' : undefined, ...frz(j, cellRule?.bg ?? base) })}>
               {/* `block` is an optional prop CellEditor is gaining (pickers for link and picture fields); passed as a spread so this compiles before and after */}
-              {isEd && col ? <CellEditor col={col} value={raw} onCancel={() => setEd(undefined)} onCommit={(v) => commit(r, k.field, v)} {...{ block }} />
-                : pics ? <Thumbs value={raw} size={k.imgSize} />
-                : links.length ? <Thumbs items={links} size={k.imgSize} />
-                : k.format === 'badge' && text ? <Chip color={col?.colors?.[cellText(raw)]}>{text}</Chip> : text}
+              {(!isEd || pick) && shows}
+              {!isEd && one && <QuickSelect col={col} value={raw} onPick={(v) => void commit(r, k.field, v)} />}
+              {isEd && col && <CellEditor col={col} value={raw} onCancel={() => setEd(undefined)} onCommit={(v) => commit(r, k.field, v)} {...{ block }} />}
             </td>
           )
         })}
@@ -307,7 +312,7 @@ export function GridBlock({ block, rows, columns, onOpen, editing }: {
                   : <th key="num" className={frozen(j).trim()} style={head({ width: 36, ...frz(j, s.headerBg, true) })}>#</th>)}
                 {cols.map((k, n) => (
                   <th key={k.field} className={frozen(lead.length + n).trim()} style={head({ width: k.width, textAlign: k.align, ...frz(lead.length + n, s.headerBg, true) })}>
-                    {k.label || k.field}{editing?.can(k.field) && <span className="edit-flag" title={touch ? undefined : `You can edit this column: ${editing.click === 'single' ? 'click' : 'double-click'} a value`}>✎</span>}
+                    {k.label || k.field}{editing?.can(k.field) && <span className="edit-flag" title={touch ? undefined : `You can edit this column: ${oneClick(k.field) ? 'click' : 'double-click'} a value`}>✎</span>}
                   </th>
                 ))}
                 {last && <th style={head({ width: 1 })}>Actions</th>}

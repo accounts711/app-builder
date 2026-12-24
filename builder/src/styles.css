@@ -492,6 +492,12 @@ td.ed-cell:hover { background: color-mix(in srgb, var(--accent) 9%, transparent)
 td.ed-cell:hover::after { content: '\270E'; position: absolute; right: 5px; top: 50%; transform: translateY(-50%); font-size: 11px; color: var(--accent); }
 td.editing { padding: 0 !important; outline: 2px solid var(--accent) !important; outline-offset: -2px; background: var(--panel) !important; }
 td.editing::after { display: none; }
+/* a dropdown being changed lies over its whole cell: the table does not move, and its list opens beside the cell, not in it */
+td.picking { outline: none !important; }
+td.picking::before { display: none; }
+td.picking > select.celled { position: absolute; inset: 0; width: 100%; min-width: 0; height: 100%; padding-block: 0; outline: 2px solid var(--accent); outline-offset: -2px; }
+/* Safari only (QuickSelect in editing.tsx): takes the click, the value under it is what people see */
+.quick-sel { position: absolute; inset: 0; width: 100%; min-width: 0; height: 100%; min-height: 0; margin: 0; padding: 0; opacity: 0; cursor: pointer; }
 .celled { width: 100%; min-width: 90px; border: 0; border-radius: 0; background: var(--panel); padding: 7px 10px; font: inherit; }
 .celled:focus { outline: none; }
 textarea.celled { resize: vertical; min-height: 64px; }

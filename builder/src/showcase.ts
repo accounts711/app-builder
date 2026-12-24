@@ -153,7 +153,7 @@ export function buildShowcase(tableId: string, tableName: string, cols: ColumnMe
 
   // 7b. Editing
   pages.push(page('Editing',
-    note('Try: columns marked ✎ can be edited (you choose which ones in the block’s “Editing” section; here Item, Status and Total in the table, and only Status in the popup). Double-click a value to change it (Enter saves, Esc cancels). A dotted outline and a pencil show what is editable. Double-click also works inside the record popup, which ends with an Edit history panel: change a Status there and it appears as a message. Checkboxes, dropdowns and dates get the right kind of editor. In Edit, the “Editing” section also sets who may edit. Real databases also need “Allow editing” switched on for the connection in Settings.'),
+    note('Try: columns marked ✎ can be edited (you choose which ones in the block’s “Editing” section; here Item, Status and Total in the table, and only Status in the popup). Click a dropdown, or double-click any other value, to change it (Enter saves, Esc cancels). A dotted outline and a pencil show what is editable. Double-click also works inside the record popup, which ends with an Edit history panel: change a Status there and it appears as a message. Checkboxes, dropdowns and dates get the right kind of editor. In Edit, the “Editing” section also sets who may edit. Real databases also need “Allow editing” switched on for the connection in Settings.'),
     mk('grid', 'Editable records', 12, {
       columns: plain.slice(0, 7).map((c) => ({ field: c.title, ...(c.uidt === 'SingleSelect' ? { format: 'badge' as const } : {}), ...(c.uidt === 'Attachment' ? { imgSize: 'small' as const } : {}) })),
       style: { pageSize: 8, search: true },
