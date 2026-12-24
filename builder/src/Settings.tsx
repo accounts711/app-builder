@@ -6,7 +6,7 @@ import { allows, opensApp } from './access-core'
 import { DEMO } from './demo'
 import { ActivityLog } from './ActivityLog'
 import { askConfirm } from './dialogs'
-import { addressProblem, filterPeople, initialOf, LOCK_CHOICES, lockLabel, makePassword, onNetworks, passwordProblem, passwordRule, PERSON_ROLE_HINTS, PERSON_ROLE_LABELS, PERSON_ROLE_PLURALS, PERSON_ROLES, pinProblem, relativeTime, roleCounts, sortPeople } from './people-core'
+import { addressProblem, emailProblem, filterPeople, initialOf, LOCK_CHOICES, lockLabel, makePassword, makePin, onNetworks, passwordProblem, passwordRule, PERSON_ROLE_HINTS, PERSON_ROLE_LABELS, PERSON_ROLE_PLURALS, PERSON_ROLES, pinProblem, relativeTime, roleCounts, sortPeople } from './people-core'
 import type { PersonRole } from './people-core'
 import { Link } from './router'
 import type { Who } from './types'
@@ -290,8 +290,10 @@ const whereWords = (sec: SecuritySettings | undefined, role: PersonRole) =>
   !sec ? '' : sec.where[role] === 'studio' ? 'only on the studio network' : 'from anywhere'
 
 /** One person's add / edit panel, sliding in from the side. Saving sends only what changed. */
-function PersonDrawer({ user, apps, sec, me, onClose, onChanged }: {
+function PersonDrawer({ user, apps, sec, me, google, superEmail, others = [], onClose, onChanged }: {
   user?: UserInfo; apps: AppChoice[]; sec?: SecuritySettings; me?: string
+  /** People sign in with Google and a PIN; `others`: everyone else, to say who already uses the same Google account. */
+  google?: boolean; superEmail?: string; others?: UserInfo[]
   onClose: (message?: string) => void; onChanged: () => void
 }) {
   const isNew = !user
@@ -299,7 +301,10 @@ function PersonDrawer({ user, apps, sec, me, onClose, onChanged }: {
   const [displayName, setDisplayName] = useState(user?.displayName ?? '')
   const [username, setUsername] = useState(user?.username ?? '')
   const [role, setRole] = useState<PersonRole>(user?.role ?? 'floor')
-  const [pwOpen, setPwOpen] = useState(isNew)
+  const [email, setEmail] = useState(user?.email ?? '')
+  const mail = email.trim().toLowerCase(), moved = mail !== (user?.email ?? '')
+  const sharers = google && mail ? others.filter((o) => o.email === mail) : []
+  const [pwOpen, setPwOpen] = useState(isNew && !google)
   const [password, setPassword] = useState('')
   const [showPw, setShowPw] = useState(false)
   const [copied, setCopied] = useState(false)
@@ -330,6 +335,7 @@ function PersonDrawer({ user, apps, sec, me, onClose, onChanged }: {
   const name = displayName.trim() || username.trim() || 'this person'
   const appsNow = all ? 'all' as const : picked
   const body = (): UserBody => {
+    if (google && isNew) return { displayName: displayName.trim(), email: mail, pin, role, apps: appsNow, anywhere }
     if (isNew) return { username: username.trim().toLowerCase(), displayName: displayName.trim() || undefined, password, role, apps: appsNow, anywhere, ...(pin && role === 'floor' ? { pin } : {}) }
     const b: UserBody = {}
     if (displayName.trim() !== (user.displayName ?? '')) b.displayName = displayName.trim()
@@ -338,11 +344,12 @@ function PersonDrawer({ user, apps, sec, me, onClose, onChanged }: {
     if (disabled !== !!user.disabled) b.disabled = disabled
     if (anywhere !== !!user.anywhere) b.anywhere = anywhere
     if (pwOpen && password) b.password = password
-    if (role === 'floor' && pinMode === 'set' && pin) b.pin = pin
-    if (role === 'floor' && pinMode === 'clear') b.pin = null
+    if (google && moved) b.email = mail
+    if ((google || role === 'floor') && pin && (pinMode === 'set' || moved)) b.pin = pin
+    if (!google && role === 'floor' && pinMode === 'clear') b.pin = null
     return b
   }
-  const dirty = isNew ? !!(username || displayName || password || pin) : Object.keys(body()).length > 0
+  const dirty = isNew ? !!(username || displayName || password || pin || email) : Object.keys(body()).length > 0
 
   const close = async () => {
     if (busy) return
@@ -353,15 +360,19 @@ function PersonDrawer({ user, apps, sec, me, onClose, onChanged }: {
   const save = async (e?: FormEvent) => {
     e?.preventDefault()
     setErr('')
-    if (isNew && !username.trim()) return setErr('Give them a username to sign in with.')
-    if ((isNew || (pwOpen && password)) && passwordProblem(password, role)) return setErr(passwordProblem(password, role))
+    if (google) {
+      if (isNew && !displayName.trim()) return setErr('Give them a name.')
+      if ((isNew || moved) && emailProblem(mail)) return setErr(emailProblem(mail))
+      if (isNew || moved || (pinMode === 'set' && pin)) { const p = pin ? pinProblem(pin) : 'Give them a PIN.'; if (p) return setErr(p) }
+    } else if (isNew && !username.trim()) return setErr('Give them a username to sign in with.')
+    if (!google && (isNew || (pwOpen && password)) && passwordProblem(password, role)) return setErr(passwordProblem(password, role))
     if (role === 'floor' && pinMode === 'set' && pin && pinProblem(pin)) return setErr(pinProblem(pin))
     const b = body()
     if (!isNew && Object.keys(b).length === 0) return onClose()
     setBusy(true)
     try {
       if (isNew) await createUser(b); else await updateUser(user.username, b)
-      onClose(isNew ? `Added ${name}.${password ? ' Give them their password in person.' : ''}` : `Saved the changes to ${name}.`)
+      onClose(isNew ? `Added ${name}.${google ? ' Tell them their PIN in person.' : password ? ' Give them their password in person.' : ''}` : `Saved the changes to ${name}.`)
     } catch (x) { setErr((x as Error).message); setBusy(false) }
   }
   // Things done at once (not on Save): removing a passkey, signing out everywhere.
@@ -407,7 +418,7 @@ function PersonDrawer({ user, apps, sec, me, onClose, onChanged }: {
               <input ref={first} value={displayName} maxLength={60} onChange={(e) => setDisplayName(e.target.value)} placeholder="e.g. Sam Byrne" autoComplete="off" />
               <small>How they appear in People, the activity log and on the lock screen.</small>
             </label>
-            {isNew ? (
+            {google ? null : isNew ? (
               <label className="pp-field">Username
                 <input value={username} onChange={(e) => setUsername(e.target.value.toLowerCase())} autoCapitalize="none" autoComplete="off" spellCheck={false} placeholder="e.g. sam" required />
                 <small>What they type to sign in: letters, numbers, dots or dashes. It can’t be changed later.</small>
@@ -421,7 +432,7 @@ function PersonDrawer({ user, apps, sec, me, onClose, onChanged }: {
                 return (
                   <label key={r} className={'pp-role' + (role === r ? ' on' : '') + (off ? ' off' : '')} title={off ? 'You can’t change your own role while you are signed in with this account.' : undefined}>
                     <input type="radio" name="pp-role" value={r} checked={role === r} disabled={off} onChange={() => setRole(r)} />
-                    <span><b>{PERSON_ROLE_LABELS[r]}</b><small>{PERSON_ROLE_HINTS[r]}</small></span>
+                    <span><b>{PERSON_ROLE_LABELS[r]}</b><small>{google && r === 'admin' ? 'Builds apps and changes connections. Only the super admin changes people and security.' : PERSON_ROLE_HINTS[r]}</small></span>
                   </label>
                 )
               })}
@@ -430,7 +441,36 @@ function PersonDrawer({ user, apps, sec, me, onClose, onChanged }: {
 
           <fieldset className="pp-sec">
             <legend>Sign-in</legend>
-            {pwOpen ? (
+            {google && <>
+              <label className="pp-field">Google account
+                <input type="email" value={email} disabled={self} onChange={(e) => setEmail(e.target.value)} autoCapitalize="none" autoComplete="off" spellCheck={false} placeholder="name@example.com" />
+                <small>{self ? 'You can’t change your own Google account while you are signed in with it.' : sharers.length ? <>Also used by <b>{sharers.map((o) => o.displayName || o.username).join(', ')}</b>. That’s fine: their PINs tell them apart.</> : 'The address they sign in to Google with. Several people can use the same one.'}</small>
+                {role === 'admin' && superEmail && mail === superEmail && <small className="pp-warn">An admin on this account is a super admin: they can change everyone’s names and PINs.</small>}
+              </label>
+              {isNew || moved || pinMode === 'set' || !user?.hasPin ? (
+                <div className="pp-field">
+                  <label htmlFor="pp-gpin">{isNew ? 'PIN' : 'New PIN'}</label>
+                  <div className="pp-pwrow">
+                    <input id="pp-gpin" className="pin-input" type={showPin ? 'text' : 'password'} inputMode="numeric" value={pin} onChange={(e) => { setPin(e.target.value.replace(/\D/g, '').slice(0, 4)); setPinMode('set') }} autoComplete="off" />
+                    <button type="button" onClick={() => setShowPin(!showPin)} aria-pressed={showPin}>{showPin ? 'Hide' : 'Show'}</button>
+                    <button type="button" onClick={() => { setPin(makePin((n) => crypto.getRandomValues(new Uint8Array(n)))); setPinMode('set'); setShowPin(true) }}>Make one up</button>
+                  </div>
+                  <small>4 numbers. Tell them in person: it can’t be seen again after saving.{!isNew && ' Saving signs them out everywhere.'}{!isNew && moved && ' A different Google account needs a new PIN.'}</small>
+                  {!isNew && !moved && user?.hasPin && <button type="button" className="linkbtn pp-inline" onClick={() => { setPinMode('keep'); setPin('') }}>Keep the current PIN</button>}
+                </div>
+              ) : (
+                <div className="pp-line"><span className="grow">PIN <span className="hint">· set {user.pinSetAt ? relativeTime(user.pinSetAt) : 'earlier'}</span></span><button type="button" onClick={() => setPinMode('set')}>Set a new PIN</button></div>
+              )}
+              {!isNew && user?.pinLocked && !moved && (
+                <div className="pp-line"><span className="grow pp-warn">Too many wrong PINs on this Google account, so nobody can use a PIN on it for a while.</span><button type="button" onClick={() => void now(() => updateUser(user.username, { clearPinTries: true }), 'They can try their PIN again now.')}>Let them try again</button></div>
+              )}
+              {!isNew && user?.email && !moved && (
+                <div className="pp-line"><span className="grow"><small className="hint">Only if this address was given to someone new and Google sign-in says it “belongs to a different Google account”.</small></span><button type="button" onClick={async () => {
+                  if (await askConfirm(`Accept a new Google account for ${user.email}? Do this only if you know why the account changed: the next one to sign in with that address is accepted from then on. Everyone who uses that address is signed out now and has to choose their Google account again.`, { title: 'Reset Google account', ok: 'Reset' })) void now(() => updateUser(user.username, { resetGoogle: true }), 'Reset. The next sign-in with that address is accepted.')
+                }}>Reset Google account</button></div>
+              )}
+            </>}
+            {google ? null : pwOpen ? (
               <div className="pp-field">
                 <label htmlFor="pp-pw">{isNew ? 'Password' : 'New password'}</label>
                 <div className="pp-pwrow">
@@ -446,16 +486,16 @@ function PersonDrawer({ user, apps, sec, me, onClose, onChanged }: {
               <div className="pp-line"><span className="grow">Password</span><button type="button" onClick={() => setPwOpen(true)}>Set a new password</button></div>
             )}
 
-            {role !== 'floor' ? (
+            {google ? null : role !== 'floor' ? (
               <div className="pp-line"><small className="grow">{user?.hasPin ? 'Their PIN will be removed when you save: only floor staff have a PIN. ' : ''}{PERSON_ROLE_LABELS[role]}s don’t have a PIN. They unlock with their password or a passkey.</small></div>
             ) : isNew || pinMode === 'set' ? (
               <div className="pp-field">
                 <label htmlFor="pp-pin">{isNew ? 'PIN (optional)' : 'New PIN'}</label>
                 <div className="pp-pwrow">
-                  <input id="pp-pin" className="pin-input" type={showPin ? 'text' : 'password'} inputMode="numeric" pattern="[0-9]*" maxLength={8} value={pin} onChange={(e) => setPin(e.target.value.replace(/\D/g, ''))} autoComplete="off" />
+                  <input id="pp-pin" className="pin-input" type={showPin ? 'text' : 'password'} inputMode="numeric" pattern="[0-9]*" maxLength={4} value={pin} onChange={(e) => setPin(e.target.value.replace(/\D/g, ''))} autoComplete="off" />
                   <button type="button" onClick={() => setShowPin(!showPin)} aria-pressed={showPin}>{showPin ? 'Hide' : 'Show'}</button>
                 </div>
-                <small>4 to 8 numbers. They sign in with their name and PIN at the studio, and unlock the screen with it. {isNew ? 'Leave it empty and they choose their own after signing in.' : ''}</small>
+                <small>4 numbers. They sign in with their name and PIN at the studio, and unlock the screen with it. {isNew ? 'Leave it empty and they choose their own after signing in.' : ''}</small>
                 {pin && pinProblem(pin) && pin.length >= 4 && <small className="pp-warn">{pinProblem(pin)}</small>}
                 {!isNew && <button type="button" className="linkbtn pp-inline" onClick={() => { setPinMode('keep'); setPin('') }}>Keep the current PIN</button>}
               </div>
@@ -469,7 +509,7 @@ function PersonDrawer({ user, apps, sec, me, onClose, onChanged }: {
               </div>
             )}
 
-            {!isNew && (
+            {!isNew && !google && (
               <div className="pp-field">
                 <span className="pp-lbl">Passkeys</span>
                 {keys_.length === 0 ? <small>None yet. People add passkeys themselves, on their own device, from My account.</small> : (
@@ -492,7 +532,7 @@ function PersonDrawer({ user, apps, sec, me, onClose, onChanged }: {
               <div className="pp-line">
                 <span className="grow"><small className="hint">Signs them out on every device, e.g. after a tablet or phone goes missing.</small></span>
                 <button type="button" onClick={async () => {
-                  if (await askConfirm(`Sign ${name} out on every device? They can sign in again straight away with their password or a passkey.`, { title: 'Sign out everywhere', ok: 'Sign out everywhere' }))
+                  if (await askConfirm(`Sign ${name} out on every device? They can sign in again straight away with ${google ? 'Google and their PIN' : 'their password or a passkey'}.`, { title: 'Sign out everywhere', ok: 'Sign out everywhere' }))
                     void now(() => updateUser(user.username, { signOutEverywhere: true }), `${name} has been signed out everywhere.`)
                 }}>Sign out everywhere</button>
               </div>
@@ -560,7 +600,7 @@ function PersonDrawer({ user, apps, sec, me, onClose, onChanged }: {
 
         <footer className="pp-drawer-foot">
           <div className="pp-err" role="alert">{err ? <>✗ {err}</> : ok ? <span className="pp-ok">✓ {ok}</span> : null}</div>
-          <button type="submit" form="pp-form" className="primary" disabled={busy || (isNew ? !username.trim() || !password : !dirty)}>{busy ? 'Saving…' : isNew ? 'Add person' : 'Save changes'}</button>
+          <button type="submit" form="pp-form" className="primary" disabled={busy || (isNew ? (google ? !displayName.trim() || !mail || pin.length < 4 : !username.trim() || !password) : !dirty)}>{busy ? 'Saving…' : isNew ? 'Add person' : 'Save changes'}</button>
           <button type="button" onClick={() => void close()} disabled={busy}>Cancel</button>
         </footer>
       </div>
@@ -568,7 +608,7 @@ function PersonDrawer({ user, apps, sec, me, onClose, onChanged }: {
   )
 }
 
-function People({ me }: { me?: string }) {
+function People({ me, google, superEmail, mayChange = true }: { me?: string; google?: boolean; superEmail?: string; mayChange?: boolean }) {
   const [users, setUsers] = useState<UserInfo[]>()
   const [apps, setApps] = useState<AppChoice[]>([])
   const [sec, setSec] = useState<SecuritySettings>()
@@ -607,9 +647,9 @@ function People({ me }: { me?: string }) {
       <div className="pp-top">
         <div className="grow">
           <h2>People</h2>
-          <p className="hint">Everyone who signs in with their own name. Each person gets a role and the apps they can open, and can add passkeys. Floor staff also get a PIN: at the studio they sign in with their name and PIN. In the builder you can also limit an app, a page, editing, a form or a button to a role or to named people.</p>
+          {google ? <p className="hint">Everyone who can sign in: with a Google account, then a PIN. Several people can share one Google account; the PIN says who it is, and that person’s role decides what they can do.{!mayChange && <> <b>Only the super admin can change people.</b></>}</p> : <p className="hint">Everyone who signs in with their own name. Each person gets a role and the apps they can open, and can add passkeys. Floor staff also get a PIN: at the studio they sign in with their name and PIN. In the builder you can also limit an app, a page, editing, a form or a button to a role or to named people.</p>}
         </div>
-        <button className="primary pp-add" onClick={() => show()}>+ Add person</button>
+        {mayChange && <button className="primary pp-add" onClick={() => show()}>+ Add person</button>}
       </div>
       {err && <div className="probe bad" role="alert">✗ {err}</div>}
       {note && <div className="probe ok" role="status">✓ {note} <button className="linkbtn" onClick={() => setNote('')}>Dismiss</button></div>}
@@ -642,34 +682,35 @@ function People({ me }: { me?: string }) {
             const signIn = u.lastLogin ? `Signed in ${relativeTime(u.lastLogin)}` : 'Never signed in'
             return (
               <li key={u.username}>
-                <button type="button" className={'pp-row' + (u.disabled ? ' off' : '')} onClick={() => show(u.username)}>
+                <button type="button" className={'pp-row' + (u.disabled ? ' off' : '')} disabled={!mayChange} onClick={() => show(u.username)}>
                   <span className="pp-avatar" data-role={u.role} aria-hidden="true">{initialOf(u.displayName || u.username)}</span>
                   <span className="pp-who">
                     <b>{u.displayName || u.username}{u.username === me && <span className="hint"> (you)</span>}</b>
-                    {u.displayName && <small>{u.username}</small>}
+                    {google ? <small>{u.email || 'No Google account yet'}</small> : u.displayName && <small>{u.username}</small>}
                   </span>
                   <span className="pp-tags">
-                    <span className={'tag role-' + u.role}>{PERSON_ROLE_LABELS[u.role]}</span>
+                    <span className={'tag role-' + u.role}>{u.superAdmin ? 'Super admin' : PERSON_ROLE_LABELS[u.role]}</span>
+                    {google && !u.disabled && (!u.email || !u.hasPin) && <span className="tag warn" title="They can’t sign in until they have a Google account and a PIN here">Can’t sign in yet</span>}
                     {u.disabled && <span className="tag mute">Disabled</span>}
-                    {!u.disabled && u.role === 'floor' && u.pinLocked && <span className="tag warn" title="Too many wrong PINs in a row. They can sign in with their password, or you can set a new PIN.">PIN locked</span>}
-                    {!u.disabled && u.role === 'floor' && u.hasPin === false && <span className="tag warn" title="They unlock with their password until they choose a PIN">No PIN</span>}
-                    {n > 0 && <span className="tag mute" title={u.passkeys!.map((k) => k.name).join(', ')}>🔑 {n} passkey{n === 1 ? '' : 's'}</span>}
+                    {!u.disabled && (google || u.role === 'floor') && u.pinLocked && <span className="tag warn" title={google ? 'Too many wrong PINs on this Google account. It opens again by itself, or the super admin can let them try again.' : 'Too many wrong PINs in a row. They can sign in with their password, or you can set a new PIN.'}>PIN locked</span>}
+                    {!google && !u.disabled && u.role === 'floor' && u.hasPin === false && <span className="tag warn" title="They unlock with their password until they choose a PIN">No PIN</span>}
+                    {!google && n > 0 && <span className="tag mute" title={u.passkeys!.map((k) => k.name).join(', ')}>🔑 {n} passkey{n === 1 ? '' : 's'}</span>}
                     {u.anywhere && sec?.where[u.role] === 'studio' && <span className="tag" title="May sign in from outside the studio">Anywhere</span>}
                   </span>
                   <span className="pp-meta">
                     <span>{appNames(u)}</span>
                     <span title={u.lastLogin ? `${new Date(u.lastLogin).toLocaleString()}${u.lastLoginIp ? ` from ${u.lastLoginIp}` : ''}` : undefined}>{signIn}</span>
                   </span>
-                  <span className="pp-edit" aria-hidden="true">Edit ›</span>
+                  {mayChange && <span className="pp-edit" aria-hidden="true">Edit ›</span>}
                 </button>
               </li>
             )
           })}
         </ul>
       )}
-      <p className="hint pp-foot">The shared admin password is not listed here: it always works, from anywhere, as a way back in.</p>
+      {!google && <p className="hint pp-foot">The shared admin password is not listed here: it always works, from anywhere, as a way back in.</p>}
       {open && (open.username === undefined || editing) && (
-        <PersonDrawer key={open.username ?? 'new'} user={editing} apps={apps} sec={sec} me={me} onClose={closed} onChanged={load} />
+        <PersonDrawer key={open.username ?? 'new'} user={editing} apps={apps} sec={sec} me={me} google={google} superEmail={superEmail} others={(users ?? []).filter((u) => u.username !== editing?.username)} onClose={closed} onChanged={load} />
       )}
     </section>
   )
@@ -689,6 +730,7 @@ function withDefaults(s?: Partial<SecuritySettings>): SecuritySettings {
 const newId = () => 'n' + Date.now().toString(36) + Math.random().toString(36).slice(2, 6)
 
 function Security({ session }: { session?: Session }) {
+  const google = !!session?.google?.on, mayChange = !google || !!session?.google?.superAdmin
   const [info, setInfo] = useState<SecurityInfo>()
   const [d, setD] = useState<SecuritySettings>()
   const [err, setErr] = useState('')
@@ -718,10 +760,17 @@ function Security({ session }: { session?: Session }) {
   }
 
   return (
-    <>
+    <fieldset className="sc-all" disabled={!mayChange}>
+      {!mayChange && <div className="banner">Only the super admin can change these.</div>}
+      {google && (
+        <section className="setsec">
+          <h2>Signing in</h2>
+          <p className="hint">Everyone signs in with <b>Google</b> and then their own <b>4-number PIN</b>. Passwords and passkeys are switched off. After 5 wrong PINs a Google account has to wait 15 minutes, and after 20 in a day it has to wait until the next day.</p>
+        </section>
+      )}
       <section className="setsec">
         <h2>Studio network</h2>
-        <p className="hint">The internet address the studio’s own Wi-Fi and tablets reach this app from. Once it is listed here, you can keep some people’s accounts to the studio, and floor staff can sign in there by tapping their name and typing their PIN (that works only on this network).</p>
+        <p className="hint">The internet address the studio’s own Wi-Fi and tablets reach this app from. Once it is listed here, you can keep some people’s accounts to the studio{google ? '.' : ', and floor staff can sign in there by tapping their name and typing their PIN (that works only on this network).'}</p>
         <div className={'sc-here' + (here ? ' on' : '')}>
           <span className="sc-dot" aria-hidden="true" />
           <span className="grow">This device is on <code>{info.yourAddress || 'an unknown address'}</code>{' · '}<b>{here ? 'on the studio network' : 'not on the studio network'}</b></span>
@@ -774,12 +823,12 @@ function Security({ session }: { session?: Session }) {
         {meAdmin && d.where.admin === 'studio' && !here && (
           <div className="banner inline">You are an admin signed in from outside the studio. Saving this will be refused unless your own account may sign in from anywhere (People → your name).</div>
         )}
-        <p className="hint sc-break">🔑 The shared admin password always works, from anywhere, so there is always a way back in.</p>
+        {!google && <p className="hint sc-break">🔑 The shared admin password always works, from anywhere, so there is always a way back in.</p>}
       </section>
 
       <section className="setsec">
         <h2>Lock after no use</h2>
-        <p className="hint">When a screen isn’t used for this long it locks. Floor staff type their PIN, supervisors and admins their password or a passkey, and carry on where they were: nothing is lost. Shorter is safer on shared tablets.</p>
+        <p className="hint">When a screen isn’t used for this long it locks. {google ? 'People type their PIN' : 'Floor staff type their PIN, supervisors and admins their password or a passkey,'} and carry on where they were: nothing is lost. Shorter is safer on shared tablets.</p>
         <div className="sc-rows">
           {PERSON_ROLES.map((r) => (
             <label key={r} className="sc-row">
@@ -791,10 +840,10 @@ function Security({ session }: { session?: Session }) {
             </label>
           ))}
         </div>
-        <small className="hint">The shared admin password follows the Admins setting.</small>
+        {!google && <small className="hint">The shared admin password follows the Admins setting.</small>}
       </section>
 
-      <section className="setsec">
+      {!google && <section className="setsec">
         <h2>Passkeys</h2>
         <label className="check writeswitch">
           <input type="checkbox" checked={d.passkeys} onChange={(e) => set({ passkeys: e.target.checked })} />
@@ -802,14 +851,14 @@ function Security({ session }: { session?: Session }) {
             <small>People can sign in and unlock with their face, fingerprint or their device’s screen lock instead of a password. Each person adds their own in My account. Turning this off stops passkeys working until you turn it back on; nothing is deleted.</small>
           </span>
         </label>
-      </section>
+      </section>}
 
       <div className={'sc-savebar' + (dirty || err || note ? ' show' : '')} role="region" aria-label="Save security settings">
         <span className="grow" role="status">{err ? <span className="pp-warn">✗ {err}</span> : note ? <>✓ {note}</> : dirty ? 'You have changes that are not saved yet.' : ''}</span>
         {dirty && <button type="button" onClick={() => { setD(info.settings); setErr('') }} disabled={busy}>Undo changes</button>}
         {dirty && <button type="button" className="primary" onClick={save} disabled={busy}>{busy ? 'Saving…' : 'Save security settings'}</button>}
       </div>
-    </>
+    </fieldset>
   )
 }
 
@@ -892,7 +941,7 @@ export function Settings({ session }: { session?: Session }) {
             </>
           )}
           {tab === 'storage' && (DEMO ? demoNote('saved apps stay in this browser and the server is') : err ? <div className="banner bad">{err}</div> : list ? <Storage list={list} /> : <p className="hint">Loading…</p>)}
-          {tab === 'people' && (DEMO ? demoNote('people are') : <People me={session?.account?.kind === 'user' ? session.user : undefined} />)}
+          {tab === 'people' && (DEMO ? demoNote('people are') : <People me={session?.account?.kind === 'user' ? session.user : undefined} google={!!session?.google?.on} superEmail={session?.google?.superAdmin ? session.google.email : undefined} mayChange={!session?.google?.on || !!session.google.superAdmin} />)}
           {tab === 'security' && (DEMO ? demoNote('sign-in and security settings are') : <Security session={session} />)}
           {tab === 'activity' && (DEMO ? demoNote('the activity log is') : <ActivityLog />)}
         </div>

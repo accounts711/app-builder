@@ -7,10 +7,10 @@ import {
 } from '../src/people-core.ts'
 
 test('a PIN is 4 to 8 numbers, not one number repeated and not a straight run', () => {
-  for (const ok of ['2580', '1357', '90210', '12121212', '1243', '0912']) assert.equal(pinProblem(ok), '', ok)
-  for (const bad of ['', '123', '123456789', '12a4', ' 1234', '1234 ']) assert.match(pinProblem(bad), /4 to 8 numbers/, bad)
-  for (const same of ['0000', '7777777']) assert.match(pinProblem(same), /same number/, same)
-  for (const run of ['1234', '0123', '98765', '3456789', '4321']) assert.match(pinProblem(run), /straight run/, run)
+  for (const ok of ['2580', '1357', '9021', '1212', '1243', '0912']) assert.equal(pinProblem(ok), '', ok)
+  for (const bad of ['', '123', '12345', '123456789', '12a4', ' 1234', '1234 ']) assert.match(pinProblem(bad), /4 numbers/, bad)
+  for (const same of ['0000', '7777']) assert.match(pinProblem(same), /same number/, same)
+  for (const run of ['1234', '0123', '9876', '4321']) assert.match(pinProblem(run), /straight run/, run)
 })
 
 test('passwords: admins need 8 characters, everyone else 6', () => {
@@ -133,4 +133,15 @@ test('is this address on the studio network?', () => {
   assert.equal(onNetworks('10.1.2.3', ['0.0.0.0/0']), true)
   assert.equal(onNetworks(undefined, nets), false)
   assert.equal(onNetworks('203.0.113.7', []), false)
+})
+
+test('a made-up PIN always follows the rules, and addresses are checked', async () => {
+  const { makePin, emailProblem } = await import('../src/people-core.ts')
+  let n = 0
+  const random = (k) => Uint8Array.from({ length: k }, () => (n = (n * 1103515245 + 12345) & 0x7fffffff) >> 16 & 255)
+  for (let i = 0; i < 2000; i++) assert.equal(pinProblem(makePin(random)), '')
+  let calls = 0
+  assert.equal(makePin(() => (calls++ ? Uint8Array.from([2, 5, 8, 0]) : new Uint8Array(16))), '2580', '0000 is thrown away')
+  for (const ok of ['a@example.com', ' Sam.Byrne+x@Example.co.uk ']) assert.equal(emailProblem(ok), '')
+  for (const bad of ['', 'sam', 'sam@', 'sam@example', 'a b@example.com']) assert.ok(emailProblem(bad), bad)
 })

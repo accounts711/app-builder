@@ -30,6 +30,7 @@ ask "Type it again: "; P2="$REPLY"
 
 JAR=$(mktemp); trap 'rm -f "$JAR"' EXIT
 code=$(curl -s -o /dev/null -w '%{http_code}' -c "$JAR" -X POST "$URL/api/login" -H 'content-type: application/json' -d "{\"password\":\"$(json_escape "$ADMIN_PASSWORD")\"}")
+[ "$code" != "403" ] || { echo "This app signs people in with Google. Add people in the app: Settings -> People." >&2; exit 1; }
 [ "$code" = "200" ] || { echo "Admin sign-in failed (HTTP $code). Check APP_URL and the admin password." >&2; exit 1; }
 
 if [ "$APPS" = "all" ]; then APPS_JSON='"all"'; else

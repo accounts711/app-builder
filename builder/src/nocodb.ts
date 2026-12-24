@@ -29,7 +29,7 @@ async function ncError(r: Response, path: string): Promise<Error> {
 
 async function req<T>(path: string, conn?: string): Promise<T> {
   const r = await fetch(nocoPrefix(conn) + path)
-  if (r.status === 401) { window.dispatchEvent(new Event('app-signed-out')); throw new Error('Signed out') }
+  if (r.status === 401) { window.dispatchEvent(new Event('app-signed-out')); throw new Error('Not allowed (401). You may be signed out, or the token saved for this connection has run out.') }
   if (!r.ok) throw await ncError(r, path)
   return r.json() as Promise<T>
 }
@@ -37,7 +37,7 @@ async function req<T>(path: string, conn?: string): Promise<T> {
 /** Like req, but an empty answer (or null) is undefined instead of an error. */
 async function reqMaybe<T>(path: string, conn?: string): Promise<T | undefined> {
   const r = await fetch(nocoPrefix(conn) + path)
-  if (r.status === 401) { window.dispatchEvent(new Event('app-signed-out')); throw new Error('Signed out') }
+  if (r.status === 401) { window.dispatchEvent(new Event('app-signed-out')); throw new Error('Not allowed (401). You may be signed out, or the token saved for this connection has run out.') }
   if (!r.ok) throw await ncError(r, path)
   const t = (await r.text()).trim()
   return t && t !== 'null' ? (JSON.parse(t) as T) : undefined
@@ -342,7 +342,7 @@ export interface AllRecords { rows: NcRecord[]; total?: number; truncated: boole
 
 async function reqAbortable<T>(path: string, conn: string | undefined, signal?: AbortSignal): Promise<T> {
   const r = await fetch(nocoPrefix(conn) + path, { signal })
-  if (r.status === 401) { window.dispatchEvent(new Event('app-signed-out')); throw new Error('Signed out') }
+  if (r.status === 401) { window.dispatchEvent(new Event('app-signed-out')); throw new Error('Not allowed (401). You may be signed out, or the token saved for this connection has run out.') }
   if (!r.ok) throw await ncError(r, path)
   return r.json() as Promise<T>
 }

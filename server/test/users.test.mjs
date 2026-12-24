@@ -38,11 +38,11 @@ test('passwords: at least 8 characters for admins and 6 for others, for new or c
   assert.deepEqual({ hasPin: pub.hasPin, passkeys: pub.passkeys, anywhere: pub.anywhere, displayName: pub.displayName }, { hasPin: false, passkeys: [], anywhere: false, displayName: '' })
 }))
 
-test('PIN rules: 4 to 8 digits, not one digit repeated, not a straight run', () => {
-  for (const ok of ['2580', '1357', '9073', '12345679', '0012', '1243', '7890', '0987']) assert.equal(pinProblem(ok), '', ok)
-  for (const bad of ['123', '123456789', '12a4', ' 1234', 1234, undefined, '']) assert.match(pinProblem(bad), /4 to 8 digits/, String(bad))
-  for (const bad of ['0000', '1111', '99999999']) assert.match(pinProblem(bad), /same digit/, bad)
-  for (const bad of ['1234', '0123', '98765', '43210', '23456789']) assert.match(pinProblem(bad), /straight run/, bad)
+test('PIN rules: exactly 4 digits, not one digit repeated, not a straight run', () => {
+  for (const ok of ['2580', '1357', '9073', '0012', '1243', '7890', '0987']) assert.equal(pinProblem(ok), '', ok)
+  for (const bad of ['123', '12345', '25801', '123456789', '12a4', ' 1234', 1234, undefined, '']) assert.match(pinProblem(bad), /4 digits/, String(bad))
+  for (const bad of ['0000', '1111', '9999']) assert.match(pinProblem(bad), /same digit/, bad)
+  for (const bad of ['1234', '0123', '9876', '3210']) assert.match(pinProblem(bad), /straight run/, bad)
 })
 
 test('PINs are hashed with their own salt, checked, changed and cleared', () => withUsers((u, dir) => {

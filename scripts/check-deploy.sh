@@ -39,7 +39,7 @@ case "$c" in 401|403) pass "cross-site writes are refused" ;; *) warn "a cross-s
 if [ -n "$ADMIN_PASSWORD" ]; then
   esc=$(printf '%s' "$ADMIN_PASSWORD" | sed 's/\\/\\\\/g; s/"/\\"/g')
   c=$(get -X POST "$URL/api/login" -H 'content-type: application/json' -d "{\"password\":\"$esc\"}")
-  [ "$c" = "200" ] && pass "admin sign-in works" || fail "admin sign-in failed (HTTP $c): wrong password, or EDITOR_PASSWORD in .env.local was changed without restarting the container"
+  if [ "$c" = "403" ]; then pass "sign-in is with Google (password sign-in is switched off)"; else [ "$c" = "200" ] && pass "admin sign-in works" || fail "admin sign-in failed (HTTP $c): wrong password, or EDITOR_PASSWORD in .env.local was changed without restarting the container"; fi
 fi
 
 echo

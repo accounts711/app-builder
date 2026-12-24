@@ -198,7 +198,7 @@ export function ChoosePin({ session, password, onDone }: { session: Session; pas
         <div className="signin-avatar" aria-hidden="true">{initialOf(name)}</div>
         <h1>Choose your PIN</h1>
         <p className="hint signin-lead">
-          {name ? `Welcome, ${name}. ` : ''}When this screen isn’t used for a while it locks, and your PIN opens it again, quicker than your password. Use 4 to 8 numbers that others can’t guess.
+          {name ? `Welcome, ${name}. ` : ''}When this screen isn’t used for a while it locks, and your PIN opens it again, quicker than your password. Use 4 numbers that others can’t guess.
         </p>
         {!password && (
           <label className="signin-field">Your password
@@ -207,11 +207,11 @@ export function ChoosePin({ session, password, onDone }: { session: Session; pas
           </label>
         )}
         <label className="signin-field">New PIN
-          <input ref={password ? first : undefined} className="pin-input" type="password" inputMode="numeric" pattern="[0-9]*" maxLength={8} value={pin}
+          <input ref={password ? first : undefined} className="pin-input" type="password" inputMode="numeric" pattern="[0-9]*" maxLength={4} value={pin}
             onChange={(e) => { setPin(e.target.value.replace(/\D/g, '')); setErr('') }} autoComplete="off" />
         </label>
         <label className="signin-field">The same PIN again
-          <input className="pin-input" type="password" inputMode="numeric" pattern="[0-9]*" maxLength={8} value={again}
+          <input className="pin-input" type="password" inputMode="numeric" pattern="[0-9]*" maxLength={4} value={again}
             onChange={(e) => { setAgain(e.target.value.replace(/\D/g, '')); setErr('') }} autoComplete="off" />
         </label>
         <div className="signin-err" role="alert">{err}</div>

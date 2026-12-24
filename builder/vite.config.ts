@@ -7,5 +7,5 @@ import react from '@vitejs/plugin-react'
 const api = { target: 'http://localhost:8787', changeOrigin: false }
 export default defineConfig({
   plugins: [react()],
-  server: { proxy: { '/api': api, '/nocodb': api, '/n8n': api, '/portal': api } },
+  server: { proxy: { '/api': api, '/nocodb': api, '/n8n': api, '/portal': api, '/auth': api } },
 })

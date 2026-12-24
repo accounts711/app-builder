@@ -60,6 +60,8 @@ export function createSessions({ maxAgeMs = 14 * DAY, ended = [], onEnded } = {}
       if (!e.locked && lockMinutes > 0 && now - e.lastActive > lockMinutes * 60000) e.locked = true // stays locked from now on
       return e.locked ? 'locked' : 'ok'
     },
+    /** Signed out? (Does not count as seeing it.) */
+    isEnded: (sid) => !!map.get(sid)?.ended,
     /** How many wrong unlock tries in a row (for "N tries left"). */
     fails: (sid) => map.get(sid)?.fails ?? 0,
     /** Forget entries not seen for a long time. */

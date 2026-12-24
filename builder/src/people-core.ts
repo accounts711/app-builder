@@ -13,9 +13,9 @@ export const PERSON_ROLE_HINTS: Record<PersonRole, string> = {
 }
 
 // ---------- PINs and passwords ----------
-/** Why a PIN can't be used ('' when it is fine). Same rules as the server: 4 to 8 numbers, not all one number, not a straight run. */
+/** Why a PIN can't be used ('' when it is fine). Same rules as the server: 4 numbers, not all one number, not a straight run. */
 export function pinProblem(pin: string): string {
-  if (!/^\d{4,8}$/.test(pin)) return 'A PIN is 4 to 8 numbers.'
+  if (!/^\d{4}$/.test(pin)) return 'A PIN is 4 numbers.'
   if (/^(\d)\1+$/.test(pin)) return 'Pick a PIN that is not the same number over and over.'
   const d = [...pin].map(Number)
   const run = (step: number) => d.every((x, i) => i === 0 || x === d[i - 1] + step)
@@ -30,7 +30,7 @@ export function passwordProblem(pw: string, role: PersonRole): string {
 }
 export const passwordRule = (role: PersonRole) => `At least ${role === 'admin' ? 8 : 6} characters.`
 
-/** Adds a digit typed on the lock keypad (a PIN is at most 8 numbers). */
+/** Adds a digit typed on the lock keypad (new PINs have 4 numbers; ones chosen before that rule can have up to 8). */
 export const keypadAdd = (pin: string, digit: string, max = 8) => (/^\d$/.test(digit) && pin.length < max ? pin + digit : pin)
 
 /**
@@ -44,6 +44,16 @@ export function makePassword(random: (n: number) => Uint8Array): string {
   while (out.length < 12) for (const b of random(16)) if (b < limit && out.length < 12) out.push(PW_CHARS[b % PW_CHARS.length])
   return [out.slice(0, 4), out.slice(4, 8), out.slice(8)].map((g) => g.join('')).join('-')
 }
+
+/** A PIN nobody would guess first: 4 random numbers that follow the rules. */
+export function makePin(random: (n: number) => Uint8Array): string {
+  for (;;) {
+    const out = [...random(16)].filter((b) => b < 250).slice(0, 4).map((b) => b % 10).join('')
+    if (!pinProblem(out)) return out
+  }
+}
+/** Why a Google account's address can't be used ('' when it is fine). */
+export const emailProblem = (v: string) => (/^[^\s@<>"(),;:\\]+@[a-z0-9-]+(\.[a-z0-9-]+)+$/i.test(v.trim()) ? '' : 'Type the full address of their Google account, like name@example.com.')
 
 // ---------- names, times, devices ----------
 /** The letter shown in a person's round avatar. */
@@ -96,11 +106,11 @@ export function lockLabel(min: number): string {
 export const activityEvery = (lockMinutes: number) => Math.max(10000, Math.min(60000, (lockMinutes * 60000) / 2))
 
 // ---------- the people list ----------
-export interface PersonLike { username: string; displayName?: string; role: PersonRole; disabled?: boolean }
+export interface PersonLike { username: string; displayName?: string; email?: string; role: PersonRole; disabled?: boolean }
 /** People matching the search box and the chosen role chip ('' = everyone). */
 export function filterPeople<T extends PersonLike>(list: T[], q: string, role: PersonRole | ''): T[] {
   const needle = q.trim().toLowerCase()
-  return list.filter((u) => (!role || u.role === role) && (!needle || u.username.toLowerCase().includes(needle) || (u.displayName ?? '').toLowerCase().includes(needle)))
+  return list.filter((u) => (!role || u.role === role) && (!needle || u.username.toLowerCase().includes(needle) || (u.displayName ?? '').toLowerCase().includes(needle) || (u.email ?? '').includes(needle)))
 }
 export function roleCounts(list: PersonLike[]): Record<PersonRole | '', number> {
   const c: Record<PersonRole | '', number> = { '': list.length, admin: 0, supervisor: 0, floor: 0 }

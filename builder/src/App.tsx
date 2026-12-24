@@ -1,11 +1,12 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
-import { getSession, logout } from './api'
+import { getSession, logout, switchPerson } from './api'
 import type { Session } from './api'
 import { Account } from './Account'
 import { Builder } from './Builder'
 import { DEMO } from './demo'
 import { Home } from './Home'
 import { LockGuard } from './LockGuard'
+import { GoogleSignIn } from './GoogleSignIn'
 import { ChoosePin, Login, pinLater } from './Login'
 import { DialogHost } from './dialogs'
 import { DuplicateHost } from './Duplicate'
@@ -29,10 +30,28 @@ function Routes() {
       .catch(() => setErr('Cannot reach the app server. Start it with `npm run dev` in app-builder, or add ?demo to the address to try demo mode.'))
   }, [])
   useEffect(refresh, [refresh])
+  // A shared screen with the app open in several tabs: when another person signs in in one, the others start afresh too, so nobody
+  // sees or saves what the last person had open there.
+  const [afresh, setAfresh] = useState(false) // someone else has taken over: what was open is taken away first (with its "unsaved changes" question), then the page loads again
+  useEffect(() => { if (afresh) location.assign('/') }, [afresh])
+  const me = useRef<string>(undefined)
+  me.current = session?.google?.on && session.role ? session.user : undefined
+  const tabs = useRef<BroadcastChannel>(undefined)
+  useEffect(() => {
+    if (typeof BroadcastChannel === 'undefined') return
+    const c = tabs.current = new BroadcastChannel('app-person')
+    c.onmessage = (e) => { if (me.current && typeof e.data === 'string' && e.data !== me.current) setAfresh(true) }
+    return () => { tabs.current = undefined; c.close() }
+  }, [])
+  const signedInAs = session?.google?.on && session.role ? session.user : undefined
+  useEffect(() => { if (signedInAs) tabs.current?.postMessage(signedInAs) }, [signedInAs])
   // Forget the typed password as soon as no PIN prompt needs it.
   useEffect(() => { if (session && !(session.role === 'floor' && session.account?.kind === 'user' && !session.account.hasPin && !pinLater(session.user))) typed.current = undefined }, [session, laterFor])
   useEffect(() => {
-    const out = () => setSession((s) => (s ? { ...s, role: null } : s))
+    // Some request was answered "not signed in". Ask the server whether that is so: a database or workflow whose own token has run
+    // out answers the same, and then nobody is signed out (doing it anyway would load the page, fail, and sign out again, for ever).
+    const gone = () => setSession((s) => (s ? { ...s, role: null } : s))
+    const out = () => { getSession().then((now) => { if (!now.role) setSession(now) }).catch(gone) }
     // Left the studio network while signed in: show why on the sign-in card (only for a session that was open).
     const blocked = () => setSession((s) => (s?.role ? { ...s, role: null, blocked: 'network', pinSignIn: false } : s))
     addEventListener('app-signed-out', out)
@@ -44,13 +63,16 @@ function Routes() {
   }, [])
 
   if (err) return <div className="center-page"><div className="banner bad">{err}</div></div>
-  if (!session) return <div className="center-page"><p className="hint">Loading…</p></div>
+  if (!session || afresh) return <div className="center-page"><p className="hint">Loading…</p></div>
+  if (!session.role && session.google?.on) return <GoogleSignIn key={session.google.email ?? ''} session={session} onDone={refresh} />
   if (!session.role) return <Login session={session} onDone={(pw) => { typed.current = pw; refresh() }} />
 
   const role = session.role
   const signOut = () => logout().finally(() => { typed.current = undefined; go('/', true); refresh() })
+  // the same Google account, another person: only the PIN is asked for again
+  const swap = session.google?.on ? () => { switchPerson().finally(() => { go('/', true); refresh() }) } : undefined
   // floor staff only: supervisors and admins unlock with their password or a passkey
-  const askPin = !DEMO && !session.open && session.role === 'floor' && session.account?.kind === 'user' && !session.account.hasPin && !pinLater(session.user)
+  const askPin = !DEMO && !session.google?.on && !session.open && session.role === 'floor' && session.account?.kind === 'user' && !session.account.hasPin && !pinLater(session.user)
 
   const page = (() => {
     if (askPin) return <ChoosePin session={session} password={typed.current} onDone={() => { typed.current = undefined; setLaterFor((n) => n + 1); refresh() }} />
@@ -66,10 +88,10 @@ function Routes() {
     }
     const view = path.match(/^\/app\/(\d+)(?:\/([^/]+))?$/)
     if (view) return <Viewer key={view[1]} appId={Number(view[1])} pageId={view[2]} role={role} user={session.user} displayName={session.displayName} onSignOut={session.open ? undefined : signOut} />
-    return <Home role={role} session={session} onSignOut={signOut} />
+    return <Home role={role} session={session} onSignOut={signOut} onSwitch={swap} />
   })()
 
   // Signed-in sessions lock after a while without use (not in demo mode, and not when the server needs no sign-in at all).
   if (DEMO || session.open) return page
-  return <LockGuard session={session} onSignedOut={() => { typed.current = undefined; go('/', true); refresh() }}>{page}</LockGuard>
+  return <LockGuard session={session} onTaken={() => setAfresh(true)} onSignedOut={() => { typed.current = undefined; go('/', true); refresh() }}>{page}</LockGuard>
 }

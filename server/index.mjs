@@ -14,8 +14,10 @@ import { remember } from './memo.mjs'
 import { belongsTo, findRelatedItem, linkPath, namesOnly, relatedTables } from './related.mjs'
 import * as pgdb from './pgdb.mjs'
 import { callAllowed, identityHeaders, injectShim, messagePage, normPath, portalCsp, scanHtml } from './portal.mjs'
-import { createUsers } from './users.mjs'
+import { createUsers, pinProblem } from './users.mjs'
 import { createSecurity } from './security.mjs'
+import { CALLBACK, createGoogle, googleConfig, safeNext } from './google.mjs'
+import { createPinGuard, waitWords } from './pinguard.mjs'
 import { createSessions } from './sessions.mjs'
 import { createChallenges, originOf, verifyAssertion, verifyRegistration } from './webauthn.mjs'
 import { appOpens, forget, listAllows, pageAllows, scrubFor, tidyAccess } from './access.mjs'
@@ -60,7 +62,13 @@ const log = (level, msg, extra = {}) => console[level === 'error' ? 'error' : 'l
 // Connections (NocoDB databases, n8n instances) are managed in the Settings screen; .env values appear as built-in ones.
 const store = createStore({ dataDir: DATA_DIR, keyMaterial: env.SETTINGS_KEY || env.SESSION_SECRET || '', env })
 // People (supervisors, floor staff) with usernames and passwords set by an admin in Settings.
-const users = createUsers({ dataDir: DATA_DIR })
+// Sign-in with Google, then a PIN (see google.mjs). Off (null) until its settings are in .env.local.
+let googleSettings
+try { googleSettings = googleConfig({ ...env, EDITOR_PASSWORD }) } catch (e) { console.error(`Refusing to start: ${e.message}`); process.exit(1) }
+const google = googleSettings && createGoogle(googleSettings)
+const pinGuard = createPinGuard({ dataDir: DATA_DIR })
+if (!google) pinGuard.clearAll() // switching Google sign-in off on the server is the way back in: it starts clean when it is on again
+const users = createUsers({ dataDir: DATA_DIR, google: !!google })
 // Sign-in security (Settings > Security): the studio network, who may sign in from where, when screens lock, passkeys on/off.
 const security = createSecurity({ dataDir: DATA_DIR })
 // Which signed-in screens are in use and which are locked (memory only; after a restart every screen starts locked).
@@ -76,9 +84,9 @@ const sessions = createSessions({
 })
 // Passkey challenges: random, single use, 5 minutes.
 const challenges = createChallenges()
-setInterval(() => { sessions.sweep(); challenges.sweep() }, 10 * 60000).unref()
+setInterval(() => { sessions.sweep(); challenges.sweep(); pinGuard.sweep() }, 10 * 60000).unref()
 /** No login at all: only when no passwords are set and nobody has been added. Fine on your own machine. */
-const isOpen = () => !EDITOR_PASSWORD && !VIEWER_PASSWORD && users.count() === 0
+const isOpen = () => !google && !EDITOR_PASSWORD && !VIEWER_PASSWORD && users.count() === 0
 
 if (!EDITOR_PASSWORD && env.NODE_ENV === 'production' && env.ALLOW_OPEN !== '1') {
   console.error('Refusing to start in production without EDITOR_PASSWORD (set it, or ALLOW_OPEN=1 to run with no login).')
@@ -134,15 +142,147 @@ function identity(req) {
   try { d = JSON.parse(Buffer.from(body, 'base64url').toString('utf8')) } catch { return null }
   if (!d.exp || d.exp < Date.now()) return null
   const sid = typeof d.sid === 'string' && d.sid ? d.sid : createHash('sha256').update(body).digest('base64url') // cookies from before sids
+  if (google && d.k !== 'user') return null // with Google sign-in nobody gets in with a shared password
   if (d.k === 'editor') return { role: 'editor', kind: 'shared', sid }
   if (d.k === 'viewer') return { role: 'viewer', kind: 'viewer', sid }
   if (d.k === 'user') {
     const u = users.get(d.u)
     if (!u || u.disabled || u.pv !== d.pv) return null // removed, disabled, or password changed: signed out
+    // signed in some other way, since moved to another Google account, or that address now belongs to someone else's Google account
+    if (google && (!u.email || d.g !== u.email || !d.gs || d.gs !== users.googleSub(u.email))) return null
     if (u.role === 'admin') return { role: 'editor', kind: 'user', account: u, sid }
     return { role: u.role, kind: 'user', user: u, account: u, sid }
   }
   return null
+}
+
+// ---------- sign in with Google ----------
+const GOOGLE_STEP_HOURS = 12
+const FLOW_COOKIE = 'signin', STEP_COOKIE = 'gstep'
+/** Any signed cookie of ours: what it is for (k) is part of what is signed, so one can never be used as another. */
+const sealed = (k, data, ms) => { const body = Buffer.from(JSON.stringify({ ...data, k, exp: Date.now() + ms })).toString('base64url'); return `${body}.${sign(body)}` }
+function unsealed(req, name, k) {
+  const [body, mac] = String(cookies(req)[name] ?? '').split('.')
+  if (!body || !mac || !same(mac, sign(body))) return null
+  try { const d = JSON.parse(Buffer.from(body, 'base64url').toString('utf8')); return d.k === k && d.exp > Date.now() ? d : null } catch { return null }
+}
+const setCookie = (req, name, value, maxAge, path = '/') => `${name}=${encodeURIComponent(value)}; Path=${path}; HttpOnly; SameSite=Lax; Max-Age=${maxAge}${secureCookie(req) ? '; Secure' : ''}`
+/** The Google account this browser has shown us in the last hours (the first half of signing in; it opens nothing by itself), or null. */
+function googleStep(req) {
+  if (!google) return null
+  const d = unsealed(req, STEP_COOKIE, 'google')
+  return d && typeof d.sid === 'string' && !sessions.isEnded(d.sid) && d.gs && d.gs === users.googleSub(d.g) && (users.emailKnown(d.g) || google.isSuper(d.g)) ? d : null
+}
+/** The super admin: an Admin who signs in with the SUPER_ADMIN_EMAIL account. Without Google sign-in there is none, and every admin manages people. */
+const isSuperAdmin = (who) => !!google && who?.account?.role === 'admin' && google.isSuper(who.account.email)
+const managesPeople = (who) => who?.role === 'editor' && (!google || isSuperAdmin(who))
+const SUPER_ONLY = { error: 'Only the super admin can do this.' }
+/** Before there is a super admin: whoever holds that Google account AND the server's admin password makes the first one. */
+const needsSetup = (email) => google.isSuper(email) && !users.hasAdminOn(google.isSuper)
+const googleAsks = new Map()
+const wrongPin = (email) => `That PIN doesn’t belong to anyone using ${email}. Check it and try again. If you normally sign in with a different Google account, log out and choose that one.`
+const tooManyPins = (res, email) => json(res, 429, { error: `Too many wrong PINs for ${email}. Try again in ${waitWords(pinGuard.wait(email))}, or ${google.isSuper(email) ? 'log out and sign in again to use the admin password (super admin only)' : 'ask the super admin'}.`, code: 'pin-wait' })
+
+/** GET /auth/google/start and /auth/google/callback: plain page visits, so every answer is a redirect back into the app. */
+async function googleRoutes(req, res, p, url) {
+  const ip = clientIp(req)
+  const back = (to, cookies = []) => { res.writeHead(302, { location: to, 'cache-control': 'no-store', 'set-cookie': cookies }); res.end() }
+  const clearFlow = setCookie(req, FLOW_COOKIE, '', 0, '/auth/google')
+  let page = '/' // the page they were on their way to, once we know it
+  const no = (code, reason) => { if (reason) { audit({ kind: 'login-failed', ip, method: 'google', reason }); log('warn', 'google sign-in failed', { ip, reason }) } const u = new URL(page, 'http://x'); u.searchParams.set('signin', code); return back(u.pathname + u.search + u.hash, [clearFlow]) }
+  if (!google || req.method !== 'GET') { res.writeHead(404); return res.end() }
+  if (!rateOk(googleAsks, ip, 100, 300000)) return no('busy')
+  if (p === '/auth/google/start') {
+    const { url: to, flow } = google.start(url.searchParams.get('next') ?? '/')
+    return back(to, [setCookie(req, FLOW_COOKIE, sealed('flow', flow, 600000), 600, '/auth/google')])
+  }
+  if (p !== CALLBACK) { res.writeHead(404); return res.end() }
+  const flow = unsealed(req, FLOW_COOKIE, 'flow')
+  if (!flow || !same(url.searchParams.get('state') ?? '', flow.state)) return no('expired')
+  page = safeNext(flow.next)
+  if (url.searchParams.get('error')) return no(url.searchParams.get('error') === 'access_denied' ? 'cancelled' : 'failed', url.searchParams.get('error') === 'access_denied' ? '' : 'Google answered with an error')
+  let who
+  try { who = await google.finish(url.searchParams.get('code') ?? '', flow) } catch (e) { return no(['unverified', 'unreachable', 'expired'].includes(e.code) ? e.code : 'failed', e.message) }
+  if (!users.emailKnown(who.email) && !google.isSuper(who.email)) { audit({ kind: 'login-blocked', ip, method: 'google', reason: `${who.email} is not set up for anyone` }); return no('unknown') }
+  if (!users.tieGoogle(who.email, who.sub)) { audit({ kind: 'login-blocked', ip, method: 'google', reason: `${who.email} is now a different Google account than before` }); return no('changed') }
+  // whoever was signed in on this browser is signed out: the next PIN decides who it is
+  const was = identity(req), before = googleStep(req)
+  if (was) sessions.end(was.sid)
+  if (before) sessions.end(before.sid)
+  const step = sealed('google', { g: who.email, gs: who.sub, sid: randomBytes(16).toString('base64url') }, GOOGLE_STEP_HOURS * 3600000)
+  return back(flow.next, [clearFlow, cookieHeader(req, '', 0), setCookie(req, STEP_COOKIE, step, GOOGLE_STEP_HOURS * 3600)])
+}
+
+/** What a session remembers of the Google account: its address and Google's own id for it. */
+const googleClaims = (u) => ({ g: u.email, gs: users.googleSub(u.email) })
+/** The person signed in by their PIN on this Google account. */
+const personSession = (u) => ({ sess: { k: 'user', u: u.username, pv: u.pv, ...googleClaims(u) }, role: u.role === 'admin' ? 'editor' : u.role, account: u, method: 'google and PIN' })
+
+/** Notes something in the log at most once a minute per key, so that nobody can push older entries out by repeating it. */
+function noteOnce(key, entry) {
+  if (blockedNoted.get(key) > Date.now() - 60000) return
+  blockedNoted.set(key, Date.now()); audit(entry)
+}
+/** Looks for whose PIN this is on a Google account, and answers the request itself (429) when it may not be tried now: then undefined. */
+async function tryPin(req, res, email, pin, { check, who, role } = {}) {
+  const ip = clientIp(req)
+  const r = rateOk(googleAsks, `pin ${ip} ${email}`, 200, 300000) ? await pinGuard.run(email, check ?? (() => users.byEmailPin(email, pin))) : { busy: true }
+  if (r.busy) { noteOnce('busy ' + email, { kind: 'login-blocked', ip, who, role, method: 'google and PIN', reason: `very many PINs tried at once for ${email}` }); json(res, 429, { error: 'Busy. Try again in a moment.' }); return undefined }
+  if (r.wait) { noteOnce('pin ' + email, { kind: 'login-blocked', ip, who, role, method: 'google and PIN', reason: `too many wrong PINs for ${email}` }); tooManyPins(res, email); return undefined }
+  return { u: r.found }
+}
+
+/** POST /api/google/pin { pin }: the second half of signing in. */
+async function googlePin(req, res) {
+  const ip = clientIp(req), step = googleStep(req)
+  if (!step) return json(res, 401, { error: 'Sign in with Google first.', code: 'google' })
+  const pin = String((await readObj(req)).pin ?? '')
+  if (!/^\d{4}$/.test(pin)) return json(res, 400, { error: 'A PIN is 4 numbers.' })
+  if (pinProblem(pin)) return json(res, 401, { error: wrongPin(step.g), code: 'pin' }) // 1111 and the like are nobody's: a key held down must not use up everyone's tries
+  const r = await tryPin(req, res, step.g, pin)
+  if (!r) return
+  if (!r.u) {
+    audit({ kind: 'login-failed', ip, method: 'google and PIN', reason: `wrong PIN for ${step.g}` })
+    return json(res, 401, { error: wrongPin(step.g), code: 'pin' })
+  }
+  if (!googleStep(req)) return json(res, 401, { error: 'Sign in with Google first.', code: 'google' }) // logged out, or the account was reset, meanwhile
+  return signIn(req, res, { ...personSession(r.u), ip })
+}
+
+/**
+ * POST /api/google/unblock { password }: too many wrong PINs on the super admin's own Google account (perhaps typed by someone else
+ * who uses it) must not keep the super admin out, so the server's admin password lets that account try again.
+ */
+async function googleUnblock(req, res) {
+  const ip = clientIp(req), step = googleStep(req)
+  if (!step || !google.isSuper(step.g)) return json(res, 403, SUPER_ONLY)
+  const b = await readObj(req)
+  if (throttled(ip)) return tooMany(ip, res)
+  if (!same(b.password ?? '', EDITOR_PASSWORD)) {
+    failed(ip) // per address only: whoever caused the wait must not be able to shut this door as well
+    audit({ kind: 'login-failed', ip, method: 'google', reason: 'wrong admin password while lifting the wait for wrong PINs' })
+    return json(res, 401, { error: 'That is not the admin password.' })
+  }
+  pinGuard.clear(step.g)
+  audit({ kind: 'user', action: 'let everyone on this Google account try their PIN again', who: 'admin', role: 'editor', ip, target: step.g })
+  return json(res, 200, { ok: true })
+}
+
+/** POST /api/google/setup { name, pin, password }: the first super admin. */
+async function googleSetup(req, res) {
+  const ip = clientIp(req), step = googleStep(req)
+  if (!step || !needsSetup(step.g)) return json(res, 403, { error: 'This is already set up.' })
+  const b = await readObj(req)
+  if (throttled(ip) || throttled('setup')) return tooMany(ip, res)
+  if (!same(b.password ?? '', EDITOR_PASSWORD)) {
+    failed(ip); failed('setup')
+    audit({ kind: 'login-failed', ip, method: 'google', reason: 'wrong admin password while setting up the super admin' })
+    return json(res, 401, { error: 'That is not the admin password.' })
+  }
+  if (!needsSetup(step.g)) return json(res, 403, { error: 'This is already set up.' }) // someone else was quicker
+  const made = users.create({ displayName: b.name, email: step.g, pin: b.pin, role: 'admin', apps: 'all', anywhere: true })
+  audit({ kind: 'user', action: 'set up the super admin', who: made.username, role: 'editor', target: made.username, detail: { email: made.email } })
+  return signIn(req, res, { ...personSession(users.get(made.username)), ip })
 }
 
 // ---------- studio network and screen lock ----------
@@ -163,7 +303,7 @@ function gate(req, who, { lockedOk = false } = {}) {
   return null
 }
 const roleOf = (req) => identity(req)?.role ?? null
-const secureCookie = (req) => env.SECURE_COOKIES === '1' || req.headers['x-forwarded-proto'] === 'https'
+const secureCookie = (req) => googleSettings?.secure || env.SECURE_COOKIES === '1' || req.headers['x-forwarded-proto'] === 'https'
 const cookieHeader = (req, value, maxAge) =>
   `session=${encodeURIComponent(value)}; Path=/; HttpOnly; SameSite=Lax; Max-Age=${maxAge}${secureCookie(req) ? '; Secure' : ''}`
 
@@ -224,7 +364,7 @@ function rateOk(map, key, max, windowMs) {
   rec.push(now); map.set(key, rec)
   return true
 }
-setInterval(() => { const now = Date.now(); for (const [k, v] of passkeyAsks) if (!v.some((t) => now - t < 300000)) passkeyAsks.delete(k) }, 60000).unref()
+setInterval(() => { const now = Date.now(); for (const m of [passkeyAsks, googleAsks]) for (const [k, v] of m) if (!v.some((t) => now - t < 300000)) m.delete(k) }, 60000).unref()
 
 /** Where passkeys are made and used: our origin as the browser sees it, and the host name ("relying party id"). */
 const rpOf = (req) => originOf({ proto: TRUST_PROXY && req.headers['x-forwarded-proto'] ? req.headers['x-forwarded-proto'] : env.SECURE_COOKIES === '1' ? 'https' : 'http', host: hostOf(req) })
@@ -233,7 +373,7 @@ const rpOf = (req) => originOf({ proto: TRUST_PROXY && req.headers['x-forwarded-
  * The end of every sign-in (password or passkey): the studio network rule, the activity log, and a new session.
  * `account` is the person (absent for the shared passwords).
  */
-function signIn(req, res, { sess, role, account, ip, method }) {
+function signIn(req, res, { sess, role, account, ip, method, extra }) {
   const who = account ? { role, kind: 'user', account } : { role, kind: role === 'editor' ? 'shared' : 'viewer' }
   const name = whoName(who)
   if (!allowedHere(who, ip)) {
@@ -242,16 +382,20 @@ function signIn(req, res, { sess, role, account, ip, method }) {
   }
   if (account) { users.touchLogin(account.username, ip); tries.delete('u:' + account.username); tries.delete('pinu:' + account.username) } // signed in: earlier wrong tries are forgiven
   audit({ kind: 'login', who: name, role, ip, method })
-  return json(res, 200, { role, user: account?.username }, { 'set-cookie': startSession(req, sess) })
+  return json(res, 200, { role, user: account?.username, ...extra }, { 'set-cookie': startSession(req, sess) })
 }
 
 /** Name-and-PIN sign-in (floor staff) only works from an address on the studio network, once one is set. */
-const pinSignInHere = (ip) => security.get().networks.length > 0 && security.onStudioNetwork(ip)
+const pinSignInHere = (ip) => !google && security.get().networks.length > 0 && security.onStudioNetwork(ip)
 
 /** GET /api/session: who is signed in here, whether the screen is locked, and how to unlock it. */
-function sessionInfo(who, ip) {
+function sessionInfo(req, who, ip) {
   const db = store.resolve('database')
-  const base = { open: isOpen(), configured: { nocodb: !!db, baseId: !!db?.baseId, n8n: !!store.resolve('n8n') }, passkeysEnabled: security.get().passkeys, pinSignIn: pinSignInHere(ip) }
+  const base = { open: isOpen(), configured: { nocodb: !!db, baseId: !!db?.baseId, n8n: !!store.resolve('n8n') }, passkeysEnabled: !google && security.get().passkeys, pinSignIn: pinSignInHere(ip) }
+  if (google) {
+    const email = who?.account?.email ?? googleStep(req)?.g
+    base.google = { on: true, ...(email ? { email } : {}), ...(!who && email && needsSetup(email) ? { setup: true } : {}), ...(!who && email && google.isSuper(email) ? { owner: true } : {}), ...(isSuperAdmin(who) ? { superAdmin: true } : {}) }
+  }
   const none = { role: null, account: { kind: 'none', hasPin: false, passkeys: 0 }, lock: { minutes: 0, locked: false, method: 'password' } }
   if (!who) return { ...none, ...base }
   if (!allowedHere(who, ip)) return { ...none, ...base, blocked: 'network' }
@@ -261,7 +405,7 @@ function sessionInfo(who, ip) {
   return {
     role: who.role, user: a?.username, displayName: a?.displayName || undefined, ...base,
     account: a ? { kind: 'user', hasPin: !!a.pinHash, passkeys: (a.passkeys ?? []).length } : { kind: who.kind === 'open' ? 'none' : 'shared', hasPin: false, passkeys: 0 },
-    lock: { minutes: lockMinutesOf(who), locked: st === 'locked', method: a?.pinHash && a.role === 'floor' ? 'pin' : 'password' }, // PINs are floor staff's only
+    lock: { minutes: lockMinutesOf(who), locked: st === 'locked', method: google || (a?.pinHash && a.role === 'floor') ? 'pin' : 'password' }, // without Google, PINs are floor staff's only
   }
 }
 
@@ -1410,12 +1554,25 @@ async function createRecord(who, body) {
 
 // ---------- proxy ----------
 const PASS_HEADERS = ['content-type', 'content-length', 'content-disposition', 'cache-control', 'etag', 'last-modified']
+/**
+ * What a database or n8n sends back is handed on from the app's own address, so a page or picture in it must not be able to run as part
+ * of the app (an admin's connection can point anywhere, and whoever opens the link is signed in): it is shown in a sandbox with
+ * nothing allowed, and scripts are not handed on as scripts. PDFs, sound and video keep the browser's own viewer, which has no access
+ * to the app. A type that isn't written plainly is not trusted: browsers read "application/pdf;, text/html" as a web page.
+ */
+function outsideHeaders(r) {
+  const out = {}
+  for (const h of PASS_HEADERS) if (r.headers.get(h)) out[h] = r.headers.get(h)
+  const type = String(out['content-type'] ?? '').trim().toLowerCase().match(/^([\w.+-]+\/[\w.+-]+)(?:\s*;\s*[\w-]+=(?:"[^",]*"|[^\s;,"]+))*\s*;?$/)?.[1] ?? ''
+  if (!type || /script|wasm/.test(type)) out['content-type'] = 'text/plain; charset=utf-8'
+  if (type === 'application/pdf' || /^(audio|video)\//.test(type)) out['content-type'] = type
+  else out['content-security-policy'] = "sandbox; default-src 'none'; img-src 'self' data:; media-src 'self'; style-src 'unsafe-inline'"
+  return out
+}
 async function forward(res, target, init) {
   let r
   try { r = await fetch(target, { ...init, redirect: 'manual' }) } catch (e) { return json(res, 502, { error: `Upstream unreachable: ${e.message}` }) }
-  const headers = {}
-  for (const h of PASS_HEADERS) if (r.headers.get(h)) headers[h] = r.headers.get(h)
-  res.writeHead(r.status, headers)
+  res.writeHead(r.status, outsideHeaders(r))
   if (!r.body) return res.end()
   Readable.fromWeb(r.body).pipe(res)
 }
@@ -1514,8 +1671,7 @@ async function portalCall(req, res, who, url, { draft, appId, pageId, mode, rest
   try { r = await fetch(`${conn.url}/${mode}/${path}${url.search}`, { method: req.method, headers, body, redirect: 'manual', signal: AbortSignal.timeout(PORTAL_TIMEOUT_MS) }) }
   catch (e) { return json(res, 502, { error: e.name === 'TimeoutError' ? 'n8n took too long to answer.' : `n8n did not answer: ${e.message}` }) }
   if (hasBody) audit({ kind: 'portal', who: who_(who), app: layout.name, page: page.name, method: req.method, path, status: r.status })
-  const out = {}
-  for (const h of PASS_HEADERS) if (r.headers.get(h)) out[h] = r.headers.get(h)
+  const out = outsideHeaders(r)
   delete out['content-length'] // the body is streamed
   res.writeHead(r.status, out)
   if (!r.body) return res.end()
@@ -1578,6 +1734,7 @@ async function unlock(req, res, who) {
   // the studio's shared address one person's typos, or a stranger guessing the password elsewhere, must not stop an unlock.
   const ip = clientIp(req), a = who.account, ukey = a ? 'u:' + a.username : undefined
   const b = await readObj(req)
+  if (google) return unlockWithPin(req, res, who, String(b.pin ?? ''))
   let method, ok = false
   if (b.challengeId !== undefined || b.credential !== undefined) {
     method = 'passkey'
@@ -1612,6 +1769,42 @@ async function unlock(req, res, who) {
   return json(res, 401, { error, attemptsLeft: MAX_UNLOCK_TRIES - n })
 }
 
+/**
+ * Unlocking with Google sign-in on: a PIN, whoever's it is on this Google account. Their own carries on where they were; someone
+ * else's signs that person in instead (a shared tablet changing hands). Wrong ones count with the wrong ones typed at sign-in.
+ */
+async function unlockWithPin(req, res, who, pin) {
+  const ip = clientIp(req), a = who.account, name = whoName(who)
+  if (!/^\d{4}$/.test(pin)) return json(res, 400, { error: 'Enter your PIN: 4 numbers.' })
+  if (pinProblem(pin)) return json(res, 401, { error: wrongPin(a.email), attemptsLeft: MAX_UNLOCK_TRIES - sessions.fails(who.sid) })
+  const r = await tryPin(req, res, a.email, pin, { who: name, role: who.role })
+  if (!r) return
+  if (!identity(req) || sessions.isEnded(who.sid)) return json(res, 401, { error: 'Sign in again.', signedOut: true }) // signed out while this waited its turn
+  const u = r.u
+  if (u?.username === a.username) {
+    sessions.unlock(who.sid)
+    audit({ kind: 'unlock', who: name, role: who.role, ip, method: 'pin' })
+    return json(res, 200, { ok: true, user: a.username })
+  }
+  if (u) {
+    if (!allowedHere({ role: u.role === 'admin' ? 'editor' : u.role, kind: 'user', account: u }, ip)) {
+      audit({ kind: 'login-blocked', who: u.username, role: u.role, ip, method: 'google and PIN', reason: 'not on the studio network' })
+      return json(res, 403, { error: 'That person’s account can only be used on the studio network.' })
+    }
+    sessions.end(who.sid)
+    audit({ kind: 'logout', who: name, role: who.role, reason: 'someone else took over the screen with their PIN' })
+    return signIn(req, res, { ...personSession(u), ip, extra: { ok: true, switched: true } })
+  }
+  const n = sessions.fail(who.sid)
+  if (n >= MAX_UNLOCK_TRIES) {
+    sessions.end(who.sid)
+    audit({ kind: 'unlock-ended', who: name, role: who.role, ip, method: 'pin', reason: `${n} wrong tries` })
+    return json(res, 401, { error: 'Too many wrong tries. Sign in again.', signedOut: true }, { 'set-cookie': cookieHeader(req, '', 0) })
+  }
+  audit({ kind: 'unlock-failed', who: name, role: who.role, ip, method: 'pin' })
+  return json(res, 401, { error: wrongPin(a.email), attemptsLeft: MAX_UNLOCK_TRIES - n })
+}
+
 const NO_ACCOUNT = "The shared admin password has no account of its own. Add yourself under People as an Admin to use a PIN and passkeys."
 /** /api/me...: a person's own name, PIN, password and passkeys. */
 async function myAccount(req, res, who, p) {
@@ -1626,12 +1819,34 @@ async function myAccount(req, res, who, p) {
     try { return { out: fn() } } catch (e) { if (e.wrongPassword) { failed(ip); failed(ukey) } throw e }
   }
 
+  if (google) {
+    // names, Google accounts and PINs are the super admin's to change; only someone who shares their Google account with nobody may
+    // choose their own PIN (being told "that one is taken" would hand them a colleague's)
+    const mayPin = isSuperAdmin(who) || users.sharingCount(a.email) === 1
+    if (p === '/api/me' && m === 'GET') return json(res, 200, { ...users.pub(a), canChangePin: mayPin, canChangeName: isSuperAdmin(who) })
+    if (p === '/api/me/pin' && m === 'POST') {
+      if (!mayPin) return json(res, 403, { error: 'You share this Google account, so only the super admin can change your PIN.' })
+      const b = await readObj(req)
+      const r = await tryPin(req, res, a.email, '', { who: me, role, check: async () => { const u = await users.byEmailPin(a.email, b.currentPin); return u?.username === me && u } })
+      if (!r) return
+      if (!r.u) {
+        audit({ kind: 'unlock-failed', who: me, role, ip: clientIp(req), method: 'pin', reason: 'wrong current PIN while changing it' })
+        return json(res, 400, { error: 'Your current PIN is not right.' })
+      }
+      if (!identity(req) || sessions.isEnded(who.sid)) return json(res, 401, { error: 'Sign in again.' })
+      const pv = users.setOwnGooglePin(me, b.pin)
+      audit({ kind: 'pin', action: 'changed own PIN', who: me, role, target: me })
+      return json(res, 200, { ...users.pub(users.get(me)), canChangePin: mayPin, canChangeName: isSuperAdmin(who) }, { 'set-cookie': cookieHeader(req, makeSession({ k: 'user', u: me, pv, ...googleClaims(a), sid: who.sid }), SESSION_DAYS * 86400) })
+    }
+    if (p !== '/api/me' || m !== 'PUT') return json(res, 404, { error: 'Not used with Google sign-in.' })
+    if (!isSuperAdmin(who)) return json(res, 403, SUPER_ONLY)
+  }
   if (p === '/api/me' && m === 'GET') return json(res, 200, users.pub(a))
   if (p === '/api/me' && m === 'PUT') {
     const b = await readObj(req)
     const out = users.setDisplayName(me, b.displayName)
     audit({ kind: 'user', action: 'change own name', who: me, role, target: me, detail: { displayName: out.displayName } })
-    return json(res, 200, out)
+    return json(res, 200, google ? { ...out, canChangePin: true, canChangeName: true } : out) // (with Google only the super admin gets here)
   }
   if (p === '/api/me/pin' && m === 'POST') {
     const b = await readObj(req)
@@ -1727,7 +1942,14 @@ const server = createServer(async (req, res) => {
       catch { return json(res, 503, { ok: false, error: 'Data folder is not writable' }) }
     }
 
-    if (p === '/api/session' && req.method === 'GET') return json(res, 200, sessionInfo(identity(req), clientIp(req)))
+    if (p === '/api/session' && req.method === 'GET') return json(res, 200, sessionInfo(req, identity(req), clientIp(req)))
+    if (p.startsWith('/auth/google/')) return await googleRoutes(req, res, p, url)
+    if (google && req.method === 'POST' && ['/api/google/pin', '/api/google/setup', '/api/google/unblock'].includes(p)) {
+      if (!sameOrigin(req)) return json(res, 403, { error: 'Bad origin' })
+      return await (p === '/api/google/pin' ? googlePin : p === '/api/google/setup' ? googleSetup : googleUnblock)(req, res)
+    }
+    // with Google sign-in on, every other way in is shut (GOOGLE_LOGIN=off on the server opens them again)
+    if (google && ['/api/login', '/api/passkey/options', '/api/passkey/login', '/api/pin-people', '/api/pin-login'].includes(p)) return json(res, 403, { error: 'Sign in with Google.', code: 'google' })
     if (p === '/api/login' && req.method === 'POST') {
       if (!sameOrigin(req)) return json(res, 403, { error: 'Bad origin' })
       const ip = clientIp(req)
@@ -1752,9 +1974,14 @@ const server = createServer(async (req, res) => {
       return signIn(req, res, { sess, role, account, ip, method: 'password' })
     }
     if (p === '/api/logout' && req.method === 'POST') {
+      if (!sameOrigin(req)) return json(res, 403, { error: 'Bad origin' })
       const was = identity(req)
       if (was && !isOpen()) { audit({ kind: 'logout', who: whoName(was), role: was.role }); sessions.end(was.sid) } // a kept copy of the cookie is no good now
-      return json(res, 200, { ok: true }, { 'set-cookie': cookieHeader(req, '', 0) })
+      // { switch: true }: only the person goes; the Google account stays, so the next one just types their PIN
+      const step = googleStep(req)
+      if (!google || (step && (await readObj(req)).switch === true)) return json(res, 200, { ok: true }, { 'set-cookie': cookieHeader(req, '', 0) })
+      if (step) sessions.end(step.sid)
+      return json(res, 200, { ok: true }, { 'set-cookie': [cookieHeader(req, '', 0), setCookie(req, STEP_COOKIE, '', 0)] })
     }
 
     // ---- passkeys: sign in without a password (the browser and the phone or laptop do the work) ----
@@ -1857,6 +2084,7 @@ const server = createServer(async (req, res) => {
         const ip = clientIp(req)
         if (req.method === 'GET') return json(res, 200, { settings: security.get(), yourAddress: ip, onStudioNetwork: security.onStudioNetwork(ip), trustProxy: TRUST_PROXY, behindProxy: !!req.headers['x-forwarded-for'] })
         if (req.method === 'PUT') {
+          if (!managesPeople(who)) return json(res, 403, SUPER_ONLY)
           const b = await readObj(req)
           const next = security.preview(b)
           // A named admin must not save themself out (the shared admin password always gets in, so it needs no check).
@@ -1876,12 +2104,14 @@ const server = createServer(async (req, res) => {
       // ---- users (Settings): editors only ----
       if (p.startsWith('/api/users')) {
         if (role !== 'editor') return json(res, 403, { error: 'Editors only' })
-        if (p === '/api/users' && req.method === 'GET') return json(res, 200, users.list())
+        if (p === '/api/users' && req.method === 'GET') return json(res, 200, google ? users.list().map((u) => ({ ...u, pinLocked: !!u.email && pinGuard.wait(u.email) > 0, ...(u.role === 'admin' && google.isSuper(u.email) ? { superAdmin: true } : {}) })) : users.list())
+        if (!managesPeople(who)) return json(res, 403, SUPER_ONLY)
         if (p === '/api/users' && req.method === 'POST') {
           if (!EDITOR_PASSWORD) return json(res, 400, { error: 'Set EDITOR_PASSWORD on the server before adding users, otherwise you would be locked out.' })
           const b = await readObj(req)
           const user = users.create(b)
           const detail = { role: user.role, apps: user.apps }
+          if (user.email) detail.email = user.email
           if (user.displayName) detail.displayName = user.displayName
           if (user.anywhere) detail.anywhere = true
           if (user.hasPin) detail.pinSet = true // never the PIN itself
@@ -1897,6 +2127,7 @@ const server = createServer(async (req, res) => {
           // taking away your own "anywhere" exception while you are outside the studio would cut you off at once
           if (self && b.anywhere === false && !security.allowedFrom({ policyRole: 'admin', account: { ...who.account, anywhere: false }, shared: false }, clientIp(req))) return json(res, 400, { error: 'This would lock you out: you are not on the studio network now.' })
           if (self && b.role !== undefined && b.role !== 'admin') return selfNo('take Admin away from')
+          if (google && self && b.email !== undefined && b.email !== who.account.email) return selfNo('change the Google account of')
           const was = users.get(target)
           const user = users.update(target, b)
           const changed = {}
@@ -1905,6 +2136,9 @@ const server = createServer(async (req, res) => {
           if (b.disabled !== undefined) changed.disabled = !!b.disabled
           if (b.anywhere !== undefined) changed.anywhere = !!b.anywhere
           if (b.displayName !== undefined) changed.displayName = user.displayName
+          if (b.email !== undefined && user.email !== was?.email) changed.email = user.email ?? 'none'
+          if (b.clearPinTries === true && user.email) { pinGuard.clear(user.email); changed.wrongPinsForgiven = true }
+          if (google && b.resetGoogle === true) changed.googleAccountReset = true
           if (b.password) changed.passwordChanged = true // never the password itself
           if (typeof b.pin === 'string' && b.pin) changed.pinChanged = true // nor the PIN
           if (b.pin === null) changed.pinCleared = true
@@ -1913,7 +2147,7 @@ const server = createServer(async (req, res) => {
           // ("name", not "passkey": the log hides values under keys that look like passwords)
           if (b.removePasskey !== undefined) audit({ kind: 'passkey', action: 'removed', who: whoName(who), role, target: user.username, detail: { name: was?.passkeys?.find((k) => k.id === b.removePasskey)?.name } })
           // An admin who resets their own password here stays signed in on this device (everywhere else is signed out).
-          const keep = self && b.password && !b.signOutEverywhere ? { 'set-cookie': cookieHeader(req, makeSession({ k: 'user', u: user.username, pv: users.get(user.username).pv, sid: who.sid }), SESSION_DAYS * 86400) } : {}
+          const keep = self && (b.password || (google && b.pin)) && !b.signOutEverywhere ? { 'set-cookie': cookieHeader(req, makeSession({ k: 'user', u: user.username, pv: users.get(user.username).pv, ...(google ? googleClaims(user) : {}), sid: who.sid }), SESSION_DAYS * 86400) } : {}
           return json(res, 200, { ok: true, user }, keep)
         }
         if (m && req.method === 'DELETE') {

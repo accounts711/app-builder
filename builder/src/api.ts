@@ -28,6 +28,11 @@ export interface Session {
   pinSignIn?: boolean
   /** Set when this account may only be used on the studio network and this browser is somewhere else. */
   blocked?: 'network'
+  /**
+   * Set when the server signs people in with Google. `email`: the Google account this browser has shown (the PIN comes next, or did).
+   * `setup`: nobody is super admin yet. `superAdmin`: the person signed in may change people and security.
+   */
+  google?: { on: boolean; email?: string; setup?: boolean; superAdmin?: boolean; /** not signed in yet, on the super admin's Google account */ owner?: boolean }
 }
 /** How many passkeys the signed-in person has (the server may send a count or a list). */
 export const passkeyCount = (s?: Session) => { const p = s?.account?.passkeys; return Array.isArray(p) ? p.length : Number(p) || 0 }
@@ -39,7 +44,7 @@ export async function errorText(r: Response, who: string): Promise<string> {
 }
 
 // Requests whose 401 means "that password / PIN was wrong", not "you have been signed out".
-const CHECKS_A_SECRET = new Set(['/api/login', '/api/pin-login', '/api/passkey/login', '/api/unlock', '/api/me/pin', '/api/me/password'])
+const CHECKS_A_SECRET = new Set(['/api/login', '/api/pin-login', '/api/passkey/login', '/api/unlock', '/api/me/pin', '/api/me/password', '/api/google/pin', '/api/google/setup', '/api/google/unblock'])
 
 async function call<T>(path: string, init?: RequestInit): Promise<T> {
   const r = await fetch(path, { ...init, headers: { 'content-type': 'application/json', ...(init?.headers ?? {}) } })
@@ -90,6 +95,14 @@ export async function getSession(): Promise<Session> {
 }
 export const login = (username: string, password: string) => call<{ role: Role; user?: string }>('/api/login', { method: 'POST', body: JSON.stringify({ username, password }) })
 export const logout = () => call('/api/logout', { method: 'POST' })
+/** Signs this person out but keeps the Google account, so the next one just types their PIN. */
+export const switchPerson = () => call('/api/logout', { method: 'POST', body: JSON.stringify({ switch: true }) })
+/** Leaves for Google's sign-in page, and comes back to the page we are on. */
+export const googleStart = () => { const u = new URL(location.href); u.searchParams.delete('signin'); location.assign('/auth/google/start?next=' + encodeURIComponent(u.pathname + u.search + u.hash)) }
+export const googlePin = (pin: string) => call<{ role: Role; user?: string }>('/api/google/pin', { method: 'POST', body: JSON.stringify({ pin }) })
+export const googleSetup = (body: { name: string; pin: string; password: string }) => call<{ role: Role; user?: string }>('/api/google/setup', { method: 'POST', body: JSON.stringify(body) })
+export const googleUnblock = (password: string) => call('/api/google/unblock', { method: 'POST', body: JSON.stringify({ password }) })
+export const setMyGooglePin = (currentPin: string, pin: string) => call<UserInfo>('/api/me/pin', { method: 'POST', body: JSON.stringify({ currentPin, pin }) })
 
 // ---- passkeys, the lock screen and "My account" ----
 /** Starts a passkey sign-in (or unlock). 404 when an admin has turned passkeys off. */
@@ -101,11 +114,11 @@ export const reportActivity = () => call<{ ok: boolean; lockMinutes?: number }>(
 /** Locks this browser's session now. */
 export const lockNow = () => call<{ ok: boolean }>('/api/lock', { method: 'POST', body: '{}' })
 export type UnlockBody = { pin: string } | { password: string } | { challengeId: string; credential: PasskeyAssertionJSON }
-export type UnlockResult = { ok: true } | { ok: false; error: string; attemptsLeft?: number; signedOut?: boolean }
+export type UnlockResult = { ok: true; switched?: boolean; user?: string } | { ok: false; error: string; attemptsLeft?: number; signedOut?: boolean }
 /** Unlocks the screen. A wrong PIN is an answer, not an error: it says how many tries are left, or that the session has ended. */
 export async function unlock(body: UnlockBody): Promise<UnlockResult> {
   const r = await fetch('/api/unlock', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) })
-  if (r.ok) return { ok: true }
+  if (r.ok) { const a = await r.json().catch(() => ({})) as { switched?: boolean; user?: string }; return { ok: true, switched: !!a.switched, user: a.user } }
   let j: { error?: string; attemptsLeft?: number; signedOut?: boolean; code?: string } = {}
   try { j = await r.json() } catch { /* not json */ }
   if (r.status === 403 && j.code === 'network') window.dispatchEvent(new Event('app-blocked'))
@@ -117,6 +130,8 @@ export interface PasskeyInfo { id: string; name: string; createdAt?: string; las
 export interface UserInfo {
   username: string; displayName?: string; role: PersonRole; apps: 'all' | number[]; disabled: boolean; anywhere?: boolean
   hasPin?: boolean; pinSetAt?: string; pinLocked?: boolean; passkeys?: PasskeyInfo[]; createdAt?: string; lastLogin?: string; lastLoginIp?: string
+  /** With Google sign-in: the account they sign in with, whether they are the super admin, and (My account) what they may change themselves. */
+  email?: string; superAdmin?: boolean; canChangePin?: boolean; canChangeName?: boolean
 }
 export const getMe = () => call<UserInfo>('/api/me')
 export const updateMe = (body: { displayName: string }) => call<UserInfo>('/api/me', { method: 'PUT', body: JSON.stringify(body) })
@@ -250,6 +265,7 @@ export async function deleteApp(rowId: number): Promise<void> {
 export interface UserBody {
   username?: string; displayName?: string; password?: string; pin?: string | null; role?: PersonRole; apps?: 'all' | number[]
   disabled?: boolean; anywhere?: boolean; signOutEverywhere?: boolean; removePasskey?: string
+  email?: string; resetGoogle?: boolean; clearPinTries?: boolean
 }
 export const listUsers = () => call<UserInfo[]>('/api/users')
 export const createUser = (body: UserBody) => call('/api/users', { method: 'POST', body: JSON.stringify(body) })

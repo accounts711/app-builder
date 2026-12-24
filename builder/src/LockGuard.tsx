@@ -5,6 +5,7 @@ import { lockNow, logout, passkeyCount, passkeyOptions, reportActivity, unlock }
 import type { Session, UnlockBody } from './api'
 import { setLivePaused } from './live'
 import { activityEvery, initialOf, keypadAdd, lockLabel } from './people-core'
+import { PinPad } from './PinPad'
 import { getPasskey, passkeyErrorText, passkeysSupported } from './webauthn'
 import './css/security.css'
 
@@ -24,7 +25,7 @@ export const lockScreen = () => window.dispatchEvent(new Event('app-lock-now'))
  * was already locked when the page opened, e.g. after the server restarted). The lock screen covers everything; the app stays
  * mounted underneath (so nothing half-typed is lost) but is hidden and can't be reached with the keyboard or a screen reader.
  */
-export function LockGuard({ session, onSignedOut, children }: { session: Session; onSignedOut: () => void; children: ReactNode }) {
+export function LockGuard({ session, onSignedOut, onTaken, children }: { session: Session; onSignedOut: () => void; /** another person's PIN: they start afresh */ onTaken: () => void; children: ReactNode }) {
   const [locked, setLocked] = useState(!!session.lock?.locked)
   const [why, setWhy] = useState<'idle' | 'other'>('other')
   const [shown, setShown] = useState(!session.lock?.locked) // the app has been on screen at least once (else wait for the unlock to load it)
@@ -114,13 +115,13 @@ export function LockGuard({ session, onSignedOut, children }: { session: Session
   return (
     <>
       {shown && children}
-      {locked && <LockScreen session={session} why={why} minutes={minutes} onUnlocked={unlocked} onSignedOut={onSignedOut} />}
+      {locked && <LockScreen session={session} why={why} minutes={minutes} onUnlocked={unlocked} onSignedOut={onSignedOut} onTaken={onTaken} />}
     </>
   )
 }
 
 /** The lock screen itself, drawn outside #root so it stays usable while the app is made inert. */
-function LockScreen({ session, why, minutes, onUnlocked, onSignedOut }: { session: Session; why: 'idle' | 'other'; minutes: number; onUnlocked: () => void; onSignedOut: () => void }) {
+function LockScreen({ session, why, minutes, onUnlocked, onSignedOut, onTaken }: { session: Session; why: 'idle' | 'other'; minutes: number; onUnlocked: () => void; onSignedOut: () => void; onTaken: () => void }) {
   const [host] = useState(() => { const d = document.createElement('div'); d.className = 'lk-host'; return d })
   const person = session.account?.kind === 'user'
   const hasPin = person && session.lock?.method === 'pin'
@@ -136,7 +137,8 @@ function LockScreen({ session, why, minutes, onUnlocked, onSignedOut }: { sessio
   const pwBox = useRef<HTMLInputElement>(null)
   const name = session.displayName || session.user || (session.role === 'viewer' ? 'Viewer' : 'Admin')
   const shared = session.role === 'viewer' ? 'the viewer password' : 'the admin password'
-  const canPasskey = person && passkeyCount(session) > 0 && session.passkeysEnabled !== false && passkeysSupported()
+  const google = !!session.google?.on // a PIN for everyone; somebody else's on the same Google account takes the screen over
+  const canPasskey = !google && person && passkeyCount(session) > 0 && session.passkeysEnabled !== false && passkeysSupported()
 
   useEffect(() => {
     document.body.appendChild(host)
@@ -145,7 +147,7 @@ function LockScreen({ session, why, minutes, onUnlocked, onSignedOut }: { sessio
     host.addEventListener('keydown', stop); host.addEventListener('keyup', stop)
     return () => { host.removeEventListener('keydown', stop); host.removeEventListener('keyup', stop); host.remove() }
   }, [host])
-  useEffect(() => { (mode === 'password' ? pwBox.current : box.current)?.focus() }, [mode])
+  useEffect(() => { (!google && mode === 'password' ? pwBox.current : box.current)?.focus() }, [mode])
 
   const tryUnlock = async (body: UnlockBody) => {
     setBusy(true); setErr('')
@@ -169,7 +171,7 @@ function LockScreen({ session, why, minutes, onUnlocked, onSignedOut }: { sessio
 
   // Typing on a real keyboard works too: numbers, Backspace, Enter.
   const keys = (e: ReactKeyboardEvent) => {
-    if (mode !== 'pin' || busy || e.target instanceof HTMLInputElement) return
+    if (google || mode !== 'pin' || busy || e.target instanceof HTMLInputElement) return
     if (/^\d$/.test(e.key)) { e.preventDefault(); setPin((p) => keypadAdd(p, e.key)); setErr('') }
     else if (e.key === 'Backspace') { e.preventDefault(); setPin((p) => p.slice(0, -1)) }
     // Enter submits, also when a keypad key has the focus (else the browser would "click" that digit again)
@@ -192,9 +194,17 @@ function LockScreen({ session, why, minutes, onUnlocked, onSignedOut }: { sessio
           <>
             <p id="lk-sub" className="lk-sub">
               {why === 'idle' && minutes > 0 ? `Locked after ${lockLabel(minutes)} without use. ` : 'Screen locked. '}
-              {mode === 'pin' ? 'Enter your PIN to carry on.' : person ? 'Enter your password to carry on.' : `Enter ${shared} to carry on.`}
+              {google ? `Enter your PIN to carry on. Someone else who uses ${session.google?.email ?? 'this Google account'} can type theirs to take over.` : mode === 'pin' ? 'Enter your PIN to carry on.' : person ? 'Enter your password to carry on.' : `Enter ${shared} to carry on.`}
             </p>
-            {mode === 'pin' ? (
+            {google ? (
+              <PinPad onPin={async (p) => {
+                const r = await unlock({ pin: p })
+                // another person now (also when a second tab was handed over already): start afresh, with nothing of the last one's on screen
+                if (r.ok) { if (r.switched || (r.user && r.user !== session.user)) onTaken(); else onUnlocked(); return '' }
+                if (r.signedOut) { setEnded(r.error); return '' }
+                return r.error + (r.attemptsLeft ? ` ${r.attemptsLeft} ${r.attemptsLeft === 1 ? 'try' : 'tries'} left before you are signed out.` : '')
+              }} />
+            ) : mode === 'pin' ? (
               <>
                 <div key={shake} className={'lk-dots' + (shake ? ' shake' : '')} role="status" aria-live="polite" aria-label={pin.length ? `${pin.length} number${pin.length === 1 ? '' : 's'} entered` : 'No numbers entered'}>
                   {Array.from({ length: Math.max(4, pin.length) }, (_, i) => <span key={i} className={i < pin.length ? 'on' : ''} />)}
@@ -216,11 +226,11 @@ function LockScreen({ session, why, minutes, onUnlocked, onSignedOut }: { sessio
                 <button className="primary lk-wide" disabled={busy || !pw}>{busy ? 'Checking…' : 'Unlock'}</button>
               </form>
             )}
-            <div className="lk-msg" role="alert">{err && <>{err}{tries}</>}</div>
+            {!google && <div className="lk-msg" role="alert">{err && <>{err}{tries}</>}</div>}
             <div className="lk-links">
               {canPasskey && <button type="button" className="lk-link" onClick={withPasskey} disabled={busy}>Use a passkey</button>}
-              {hasPin && <button type="button" className="lk-link" onClick={() => { setMode(mode === 'pin' ? 'password' : 'pin'); setErr(''); setPin(''); setPw('') }}>{mode === 'pin' ? 'Use password instead' : 'Use PIN instead'}</button>}
-              <button type="button" className="lk-link" onClick={signOut}>Not you? Sign out</button>
+              {hasPin && !google && <button type="button" className="lk-link" onClick={() => { setMode(mode === 'pin' ? 'password' : 'pin'); setErr(''); setPin(''); setPw('') }}>{mode === 'pin' ? 'Use password instead' : 'Use PIN instead'}</button>}
+              <button type="button" className="lk-link" onClick={signOut}>{google ? 'Log out and use another Google account' : 'Not you? Sign out'}</button>
             </div>
           </>
         )}

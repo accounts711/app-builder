@@ -65,8 +65,8 @@ missing), and setting a new password signs them out everywhere straight away.
   activity log shows who did what), **Supervisor** and **Floor staff**. An admin can't disable, remove or demote their own
   account while signed in with it. The shared admin password (`EDITOR_PASSWORD`) keeps working from anywhere as a way back in.
 - **Passwords:** at least 8 characters for admins and 6 for everyone else. People can change their own in **My account**.
-- **PINs are for floor staff only.** Give one when adding them, or they choose their own after signing in (4 to 8 numbers,
-  not 1111 or 1234). At the studio, floor staff sign in by **tapping their name and typing their PIN** (see the studio
+- **PINs are for floor staff only.** Give one when adding them, or they choose their own after signing in (4 numbers,
+  not 1111 or 1234; older, longer ones keep working). At the studio, floor staff sign in by **tapping their name and typing their PIN** (see the studio
   network below); the same PIN unlocks their screen. Supervisors and admins have no PIN: they use their password or a passkey.
   After **10 wrong PINs in a row**, PIN sign-in stops for that person (People shows "PIN locked") until they sign in once
   with their password or an admin sets a new PIN.
@@ -75,6 +75,47 @@ missing), and setting a new password signs them out everywhere straight away.
   unlock with their face, fingerprint or device screen lock instead of a password. Admins can remove someone's passkeys
   in People (a lost phone), but only the person can add one, on their own device. Passkeys need the app on https (or
   localhost) and can be switched off in Security.
+
+## Sign in with Google and a PIN (recommended)
+
+With this on, everyone chooses their **Google account** and then types their own **4-number PIN**. Several people can share one
+Google account (a studio tablet, say): the PIN decides who it is, and that person's role decides what they can do. Passwords,
+passkeys, the shared admin password and tapping a name are all switched off.
+
+**Turning it on.** In Google's console make an OAuth client of type *Web application* whose authorised redirect URI is
+`https://<your app's address>/auth/google/callback` (exactly), then put these in `.env.local` and restart
+(`docker compose up -d` with the same `-f` files you normally use):
+
+```
+GOOGLE_CLIENT_ID=...
+GOOGLE_CLIENT_SECRET=...
+PUBLIC_URL=https://apps.example.com
+SUPER_ADMIN_EMAIL=owner@example.com
+```
+
+`EDITOR_PASSWORD` must stay set. If any of them is missing the server refuses to start and says which. The app only asks Google
+for the email address, so Google shows no warning screen.
+
+**The first time**, sign in with the `SUPER_ADMIN_EMAIL` account. The app asks for your name, a PIN and, once, the admin password
+(so somebody else who uses that Google account can't claim it). Then open **Settings → People** and give everyone a Google account
+and a PIN: people you added before are still there with their roles and apps, marked "Can't sign in yet" until you do.
+
+- **Super admin:** an Admin who signs in with the `SUPER_ADMIN_EMAIL` account. Only they can add or remove people, change names,
+  Google accounts, PINs and roles, and change Security. Other admins build apps and connections and can look at People. Floor staff
+  who share that same Google account are still floor staff.
+- **PINs:** exactly 4 numbers, not 1111 or 1234, and different for everyone on the same Google account. Changing someone's Google
+  account needs a new PIN. Someone who has a Google account to themselves can change their own PIN in My account; people who share
+  one ask the super admin.
+- **A PIN that isn't on that Google account** gets one answer, whoever's it is: check it, or log out and choose your own Google account.
+- **Wrong PINs** count per Google account, on every device together: after 5 it waits 15 minutes, after 20 in a day until the next
+  day. The super admin can press **Let them try again** in People.
+  If it is the super admin's own Google account that has to wait, the PIN screen lets them type the admin password to try again now.
+- **Switch person** (person menu) keeps the Google account and asks only for the next PIN. On a locked screen, another person on the
+  same Google account can type their PIN to take over. **Sign out** ends the Google step too. It lasts 12 hours at most.
+- The app remembers Google's permanent id for each address. If an address is later given to a different Google account, it is refused
+  until the super admin presses **Reset Google account** for someone who uses it (which signs out everyone on that address).
+- **If Google can't be used** (or you lose the super admin's account): put `GOOGLE_LOGIN=off` in `.env.local` and restart. The older
+  sign-in with the admin password is back until you remove that line. This needs access to the server itself.
 
 ## Sign-in security (Settings → Security)
 

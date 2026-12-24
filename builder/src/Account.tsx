@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react'
 import type { FormEvent, ReactNode } from 'react'
-import { addMyPasskey, getMe, myPasskeyOptions, PERSON_ROLE_LABELS, removeMyPasskey, renameMyPasskey, ROLE_LABELS, setMyPassword, setMyPin, updateMe } from './api'
+import { addMyPasskey, getMe, myPasskeyOptions, setMyGooglePin, PERSON_ROLE_LABELS, removeMyPasskey, renameMyPasskey, ROLE_LABELS, setMyPassword, setMyPin, updateMe } from './api'
 import type { Session, UserInfo } from './api'
 import { Popover } from './chrome'
 import { DEMO } from './demo'
@@ -14,7 +14,7 @@ import './css/security.css'
 const nameOf = (s: Session) => s.displayName || s.user || (s.role ? ROLE_LABELS[s.role] : '')
 
 /** The round button in the top bar: who is signed in, with "My account", "Lock screen" and "Sign out". */
-export function AccountMenu({ session, onSignOut }: { session: Session; onSignOut: () => void }) {
+export function AccountMenu({ session, onSignOut, onSwitch }: { session: Session; onSignOut: () => void; onSwitch?: () => void }) {
   const [open, setOpen] = useState(false)
   const name = nameOf(session)
   const canLock = !DEMO && !session.open
@@ -29,10 +29,11 @@ export function AccountMenu({ session, onSignOut }: { session: Session; onSignOu
         <Popover onClose={() => setOpen(false)} className="down right acct-pop">
           <div className="acct-head">
             <span className="pp-avatar" aria-hidden="true">{initialOf(name)}</span>
-            <span><b>{name}</b><small>{session.user && session.user !== name ? `${session.user} · ` : ''}{session.role ? ROLE_LABELS[session.role] : ''}</small></span>
+            <span><b>{name}</b><small>{session.user && session.user !== name ? `${session.user} · ` : ''}{session.google?.superAdmin ? 'Super admin' : session.role ? ROLE_LABELS[session.role] : ''}{session.google?.email ? <><br />{session.google.email}</> : null}</small></span>
           </div>
           <Link to="/account" className="pop-item acct-item"><span className="glyph" aria-hidden="true">👤</span><span>My account</span></Link>
           {canLock && <button type="button" className="pop-item acct-item" onClick={() => { setOpen(false); lockScreen() }}><span className="glyph" aria-hidden="true">🔒</span><span>Lock screen</span></button>}
+          {onSwitch && <button type="button" className="pop-item acct-item" onClick={() => { setOpen(false); onSwitch() }}><span className="glyph" aria-hidden="true">👥</span><span>Switch person</span></button>}
           <button type="button" className="pop-item acct-item" onClick={() => { setOpen(false); onSignOut() }}><span className="glyph" aria-hidden="true">↪</span><span>Sign out</span></button>
         </Popover>
       )}
@@ -79,9 +80,11 @@ export function Account({ session, onChanged, onSignOut }: { session: Session; o
         ) : (
           <>
             <Profile me={me} onSaved={changed} />
-            <ScreenLock me={me} session={session} onSaved={changed} />
-            <Passkeys me={me} session={session} onSaved={changed} />
-            <Password me={me} />
+            {session.google?.on ? <GooglePin me={me} session={session} onSaved={changed} /> : <>
+              <ScreenLock me={me} session={session} onSaved={changed} />
+              <Passkeys me={me} session={session} onSaved={changed} />
+              <Password me={me} />
+            </>}
           </>
         )}
       </div>
@@ -105,11 +108,11 @@ function Profile({ me, onSaved }: { me: UserInfo; onSaved: (u?: UserInfo) => voi
         <span className="pp-avatar lg" aria-hidden="true">{initialOf(me.displayName || me.username)}</span>
         <div>
           <div className="acct-big">{me.displayName || me.username}</div>
-          <div className="hint">Signs in as <b>{me.username}</b> <span className="tag">{PERSON_ROLE_LABELS[me.role]}</span></div>
+          <div className="hint">Signs in {me.email ? 'with' : 'as'} <b>{me.email || me.username}</b> <span className="tag">{PERSON_ROLE_LABELS[me.role]}</span></div>
           {me.lastLogin && <small className="hint" title={me.lastLoginIp ? `From ${me.lastLoginIp}` : undefined}>Last signed in {relativeTime(me.lastLogin)}</small>}
         </div>
       </div>
-      <form className="connform plain" onSubmit={save}>
+      {me.canChangeName === false ? <p className="hint">Name or Google account wrong? Ask the super admin to change it.</p> : <form className="connform plain" onSubmit={save}>
         <label>Your name, as others see it
           <span className="inline-save">
             <input value={name} maxLength={60} onChange={(e) => { setName(e.target.value); setNote({ ok: true, text: '' }) }} placeholder={me.username} autoComplete="name" />
@@ -118,8 +121,48 @@ function Profile({ me, onSaved }: { me: UserInfo; onSaved: (u?: UserInfo) => voi
           <small>Shown on the lock screen, in the activity log and in People. Your username stays the same.</small>
         </label>
         <Note {...note} />
-      </form>
+      </form>}
     </section>
+  )
+}
+
+/** With Google sign-in: the PIN, and the lock it opens. Only someone who shares their Google account with nobody (or the super admin) may change it. */
+function GooglePin({ me, session, onSaved }: { me: UserInfo; session: Session; onSaved: (u?: UserInfo) => void }) {
+  const [open, setOpen] = useState(false)
+  const [v, setV] = useState({ cur: '', pin: '', again: '' })
+  const [note, setNote] = useState({ ok: true, text: '' })
+  const [busy, setBusy] = useState(false)
+  const minutes = session.lock?.minutes ?? 0
+  const box = (k: keyof typeof v, label: string) => <label>{label}<input className="pin-input" type="password" inputMode="numeric" value={v[k]} onChange={(e) => setV({ ...v, [k]: e.target.value.replace(/\D/g, '').slice(0, 4) })} autoComplete="off" /></label>
+  const save = async (e: FormEvent) => {
+    e.preventDefault()
+    const p = pinProblem(v.pin) || (v.pin !== v.again ? 'The two new PINs are not the same.' : '')
+    if (p) { setNote({ ok: false, text: p }); return }
+    setBusy(true)
+    try { const u = await setMyGooglePin(v.cur, v.pin); setOpen(false); setV({ cur: '', pin: '', again: '' }); setNote({ ok: true, text: 'PIN changed. Anywhere else you were signed in has been signed out.' }); onSaved(u) }
+    catch (x) { setNote({ ok: false, text: (x as Error).message }) }
+    setBusy(false)
+  }
+  return (
+    <Card title="Your PIN" hint={minutes > 0 ? <>It signs you in after Google, and opens the screen when it locks after <b>{lockLabel(minutes)}</b> without use.</> : 'It signs you in after Google, and opens the screen after you lock it.'}>
+      <div className="acct-line">
+        <span className="grow">{me.canChangePin ? <>4 numbers{me.pinSetAt ? <span className="hint"> · set {relativeTime(me.pinSetAt)}</span> : null}</> : 'Other people use this Google account too, so the super admin sets everyone’s PIN. Ask them if you need a new one.'}</span>
+        {me.canChangePin && !open && <button type="button" onClick={() => { setOpen(true); setNote({ ok: true, text: '' }) }}>Change PIN</button>}
+        <button type="button" onClick={lockScreen}>🔒 Lock now</button>
+      </div>
+      {open && (
+        <form className="connform" onSubmit={save}>
+          <h3>Change your PIN</h3>
+          {box('cur', 'Your PIN now')}
+          <div className="row2">{box('pin', 'New PIN')}{box('again', 'New PIN again')}</div>
+          <div className="row">
+            <button className="primary" disabled={busy || v.cur.length < 4 || v.pin.length < 4 || v.again.length < 4}>{busy ? 'Saving…' : 'Save PIN'}</button>
+            <button type="button" onClick={() => { setOpen(false); setNote({ ok: true, text: '' }) }} disabled={busy}>Cancel</button>
+          </div>
+        </form>
+      )}
+      <Note {...note} />
+    </Card>
   )
 }
 
@@ -162,10 +205,10 @@ function ScreenLock({ me, session, onSaved }: { me: UserInfo; session: Session; 
           <h3>{me.hasPin ? 'Change your PIN' : 'Choose a PIN'}</h3>
           <label>Your password<input ref={first} type="password" value={cur} onChange={(e) => setCur(e.target.value)} autoComplete="current-password" /><small>To make sure it’s really you.</small></label>
           <div className="row2">
-            <label>New PIN<input className="pin-input" type="password" inputMode="numeric" pattern="[0-9]*" maxLength={8} value={pin} onChange={(e) => setPin(e.target.value.replace(/\D/g, ''))} autoComplete="off" /></label>
-            <label>The same PIN again<input className="pin-input" type="password" inputMode="numeric" pattern="[0-9]*" maxLength={8} value={again} onChange={(e) => setAgain(e.target.value.replace(/\D/g, ''))} autoComplete="off" /></label>
+            <label>New PIN<input className="pin-input" type="password" inputMode="numeric" pattern="[0-9]*" maxLength={4} value={pin} onChange={(e) => setPin(e.target.value.replace(/\D/g, ''))} autoComplete="off" /></label>
+            <label>The same PIN again<input className="pin-input" type="password" inputMode="numeric" pattern="[0-9]*" maxLength={4} value={again} onChange={(e) => setAgain(e.target.value.replace(/\D/g, ''))} autoComplete="off" /></label>
           </div>
-          <small className="hint">4 to 8 numbers. Not all the same number and not a straight run like 1234.</small>
+          <small className="hint">4 numbers. Not all the same number and not a straight run like 1234.</small>
           <div className="row">
             <button className="primary" disabled={busy || !cur || pin.length < 4 || !again}>{busy ? 'Saving…' : 'Save PIN'}</button>
             <button type="button" onClick={() => { setOpen(false); setNote({ ok: true, text: '' }) }} disabled={busy}>Cancel</button>

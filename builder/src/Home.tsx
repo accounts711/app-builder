@@ -10,7 +10,7 @@ import type { Role, Session } from './api'
 import { go, Link } from './router'
 import type { AppRow, TableMeta } from './types'
 
-export function Home({ role, session, onSignOut }: { role: Role; session: Session; onSignOut: () => void }) {
+export function Home({ role, session, onSignOut, onSwitch }: { role: Role; session: Session; onSignOut: () => void; onSwitch?: () => void }) {
   const [apps, setApps] = useState<AppRow[]>()
   const [err, setErr] = useState('')
   const [tables, setTables] = useState<TableMeta[]>([])
@@ -63,7 +63,7 @@ export function Home({ role, session, onSignOut }: { role: Role; session: Sessio
         )}
         {role === 'editor' && <Link to="/settings" className="btn">⚙ Settings</Link>}
         {role === 'editor' && <Link to="/edit/new" className="btn primary">+ New app</Link>}
-        {!session.open && <AccountMenu session={session} onSignOut={onSignOut} />}
+        {!session.open && <AccountMenu onSwitch={onSwitch} session={session} onSignOut={onSignOut} />}
       </header>
       {missing && (
         <div className="banner">
