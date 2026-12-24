@@ -20,7 +20,10 @@ import { PortalInspector } from './PortalInspector'
 import { sendsRowsOf } from './grid-fields'
 import { LiveBlock } from './LiveBlock'
 import { dropBlock, moveBlock, removeBlock } from './page-layout-core'
-import { cleanGroup, groupKey, groupNames, moveGroup, movePage, navItems, placePage, renameGroup, setGroup } from './nav-core'
+import { cleanGroup, groupKey, groupNames, moveGroup, movePage, navItems, placePage, renameGroup } from './nav-core'
+import { notify } from './n8n'
+import { SensitiveField, SensitiveMenu } from './Sensitive'
+import { pageSensitive, sectionRenamed, sectionSensitive, setSectionSensitive } from './sensitive-core'
 import { NavGroup, useFolded } from './NavGroup'
 import { getColumns, listTables, listViews } from './nocodb'
 import { go, Link } from './router'
@@ -110,6 +113,13 @@ export function Builder({ appId }: { appId: number | 'new' }) {
   const edit = (fn: (pages: Page[]) => Page[]) => {
     setApp((a) => ({ ...a, layout: { ...a.layout, pages: fn(a.layout.pages) } }))
   }
+  const changeLayout = (fn: (l: AppRow['layout']) => AppRow['layout']) => setApp((a) => ({ ...a, layout: fn(a.layout) }))
+  /** A page went to another section. If its old section was what asked for a PIN, say so: it no longer does. */
+  const place = (id: string, to: { group?: string; before?: string }) => {
+    const p = app.layout.pages.find((x) => x.id === id), pages = placePage(app.layout.pages, id, to), now = pages.find((x) => x.id === id)
+    edit(() => pages)
+    if (p && now && pageSensitive(app.layout, p) && !pageSensitive(app.layout, now)) notify(`“${p.name}” left the section “${cleanGroup(p.group)}”, so it does not ask for a PIN any more.`, 'error')
+  }
   const editLayout = (p: Partial<AppRow['layout']>) => setApp((a) => ({ ...a, layout: { ...a.layout, ...p } }))
   const editBlocks = (fn: (b: Block[]) => Block[]) =>
     edit((ps) => ps.map((p) => (p.id === page.id ? { ...p, blocks: fn(p.blocks) } : p)))
@@ -167,7 +177,7 @@ export function Builder({ appId }: { appId: number | 'new' }) {
     let to: string | undefined
     if (pick === 'new') { to = await askText('Name of the new section:', '', { title: 'New section', ok: 'Move' }); if (!to) return }
     else if (pick !== 'none') to = others[Number(pick.slice(1))]
-    edit((ps) => placePage(ps, p.id, { group: to }))
+    place(p.id, { group: to })
   }
 
   const deletePage = async (p: Page) => {
@@ -274,7 +284,7 @@ export function Builder({ appId }: { appId: number | 'new' }) {
                 const dropOn = (over: string, to: { group?: string; before?: string }) => ({
                   onDragOver: (e: React.DragEvent) => { if (!navDrag || to.before === navDrag) return; e.preventDefault(); e.stopPropagation(); if (navOver !== over) setNavOver(over) },
                   onDragLeave: () => setNavOver((o) => (o === over ? undefined : o)),
-                  onDrop: (e: React.DragEvent) => { e.preventDefault(); e.stopPropagation(); const id = navDrag; setNavDrag(undefined); setNavOver(undefined); if (id) edit((ps) => placePage(ps, id, to)) },
+                  onDrop: (e: React.DragEvent) => { e.preventDefault(); e.stopPropagation(); const id = navDrag; setNavDrag(undefined); setNavOver(undefined); if (id) place(id, to) },
                 })
                 const row = (p: Page, i: number, list: Page[]) => (
                   <div key={p.id} className={'navitem' + (p.id === page.id ? ' on' : '') + (navOver === 'p:' + p.id ? ' drop-before' : '') + (navDrag === p.id ? ' dragging' : '')}
@@ -285,6 +295,7 @@ export function Builder({ appId }: { appId: number | 'new' }) {
                     <span className="navname">{p.name}</span>
                     {p.portal && <span className="navlock" title="Portal page: your own HTML">🌐</span>}
                     {p.roles && <span className="navlock" title="Restricted page">🔒</span>}
+                    {pageSensitive(app.layout, p) && <span className="navlock" title="Sensitive: asks for a PIN every time">🔐</span>}
                     <span className="navmove">
                       <button title="Move to another section" aria-label={`Move ${p.name} to another section`} onClick={(e) => { e.stopPropagation(); void moveToSection(p) }}>⇄</button>
                       {list.length > 1 && <>
@@ -305,15 +316,20 @@ export function Builder({ appId }: { appId: number | 'new' }) {
                   <NavGroup key={'g:' + it.name.toLowerCase()} name={it.name} count={it.pages.length} folded={isFolded(it.name)} onToggle={() => toggleFold(it.name)}
                     dropping={navOver === 'g:' + it.name.toLowerCase()} headDrop={dropOn('g:' + it.name.toLowerCase(), { group: it.name })}
                     tools={(
+                      <>
+                      {sectionSensitive(app.layout, it.name) && <span className="navlock" title="Sensitive: every page in it asks for a PIN">🔐</span>}
                       <span className="navmove">
+                        <button title={sectionSensitive(app.layout, it.name) ? 'Stop asking for a PIN on the pages in this section' : 'Ask for a PIN on every page in this section'} aria-pressed={sectionSensitive(app.layout, it.name)} aria-label={`Ask for a PIN on every page in ${it.name}`}
+                          onClick={(e) => { e.stopPropagation(); changeLayout((l) => setSectionSensitive(l, it.name, !sectionSensitive(l, it.name))) }}>{sectionSensitive(app.layout, it.name) ? '🔓' : '🔐'}</button>
                         <button title="Rename this section" aria-label={`Rename section ${it.name}`} onClick={async (e) => {
                           e.stopPropagation()
                           const to = await askText('New name for this section (empty takes its pages out of it):', it.name, { title: 'Rename section', ok: 'Rename' })
-                          if (to !== undefined) edit((ps) => renameGroup(ps, it.name, to))
+                          if (to !== undefined) changeLayout((l) => { const kept = sectionRenamed(l, it.name, cleanGroup(to)); return { ...kept, pages: renameGroup(kept.pages, it.name, to) } })
                         }}>✎</button>
                         <button disabled={idx === 0} title="Move section up" aria-label={`Move section ${it.name} up`} onClick={(e) => { e.stopPropagation(); edit((ps) => moveGroup(ps, it.name, -1)) }}>↑</button>
                         <button disabled={idx === all.length - 1} title="Move section down" aria-label={`Move section ${it.name} down`} onClick={(e) => { e.stopPropagation(); edit((ps) => moveGroup(ps, it.name, 1)) }}>↓</button>
                       </span>
+                      </>
                     )}>
                     {it.pages.map((p, i) => row(p, i, it.pages))}
                   </NavGroup>
@@ -328,7 +344,7 @@ export function Builder({ appId }: { appId: number | 'new' }) {
                   <div className={'nav-drop-top' + (over ? ' over' : '')}
                     onDragOver={(e) => { e.preventDefault(); if (!over) setNavOver('top') }}
                     onDragLeave={() => setNavOver((o) => (o === 'top' ? undefined : o))}
-                    onDrop={(e) => { e.preventDefault(); setNavDrag(undefined); setNavOver(undefined); edit((ps) => placePage(ps, from.id, {})) }}>
+                    onDrop={(e) => { e.preventDefault(); setNavDrag(undefined); setNavOver(undefined); place(from.id, {}) }}>
                     Drop here to take it out of “{cleanGroup(from.group)}”
                   </div>
                 )
@@ -346,10 +362,12 @@ export function Builder({ appId }: { appId: number | 'new' }) {
             <header className="page-head">
               <input className="pagetitle" value={page.name} aria-label="Page name"
                 onChange={(e) => edit((ps) => ps.map((x) => (x.id === page.id ? { ...x, name: e.target.value } : x)))} />
-              <SectionField value={page.group} names={groupNames(app.layout.pages)} onCommit={(name) => edit((ps) => setGroup(ps, page.id, name))} />
+              <SectionField value={page.group} names={groupNames(app.layout.pages)} onCommit={(name) => place(page.id, { group: name })} />
               {!page.portal && <DateRangeMenu key={page.id} page={page} onBlocks={editBlocks}
                 onChange={(d) => edit((ps) => ps.map((x) => { if (x.id !== page.id) return x; const { dateRange: _was, ...rest } = x; return d ? { ...rest, dateRange: d } : rest }))} />}
               <PageMenu layout={app.layout} page={page} onDuplicate={() => setPartDialog('duplicate')} onAdd={() => setPartDialog('add')} />
+              <SensitiveMenu layout={app.layout} page={page} tables={tables} onSection={(yes) => changeLayout((l) => setSectionSensitive(l, page.group ?? '', yes))}
+                onPage={(yes) => edit((ps) => ps.map((x) => { if (x.id !== page.id) return x; const { sensitive: _was, ...rest } = x; return yes ? { ...rest, sensitive: true } : rest }))} />
               <AccessMenu roles={page.roles} onChange={(roles) => edit((ps) => ps.map((x) => (x.id === page.id ? { ...x, roles } : x)))} />
             </header>
             {page.portal ? (
@@ -394,7 +412,7 @@ export function Builder({ appId }: { appId: number | 'new' }) {
                   onChange={(portal) => edit((ps) => ps.map((x) => (x.id === page.id ? { ...x, portal } : x)))}
                   onReload={() => setReloadKey((k) => k + 1)} onForget={(p) => setBlocked((l) => l.filter((x) => x !== p))} />
               : sel
-              ? <Inspector block={sel} pageHasRange={hasDates} onTake={(how) => void sharePart(app.layout, page.id, how, sel.id)} tables={tables} columns={selCols} views={selViews} siblings={page.blocks} pages={app.layout.pages.map((p) => ({ id: p.id, name: p.name }))}
+              ? <Inspector block={sel} sensitive={<SensitiveField layout={app.layout} page={page} block={sel} tables={tables} onChange={(nb) => editBlocks((bs) => bs.map((b) => (b.id === nb.id ? nb : b)))} />} pageHasRange={hasDates} onTake={(how) => void sharePart(app.layout, page.id, how, sel.id)} tables={tables} columns={selCols} views={selViews} siblings={page.blocks} pages={app.layout.pages.map((p) => ({ id: p.id, name: p.name }))}
                   popupViews={popupViews} onViewsChange={setViews}
                   fieldMap={app.layout.fieldMap} onFieldMapChange={(fieldMap) => editLayout({ fieldMap })}
                   onChange={(nb) => { editBlocks((bs) => bs.map((b) => (b.id === nb.id ? nb : b))); syncViewButtons(sel, nb) }} />

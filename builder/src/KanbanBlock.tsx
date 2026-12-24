@@ -8,9 +8,13 @@ import { heightPx } from './height-core'
 import { EMPTY_LANE, laneOrder, laneValue } from './kanban-core'
 import { LINKABLE_TYPES, linksIn } from './link-core'
 import { notify } from './n8n'
+import { oneTap } from './one-tap'
 import { soft } from './select-colors'
+import { ChoiceSheet } from './Sheet'
+import { useTouch } from './touch'
 import type { Block, BlockConfig, ColumnMeta, NcRecord } from './types'
 import './css/boards.css'
+import './css/touch-kanban.css'
 
 /** Buttons shown on kanban / gallery cards (the same buttons as the grid's action column). */
 export function CardButtons({ block, row }: { block: Block; row: NcRecord }) {
@@ -21,7 +25,7 @@ export function CardButtons({ block, row }: { block: Block; row: NcRecord }) {
 
 /** A value in its NocoDB choice colour (a soft tint). Without a colour it is a plain badge, as before. */
 export function Chip({ color, children }: { color?: string; children: React.ReactNode }) {
-  const sh = soft(color)
+  const sh = soft(color, useTouch())
   return <span className={'badge' + (sh ? ' tinted' : '')} style={sh ? { background: sh.bg, color: sh.fg } : undefined}>{children}</span>
 }
 
@@ -62,6 +66,7 @@ export function GroupLabel({ name, count, color, open, onToggle }: { name: strin
 /**
  * Cards in lanes, one lane per value of the group-by field. Lanes follow the saved order and hidden list; every choice of the
  * field gets a lane even when empty. With editing on for that field, cards can be dragged to another lane, which saves the value.
+ * With a finger the same people get a "Move to…" button on every card, because most tablets do not start a drag by touch.
  */
 export function KanbanBlock({ block, rows, columns, onOpen, editing }: {
   block: Block; rows: NcRecord[]; columns: ColumnMeta[]; onOpen: (r: NcRecord) => void; editing?: EditApi
@@ -73,6 +78,8 @@ export function KanbanBlock({ block, rows, columns, onOpen, editing }: {
   const [moves, setMoves] = useState<Map<unknown, string>>(() => new Map())   // cards moved by hand that the database has not answered about yet
   const [drag, setDrag] = useState<unknown>()
   const [over, setOver] = useState<string>()
+  const touch = useTouch()
+  const [asked, setAsked] = useState<unknown>()   // touch: the card whose "Move to…" sheet is open
   if (!groupBy) return <div className="empty">Choose a "group by" field →</div>
 
   const col = columns.find((x) => x.title === groupBy)
@@ -83,10 +90,7 @@ export function KanbanBlock({ block, rows, columns, onOpen, editing }: {
   const bulk = !!c.bulk && !!keyField
   const picked = bulk ? shown.filter((r) => sel.has(r[keyField!])).length : 0
 
-  const drop = async (lane: string) => {
-    setOver(undefined)
-    const key = drag
-    setDrag(undefined)
+  const move = async (key: unknown, lane: string) => {
     if (key === undefined || !canDrag || !keyField) return
     const row = rows.find((r) => r[keyField] === key)
     if (!row || (cellText(row[groupBy]) || EMPTY_LANE) === lane) return
@@ -95,6 +99,14 @@ export function KanbanBlock({ block, rows, columns, onOpen, editing }: {
     try { await editing!.save(row, groupBy, to) } catch (e) { notify((e as Error).message, 'error') }
     setMoves((m) => { const n = new Map(m); n.delete(key); return n })   // the database's answer (or, if it failed, the old value) now shows
   }
+  const drop = (lane: string) => {
+    setOver(undefined)
+    const key = drag
+    setDrag(undefined)
+    return move(key, lane)
+  }
+  const asking = asked !== undefined && canDrag ? shown.find((r) => r[keyField!] === asked) : undefined
+  const laneOf = (r: NcRecord) => cellText(r[groupBy]) || EMPTY_LANE
 
   return (
     <div className="board">
@@ -102,7 +114,7 @@ export function KanbanBlock({ block, rows, columns, onOpen, editing }: {
       <div className={'kanban' + (heightPx(block) ? ' fixed-h' : '')} style={heightPx(block) ? { height: heightPx(block) } : undefined}>
         {lanes.map((k) => {
           const rs = groups.get(k) ?? []
-          const sh = soft(col?.colors?.[k])
+          const sh = soft(col?.colors?.[k], touch)
           return (
             <div className={'lane' + (over === k && drag !== undefined ? ' over' : '')} key={k}
               onDragOver={canDrag ? (e) => { e.preventDefault(); e.dataTransfer.dropEffect = 'move'; if (over !== k) setOver(k) } : undefined}
@@ -119,20 +131,33 @@ export function KanbanBlock({ block, rows, columns, onOpen, editing }: {
                     draggable={canDrag || undefined}
                     onDragStart={canDrag ? (e) => { e.stopPropagation(); e.dataTransfer.effectAllowed = 'move'; e.dataTransfer.setData('text/plain', String(key)); setDrag(key) } : undefined}
                     onDragEnd={canDrag ? () => { setDrag(undefined); setOver(undefined) } : undefined}
+                    onContextMenu={touch ? (e) => e.preventDefault() : undefined}
                     onClick={(e) => { e.stopPropagation(); onOpen(r) }}>
                     {bulk && <CardTick on={sel.has(key)} onToggle={() => sel.toggle(key)} />}
                     {c.imageField && (() => { const im = firstImage(r[c.imageField!], block.connectionId); return im ? <img key={im.thumb} className="cover" src={im.thumb} alt="" loading="lazy" draggable={false} referrerPolicy="no-referrer" style={{ objectFit: c.imageFit ?? 'cover' }} onError={(e) => { e.currentTarget.style.display = 'none' }} /> : null })()}
                     <b>{cardTitle(c, r, columns)}</b>
                     <CardLines fields={c.subtitleFields ?? []} row={r} columns={columns} />
                     <CardButtons block={block} row={r} />
+                    {touch && canDrag && (
+                      <button type="button" className="card-move" disabled={moves.has(key)} aria-haspopup="dialog" aria-label={moves.has(key) ? undefined : `Move ${cardTitle(c, r, columns) || 'this card'} to…`}
+                        onClick={(e) => { e.stopPropagation(); oneTap(); setAsked(key) }}>
+                        {moves.has(key) ? <><i className="btn-spin" aria-hidden="true" />Moving</> : 'Move to…'}
+                      </button>
+                    )}
                   </div>
                 )
               })}
-              {!rs.length && <div className="lane-empty">{canDrag ? 'Drop cards here' : 'Nothing here'}</div>}
+              {!rs.length && <div className="lane-empty">{canDrag && !touch ? 'Drop cards here' : 'Nothing here'}</div>}
             </div>
           )
         })}
       </div>
+      {asking && (
+        <ChoiceSheet title={`Move ${cardTitle(c, asking, columns) || 'this card'} to`} sub={`Now in ${laneOf(asking)}`} value={laneOf(asking)}
+          options={lanes.map((k) => ({ value: k, label: k, color: soft(col?.colors?.[k])?.fg }))}
+          onPick={(k) => { oneTap(); setAsked(undefined); void move(asked, k) }}
+          onClose={() => { oneTap(); setAsked(undefined) }} />
+      )}
       {bulk && <BulkBar block={block} rows={shown} selected={sel.set} keyField={keyField!} onClear={sel.clear} />}
     </div>
   )

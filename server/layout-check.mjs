@@ -19,11 +19,13 @@ export function layoutIssues(layout) {
   const out = []
   if (!isObj(layout) || !Array.isArray(layout.pages)) return [{ key: 'pages', text: 'The design has no list of pages.' }]
   const idOf = (x, i) => (typeof x?.id === 'string' && x.id ? x.id : `#${i + 1}`)
+  if (layout.sensitiveSections !== undefined && layout.sensitiveSections !== null && !(Array.isArray(layout.sensitiveSections) && layout.sensitiveSections.every((s) => typeof s === 'string'))) out.push({ key: 'sensitiveSections', text: '"sensitiveSections" must be a list of section names.' })
   layout.pages.forEach((p, pi) => {
     const pk = idOf(p, pi), add = (key, text) => out.push({ key: `${pk}|${key}`, text })
     if (!isObj(p)) { add('page', `Page ${pi + 1} is not a page.`); return }
     const page = `page “${typeof p.name === 'string' && p.name ? p.name : pi + 1}”`
     if (typeof p.id !== 'string' || !p.id) add('id', `On ${page}: "id" is missing.`)
+    if (p.sensitive !== undefined && p.sensitive !== null && typeof p.sensitive !== 'boolean') add('sensitive', `On ${page}: "sensitive" must be true or false.`)
     if (p.dateRange !== undefined && p.dateRange !== null) {
       if (!isObj(p.dateRange)) add('dateRange', `On ${page}: "dateRange" must be a group of settings ({ … }).`)
       else {
@@ -45,6 +47,7 @@ export function layoutIssues(layout) {
       else if (ids.has(b.id)) add(`${bk}|same id`, `${at}: another element on the page has the same "id" (${b.id}).`)
       else ids.add(b.id)
       if (typeof b.type !== 'string' || !b.type) bad('type', 'the kind of element, such as "grid"')
+      if (b.sensitive !== undefined && b.sensitive !== null && typeof b.sensitive !== 'boolean') bad('sensitive', 'true or false')
       if (b.config === undefined || b.config === null) return
       if (!isObj(b.config)) { bad('config', 'a group of settings ({ … })'); return }
       const c = b.config

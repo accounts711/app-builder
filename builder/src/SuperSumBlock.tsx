@@ -13,6 +13,8 @@ import { Sparkline, StatusDot, StatusText } from './Spark'
 import { sparkPlan, sparkProblem, sparkText, sparkValues, statusOf } from './spark-core'
 import { currencyWarning, datedFigure, figureDays, deltaPlan, deltaProblem, deltaResult, deltaText, figureDateField, tileCurrency, tileDates } from './supersum-dates-core'
 import type { DeltaOutcome, DeltaPlan, TileCurrency } from './supersum-dates-core'
+import { TapCard } from './TapCard'
+import { useTouch } from './touch'
 import type { Block, SSFigure, SuperSumConfig } from './types'
 import './css/daterange.css'
 
@@ -89,6 +91,7 @@ export function SuperSumBlock({ block, hints }: { block: Block; hints?: boolean 
   useEffect(() => { publish(block.id, { figures: results, result, loading: loading || updating, currency, deltaProblem: problem }) }, [block.id, results, result, loading, updating, currency, problem])
 
   const [drill, setDrill] = useState<DrillAt>()
+  const touch = useTouch() && !hints, tile = useRef<HTMLDivElement>(null), [tapped, setTapped] = useState(false)
   const line = useMemo(() => {
     if (!spark || !lineReads.every((r) => data[r.id]?.key === r.key)) return undefined
     if (lineReads.some((r) => data[r.id]?.err)) return { note: 'The small line is not shown: its days could not be read.' }
@@ -125,10 +128,14 @@ export function SuperSumBlock({ block, hints }: { block: Block; hints?: boolean 
   const status = cfg.statusDot && !waiting && !mixed ? statusOf(result.value, cfg.colors, (n) => say(n).replace(/\.0+(?=\D|$)/, '')) : undefined
   // a click lists the rows behind the number, for the same days
   const go = !hints && !waiting && drillReady(block.config.drill) ? () => { const w = sel ? daysOf(sel, now) : undefined; setDrill({ title: block.title || cfg.caption || 'Rows', ...(w ? { start: w.start, end: w.end } : {}) }) } : undefined
+  // with a finger: a tap says what pointing at the change and at the small line says, with a button to the rows
+  const lineSays = line && 'values' in line && !mixed ? sparkText(spark!, line.values, say) : '', told = !updating && oldReady && !mixed && !failed && change && 'delta' in change && plan?.windows ? deltaText(change, plan.windows) : undefined
+  const tap = touch && !waiting && (go || lineSays || told?.title) ? () => setTapped((t) => !t) : undefined
+  const press = touch ? tap : go
 
   return (
-    <div className={'ss' + (updating && !waiting ? ' dr-updating' : '') + (go ? ' go' : '')} aria-busy={updating || undefined}
-      {...(go ? { role: 'button', tabIndex: 0, title: 'See the rows behind this number', onClick: go, onKeyDown: (e: KeyboardEvent) => { if (e.target === e.currentTarget && (e.key === 'Enter' || e.key === ' ')) { e.preventDefault(); go() } } } : {})}>
+    <div ref={tile} className={'ss' + (updating && !waiting ? ' dr-updating' : '') + (press ? ' go' : '')} aria-busy={updating || undefined}
+      {...(press ? { role: 'button', tabIndex: 0, title: touch ? undefined : 'See the rows behind this number', 'aria-expanded': touch ? tapped : undefined, onClick: press, onKeyDown: (e: KeyboardEvent) => { if (e.target === e.currentTarget && (e.key === 'Enter' || e.key === ' ')) { e.preventDefault(); press() } } } : {})}>
       <div className="stat">
         {mixed ? <div className="ss-warn" role="status">⚠ {mixed}</div> : <div className="stat-v" style={color ? { color } : undefined}>{status && <StatusDot color={status.color} />}{text}</div>}
         {status && <StatusText text={status.text} />}
@@ -143,6 +150,16 @@ export function SuperSumBlock({ block, hints }: { block: Block; hints?: boolean 
       {hints && !waiting && adds && <div className="dr-note warn">{adds}</div>}
       {hints && line && 'note' in line && <div className="dr-note warn">{line.note}</div>}
       {hints && sparkProblem(cfg, scope) && <div className="dr-note warn">{sparkProblem(cfg, scope)}</div>}
+      {tapped && tap && (
+        <TapCard host={tile} label={`${block.title || cfg.caption || 'Number'}: ${text}`} at={() => tile.current?.getBoundingClientRect()} onClose={() => setTapped(false)} onRecords={go && (() => { setTapped(false); go() })}>
+          <span className="tapcard-h">{block.title || cfg.caption || 'This number'}</span>
+          <b className="tapcard-v">{mixed ?? text}</b>
+          {told && <p><b className={'chg ' + told.tone}>{told.text}</b></p>}
+          {told?.title && <p>{told.title.replace(/\. [a-z]/g, (x) => x.toUpperCase())}.</p>}
+          {lineSays && <p>{lineSays}</p>}
+          {sel && dates && <p className="mute">{dates}</p>}
+        </TapCard>
+      )}
       {drill && drillReady(block.config.drill) && <DrillPanel drill={block.config.drill} at={drill} onClose={() => setDrill(undefined)} />}
       {result.error && <div className="ss-warn" role="status">⚠ {result.error}</div>}
       {problems.map((p) => <div className="ss-warn" key={p} role="status">⚠ {p}</div>)}

@@ -12,7 +12,8 @@ export function PinPad({ onPin, label = 'PIN keypad', children }: { onPin: (pin:
   const [busy, setBusy] = useState(false)
   const [shake, setShake] = useState(0)
   const box = useRef<HTMLDivElement>(null)
-  const alive = useRef(true)
+  const alive = useRef(true), msg = useRef<HTMLDivElement>(null)
+  useEffect(() => { if (err) msg.current?.scrollIntoView({ block: 'nearest' }) }, [err, shake])   // on a phone the message is below the keys
   useEffect(() => { alive.current = true; box.current?.focus({ preventScroll: true }); return () => { alive.current = false } }, [])
   const add = async (d: string) => {
     if (busy) return
@@ -29,6 +30,7 @@ export function PinPad({ onPin, label = 'PIN keypad', children }: { onPin: (pin:
   // typed numbers count wherever the focus is (caught on the way down: the lock screen lets no key press out), but not while someone types in a box
   const keys = useRef<(e: KeyboardEvent) => void>(() => {})
   keys.current = (e) => {
+    if (box.current?.closest('[inert]')) return   // under the lock screen: the numbers are meant for the pad on top
     if (e.ctrlKey || e.metaKey || e.altKey || e.repeat || e.defaultPrevented || (e.target as HTMLElement | null)?.closest?.('input, textarea, select')) return
     if (/^\d$/.test(e.key)) { e.preventDefault(); void add(e.key) }
     else if (e.key === 'Backspace') { e.preventDefault(); back() }
@@ -46,7 +48,7 @@ export function PinPad({ onPin, label = 'PIN keypad', children }: { onPin: (pin:
         <button type="button" className="lk-key" disabled={busy} onClick={() => void add('0')}>0</button>
         <button type="button" className="lk-key lk-fn" disabled={busy || !pin} onClick={back} aria-label="Delete the last number">⌫</button>
       </div>
-      <div className="lk-msg" role="alert">{err}</div>
+      <div className="lk-msg" role="alert" ref={msg}>{err}</div>
       {children}
     </div>
   )

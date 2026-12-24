@@ -834,6 +834,11 @@ test('date & time, pictures, links, copies, prompts and several conditions: the 
   assert.equal((await sup('GET', `/api/records/link-options?appId=${id}&blockId=g2&field=Item`)).status, 403)   // not a field this block lets them edit
   assert.equal((await admin('GET', `/api/records/link-options?appId=${id}&blockId=g2&field=Item`)).status, 400) // not a link field
   assert.equal((await floor('GET', `/api/records/link-options?appId=${id}&blockId=g2&field=Days`)).status, 403)
+  // ...and for a form: whoever may add records with it, for the fields it shows
+  assert.ok((await sup('GET', `/api/records/link-options?appId=${id}&blockId=f2&field=Days`)).json.options.some((o) => o.title === 'Monday'))
+  assert.equal((await floor('GET', `/api/records/link-options?appId=${id}&blockId=f2&field=Days`)).status, 403)
+  assert.equal((await sup('GET', `/api/records/link-options?appId=${id}&blockId=f2&field=When`)).status, 403)   // hidden in the form
+  assert.equal((await sup('GET', `/api/records/link-options?appId=${id}&blockId=f2&field=Status`)).status, 403) // not in the form
 
   // Buttons: several conditions all hold, "now" is stamped, a prompt's value lands in its field, a link is set, a copy is made.
   const press = (buttonId, extra = {}) => sup('POST', '/api/records/action', { appId: id, blockId: 'g2', buttonId, key: row.Id, ...extra })

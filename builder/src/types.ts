@@ -578,6 +578,8 @@ export interface Block {
   title: string
   span: number               // 1..12 columns
   newRow?: boolean           // starts a new row on the page (drawn from column 1), so the rows arranged by drag and drop stay put
+  sensitive?: boolean        // people see only its title until they enter their PIN, on every visit to the page (sensitive-core.ts)
+  locked?: boolean           // never saved: set by the server when it sends a sensitive element without its settings
   tableId?: string
   viewId?: string            // optional NocoDB view: inherits that view's own filters/sorts
   config: BlockConfig
@@ -603,6 +605,8 @@ export interface Page {
   name: string
   group?: string             // side bar heading this page sits under (pages with the same heading are shown together; missing = no heading)
   roles?: Who[]              // who can see this page: roles and/or named people (missing = everyone who can open the app). Admins always see every page.
+  sensitive?: boolean        // asks for the person's PIN every time they open the page (see also AppLayout.sensitiveSections)
+  locked?: boolean           // never saved: set by the server when it sends a sensitive page without what is on it
   blocks: Block[]            // elements on the page (empty on a portal page)
   portal?: PortalConfig      // set = this is a portal page, not a page of elements
   dateRange?: PageDateRange  // a date range at the top of the page that its elements follow (missing = none)
@@ -642,6 +646,7 @@ export interface AppLayout {
   access?: Who[]             // who can open this app: exactly these roles and people, whatever apps they were given in Settings (missing = the apps given to each person there; empty = admins only)
   idleMinutes?: number       // a screen left untouched this long times out and stops checking for updates (missing = 5, 0 = never)
   pages: Page[]
+  sensitiveSections?: string[] // side bar sections whose pages all ask for a PIN (names in lower case)
   popupViews?: PopupView[]   // saved popup layouts, reusable across blocks and pages
   fieldMap?: FieldMap        // "Matching fields": how each table's fields map to shared ones (sale date, money…), used by every chart over time
 }

@@ -44,6 +44,7 @@ export function LockGuard({ session, onSignedOut, onTaken, children }: { session
     if (tellServer) lockNow().catch(() => { /* the server locks it by itself anyway */ })
     wasFocused.current = document.activeElement instanceof HTMLElement ? document.activeElement : null
     setWhy(reason); setLocked(true)
+    window.dispatchEvent(new Event('app-idle')) // a sensitive page is closed too: it asks for its PIN again after unlocking
   }, [])
 
   // Watch for use while unlocked: tell the server now and then (also when this role never locks, so a new lock time set in
@@ -132,6 +133,8 @@ function LockScreen({ session, why, minutes, onUnlocked, onSignedOut, onTaken }:
   const [left, setLeft] = useState<number>()
   const [busy, setBusy] = useState(false)
   const [shake, setShake] = useState(0)
+  const msgBox = useRef<HTMLDivElement>(null)
+  useEffect(() => { if (err) msgBox.current?.scrollIntoView({ block: 'nearest' }) }, [err, shake])
   const [ended, setEnded] = useState('')
   const box = useRef<HTMLDivElement>(null)
   const pwBox = useRef<HTMLInputElement>(null)
@@ -226,7 +229,7 @@ function LockScreen({ session, why, minutes, onUnlocked, onSignedOut, onTaken }:
                 <button className="primary lk-wide" disabled={busy || !pw}>{busy ? 'Checking…' : 'Unlock'}</button>
               </form>
             )}
-            {!google && <div className="lk-msg" role="alert">{err && <>{err}{tries}</>}</div>}
+            {!google && <div className="lk-msg" role="alert" ref={msgBox}>{err && <>{err}{tries}</>}</div>}
             <div className="lk-links">
               {canPasskey && <button type="button" className="lk-link" onClick={withPasskey} disabled={busy}>Use a passkey</button>}
               {hasPin && !google && <button type="button" className="lk-link" onClick={() => { setMode(mode === 'pin' ? 'password' : 'pin'); setErr(''); setPin(''); setPw('') }}>{mode === 'pin' ? 'Use password instead' : 'Use PIN instead'}</button>}

@@ -3,6 +3,7 @@
 // about a second however many people are looking. A block can instead pick a fixed checking interval, and when the stream is
 // not available (demo mode, a proxy that blocks it, a server restart) blocks quietly fall back to checking every few seconds.
 import { DEMO } from './demo'
+import { visitToken } from './visit'
 
 export interface LiveItem {
   id: string
@@ -49,6 +50,8 @@ function connect() {
   if (DEMO || typeof EventSource === 'undefined' || !wanted.size) { setState(DEMO || typeof EventSource === 'undefined' ? 'down' : 'idle'); return }
   const q = new URLSearchParams()
   for (const k of wanted.keys()) q.append('w', k)
+  const visit = visitToken()   // a sensitive page's tables are only watched while its visit lasts
+  if (visit) q.set('visit', visit)
   const s = new EventSource('/api/live?' + q.toString())
   es = s
   s.addEventListener('hello', () => {

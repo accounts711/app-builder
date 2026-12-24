@@ -1,0 +1,41 @@
+/* Panels and big choices for fingers (Sheet.tsx). */
+.sheet-bg { position: fixed; inset: 0; z-index: 40; background: rgba(16, 20, 30, .38); display: flex; justify-content: flex-end; animation: sheet-fade .16s; cursor: default; }
+.sheet-bg.choose { justify-content: center; align-items: flex-end; padding: 0 12px calc(16px + env(safe-area-inset-bottom)); }
+.sheet { background: var(--panel); color: var(--ink); display: flex; flex-direction: column; outline: none; min-height: 0; box-shadow: -12px 0 44px rgba(16, 24, 40, .24); overflow: hidden; text-align: left; font-weight: 400; }
+.sheet.panel { width: min(var(--sheet-w, 480px), 94vw); height: 100%; border-radius: 20px 0 0 20px; animation: sheet-right .22s cubic-bezier(.2, .9, .3, 1); }
+.sheet.choose { width: min(var(--sheet-w, 760px), 100%); max-height: min(80vh, 80dvh); border-radius: 22px; animation: sheet-up .2s cubic-bezier(.2, .9, .3, 1); }
+.sheet-head { display: flex; align-items: center; gap: 10px; padding: 14px 16px 12px 20px; flex: none; }
+.sheet.panel > .sheet-head { border-bottom: 1px solid var(--line); }
+.sheet-title { flex: 1; min-width: 0; }
+.sheet-title h2 { margin: 0; font-size: 19px; font-weight: 700; text-transform: none; letter-spacing: 0; color: var(--ink); overflow-wrap: anywhere; }
+.sheet-title p { margin: 2px 0 0; color: var(--mute); font-size: 14px; }
+.sheet button.sheet-x { flex: none; width: 48px; height: 48px; min-height: 48px; padding: 0; border-radius: 12px; font-size: 18px; color: var(--mute); display: grid; place-items: center; }
+.sheet-body { flex: 1 1 auto; min-height: 0; overflow: auto; overscroll-behavior: contain; padding: 16px 20px 20px; -webkit-overflow-scrolling: touch; }
+.sheet.choose > .sheet-body { padding-top: 4px; }
+.sheet-foot { flex: none; display: flex; gap: 10px; padding: 12px 16px calc(14px + env(safe-area-inset-bottom)); border-top: 1px solid var(--line); background: var(--panel); }
+.sheet > .sheet-foot > button { flex: 1; min-height: 54px; border-radius: 13px; font-size: 16px; font-weight: 600; }
+.big-choices { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 10px; }
+.big-choices.many { grid-template-columns: repeat(auto-fill, minmax(190px, 1fr)); }
+.sheet .big-choice { min-height: 64px; padding: 8px 14px; border-radius: 14px; border: 1.5px solid var(--line); background: var(--panel); font-size: 17px; font-weight: 600; display: flex; align-items: center; justify-content: center; gap: 9px; overflow-wrap: anywhere; }
+.big-choice i { width: 12px; height: 12px; border-radius: 50%; flex: none; }
+.sheet .big-choice.on { border-color: var(--iface, var(--accent)); background: color-mix(in srgb, var(--iface, var(--accent)) 12%, var(--panel)); }
+.big-choice:disabled { opacity: .45; }
+.upright .sheet-bg.panel { align-items: flex-end; }
+.upright .sheet.panel { width: 100%; height: auto; max-height: min(90vh, 90dvh); border-radius: 22px 22px 0 0; animation-name: sheet-up; }
+@keyframes sheet-fade { from { opacity: 0 } }
+@keyframes sheet-right { from { transform: translateX(60px); opacity: .4 } }
+@keyframes sheet-up { from { transform: translateY(60px); opacity: .4 } }
+@media (prefers-reduced-motion: reduce) { .sheet-bg, .sheet.panel, .sheet.choose { animation: none; } }
+/* a phone held sideways: with the keyboard up about 190px are left */
+@media (max-height: 480px) {
+  .touch .frame .touch-ed > .sheet-head { padding: 2px 6px 2px 16px; }
+  .touch .frame .touch-ed .sheet-x { width: 44px; height: 44px; min-height: 44px; }
+  .touch .frame .touch-ed > .sheet-body { padding: 2px 16px 8px; }
+  .touch .frame .touch-ed > .sheet-foot { padding: 5px 12px; }
+  .touch .frame .touch-ed > .sheet-foot > button { min-height: 44px; }
+  .touch .frame .touch-ed :is(.te-num input, .te-step) { min-height: 54px; font-size: 26px; }
+  .touch .frame .touch-ed textarea { height: 74px; min-height: 0; }
+  .touch.kb .sheet-bg.choose { padding-bottom: 4px; }
+}
+/* the on-screen keyboard covers --kb of the bottom (touch.ts) */
+.touch .sheet-bg { bottom: var(--kb, 0px); transition: bottom .15s; }

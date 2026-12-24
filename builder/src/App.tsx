@@ -87,7 +87,7 @@ function Routes() {
       return <Builder appId={edit[1] === 'new' ? 'new' : Number(edit[1])} />
     }
     const view = path.match(/^\/app\/(\d+)(?:\/([^/]+))?$/)
-    if (view) return <Viewer key={view[1]} appId={Number(view[1])} pageId={view[2]} role={role} user={session.user} displayName={session.displayName} onSignOut={session.open ? undefined : signOut} />
+    if (view) return <Viewer key={view[1]} appId={Number(view[1])} pageId={view[2]} role={role} user={session.user} displayName={session.displayName} session={session} onSignOut={session.open ? undefined : signOut} />
     return <Home role={role} session={session} onSignOut={signOut} onSwitch={swap} />
   })()
 

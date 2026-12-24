@@ -2,6 +2,8 @@ import { useEffect, useRef, useState } from 'react'
 import type { DuplicatePlan } from './api'
 import { dayDate, dayText, MAX_COPIES, monthDays, ready, toggleDay } from './duplicate-core'
 import type { Copy } from './duplicate-core'
+import { oneTap } from './one-tap'
+import './css/touch-kanban.css'
 
 /** What the window needs to know about the record being copied, and how to make the copies. */
 export interface DuplicateRequest {
@@ -24,10 +26,12 @@ export const askDuplicate = (r: DuplicateRequest) => push?.(r)
 export function DuplicateHost() {
   const [req, setReq] = useState<DuplicateRequest>()
   useEffect(() => {
-    push = (r) => setReq(r)
-    return () => { push = null }
+    push = (r) => { oneTap(); setReq(r) }
+    const over = () => setReq(undefined)   // a sensitive page was closed
+    window.addEventListener('app-visit-ended', over)
+    return () => { push = null; window.removeEventListener('app-visit-ended', over) }
   }, [])
-  return req ? <DuplicateWindow req={req} onClose={() => setReq(undefined)} /> : null
+  return req ? <DuplicateWindow req={req} onClose={() => { oneTap(); setReq(undefined) }} /> : null
 }
 
 const WEEKDAYS = ['Mo', 'Tu', 'We', 'Th', 'Fr', 'Sa', 'Su']
@@ -39,6 +43,7 @@ function DuplicateWindow({ req, onClose }: { req: DuplicateRequest; onClose: () 
   const [month, setMonth] = useState(() => { const d = dayDate(req.day && req.day > today ? req.day : today); return new Date(d.getFullYear(), d.getMonth(), 1) })
   const [copies, setCopies] = useState<Copy[]>([])
   const [busy, setBusy] = useState(false)
+  const lock = useRef(false)   // a double tap is quicker than `disabled`: the copies must not be made twice
   const [error, setError] = useState('')
   const days = req.plan.days, money = req.plan.money
   const [keep, setKeep] = useState<string[]>([])   // money fields start out unticked: copying one is a deliberate choice
@@ -54,11 +59,12 @@ function DuplicateWindow({ req, onClose }: { req: DuplicateRequest; onClose: () 
   const full = copies.length >= MAX_COPIES
   const turn = (n: number) => setMonth(new Date(month.getFullYear(), month.getMonth() + n, 1))
   const create = async () => {
-    if (!ready(copies) || busy) return
+    if (!ready(copies) || lock.current) return
+    lock.current = true
     setBusy(true); setError('')
     const choices: Choices = days ? (days.locked ? {} : { connect }) : keep.length ? { keepMoney: keep } : {}
     try { await req.create(copies.map((c) => ({ ...c, name: c.name.trim() })), choices); onClose() }
-    catch (e) { setError(String((e as Error).message ?? e)); setBusy(false) }
+    catch (e) { setError(String((e as Error).message ?? e)); setBusy(false); lock.current = false }
   }
   const one = days ? 'day' : 'copy', many = days ? 'days' : 'copies'
   return (

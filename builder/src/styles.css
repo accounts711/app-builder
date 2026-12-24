@@ -159,6 +159,8 @@ tr.clickable:hover { background-color: rgba(127,127,127,.12) !important; }
 .toasts { position: fixed; right: 16px; bottom: 16px; display: flex; flex-direction: column; gap: 8px; z-index: 50; }
 .toast { background: var(--panel); border: 1px solid var(--line); border-left: 4px solid #16a34a; border-radius: 8px; padding: 10px 14px; box-shadow: 0 6px 20px rgba(0,0,0,.2); max-width: 360px; }
 .toast.error { border-left-color: #dc2626; }
+.toast.has-do { display: flex; align-items: center; gap: 14px; }
+.toast-do { flex: none; font-weight: 600; color: var(--accent); background: color-mix(in srgb, var(--accent) 10%, var(--panel)); border-color: transparent; }
 
 .rec-canvas { display: grid; grid-template-columns: repeat(12, 1fr); }
 .rec-item { min-width: 0; overflow: hidden; }

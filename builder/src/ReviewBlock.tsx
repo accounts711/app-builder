@@ -1,6 +1,6 @@
 import { useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react'
 import { heightPx } from './height-core'
-import type { CSSProperties } from 'react'
+import type { CSSProperties, ReactNode } from 'react'
 import { updateRecord } from './api'
 import { ConnContext, firstImage } from './attachments'
 import { ActionCtx, canEditBlock, EditCtx, makeEditApi, sourceAsBlock } from './editing'
@@ -11,13 +11,16 @@ import { RecordHistory } from './RecordHistory'
 import { applyBar, emptyBar, FilterBar } from './FilterBar'
 import type { BarState } from './FilterBar'
 import type { HistoryCtx } from './RecordHistory'
-import { RecordView, resolveRecord } from './RecordView'
+import { RecordButtons, RecordSheet, RecordView, resolveRecord, saidValue, useTopKeys } from './RecordView'
 import { RelatedEditCtx } from './RelatedRecords'
 import { Badge } from './review-icons'
 import { badgeStates, clampLimit, mergeColumns, rowKey, searchText, subtitlesOf, titleOf } from './review-core'
+import { Sheet } from './Sheet'
+import { OverCtx, useTouch, useUpright } from './touch'
 import type { Block, ColumnMeta, NcRecord, PopupView, ReviewSource } from './types'
+import { saved, savedText } from './undo'
 
-interface Loaded { rows: NcRecord[]; cols: ColumnMeta[]; err?: string }
+interface Loaded { rows: NcRecord[]; cols: ColumnMeta[]; err?: string; from?: number /* when its reading began */ }
 interface Item {
   key: string
   src: ReviewSource
@@ -57,19 +60,45 @@ export function ReviewBlock({ block, popupViews }: { block: Block; popupViews: P
   const listRef = useRef<HTMLDivElement>(null)
   const sec = block.config.refreshSec
   const ctx = useContext(EditCtx)
+  // For a finger: held upright there is only room for the list, so a record opens in a panel; the history always opens in one.
+  const touch = useTouch(), turned = useUpright() && touch
+  const [panel, setPanel] = useState(false)
+  const [histPanel, setHistPanel] = useState(false)
+  // Turning the tablet swaps the panel beside the list for one from the bottom (or back). Not while something is open on top of
+  // the record: the swap would close it, with what is being typed in it.
+  const [upright, setUpright] = useState(turned)
+  /** Is an editor, a question or another record open over the one on screen? (Not the filters, or a panel of another element.) */
+  const over = useRef({ n: 0 })
+  const overRecord = () => over.current.n > (upright && panel ? 1 : 0)   // (upright, the record's own panel is one of them)
+  const busyOver = () => touch && (overRecord() || !!document.querySelector('.dialog-bg'))
+  const waited = useRef(false)
+  useEffect(() => {
+    if (turned === upright) { waited.current = false; return }
+    const swap = () => {
+      if (busyOver()) { waited.current ||= overRecord(); return }
+      if (turned && waited.current) setPanel(true)   // they were working on this record: it stays in view
+      waited.current = false
+      setUpright(turned)
+    }
+    swap()
+    const t = window.setInterval(swap, 250)
+    return () => window.clearInterval(t)
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [turned, upright, panel])
 
   // What identifies each table's query, so a changed setting reloads only that table.
   const keyAll = sources.map((s) => JSON.stringify([s.id, s.connectionId, s.tableId, s.viewId, s.filters, s.sort, s.limit])).join('|')
 
   const loadOne = useCallback(async (s: ReviewSource) => {
+    const from = Date.now()
     try {
       const [cols, rows] = await Promise.all([
         getColumns(s.tableId!, s.connectionId),
         getRecords(s.tableId!, clampLimit(s.limit), { viewId: s.viewId, filters: s.filters, sort: s.sort, conn: s.connectionId }),
       ])
-      setData((d) => ({ ...d, [s.id]: { rows, cols } }))
+      setData((d) => ({ ...d, [s.id]: { rows, cols, from } }))
     } catch (e) {
-      setData((d) => ({ ...d, [s.id]: { rows: [], cols: [], err: String((e as Error).message ?? e) } }))
+      setData((d) => ({ ...d, [s.id]: { rows: [], cols: [], from, err: String((e as Error).message ?? e) } }))
     }
     setSynced(new Date())
   }, [])
@@ -122,47 +151,73 @@ export function ReviewBlock({ block, popupViews }: { block: Block; popupViews: P
 
   // Keep a valid record selected: the first one in the list when nothing (or something that is no longer listed) is chosen.
   // When the chosen record leaves the list (an edit made it fail a filter, say), the one that took its place is chosen, not the top.
-  const current = items.find((it) => it.key === sel)
+  // With a finger, a record that leaves the list because of a colleague stays on screen until the person moves on: a panel that
+  // changed by itself would throw away what is being typed, and put another record under the finger. (Their own change moves on.)
+  const listed = items.find((it) => it.key === sel)
+  const looking = JSON.stringify([q, bar, [...hidden]])
+  const held = useRef<{ it: Item; looking: string }>(undefined), mine = useRef({ key: '', at: 0 })
+  if (listed) held.current = { it: listed, looking }
+  // ...unless something has been opened over the record since: then it stays too, until what is typed there is saved (which is a new
+  // change of their own) or the person moves on.
+  if (!listed && mine.current.key === sel && busyOver()) mine.current = { key: '', at: 0 }
+  // Read again since their change and still listed: that change did not take it out, so whatever does so later is a colleague's.
+  if (listed && mine.current.key === sel && (data[listed.src.id]?.from ?? 0) > mine.current.at) mine.current = { key: '', at: 0 }
+  const onList = useRef(new Set<string>())
+  onList.current = useMemo(() => new Set(items.map((it) => it.key)), [items])
+  const last = held.current, kept = !listed && touch && last && last.it.key === sel && last.looking === looking && mine.current.key !== sel ? last.it : undefined
+  const current = listed ?? (kept && (all.find((it) => it.key === sel) ?? kept))
+  // (their own change to a record that is only being kept, or taking one back, does not send it away)
+  const own = (it: Item, now?: NcRecord) => { if (onList.current.has(it.key)) mine.current = { key: it.key, at: Date.now() }; const h = held.current; if (now && h?.it.key === it.key) h.it = { ...h.it, row: { ...h.it.row, ...now } } }
   const lastPos = useRef(0)
-  if (current) lastPos.current = items.indexOf(current)
-  useEffect(() => { if (!current && items.length) setSel(items[Math.min(lastPos.current, items.length - 1)].key) }, [current, items])
+  if (listed) lastPos.current = items.indexOf(listed)
+  useEffect(() => {
+    if (current) return
+    if (items.length) setSel(items[Math.min(lastPos.current, items.length - 1)].key)
+    else if (touch) { held.current = undefined; setPanel(false); setHistPanel(false) }   // the last one is done: it must not come back when a new record arrives
+  }, [current, items, touch])
   useEffect(() => { listRef.current?.querySelector('[aria-selected="true"]')?.scrollIntoView({ block: 'nearest' }) }, [current?.key])
 
   // Editing the record panel: only in the finished app and Preview (never on the builder canvas), only for tables that allow it.
-  const save = useCallback(async (src: ReviewSource, cols: ColumnMeta[], row: NcRecord, field: string, value: unknown) => {
+  const save = useCallback(async (it: Item, src: ReviewSource, cols: ColumnMeta[], row: NcRecord, field: string, value: unknown) => {
     const keyField = cols.find((c) => c.pk)?.title
     if (!keyField || ctx.appId == null) throw new Error('Save the app first, then open it to edit records.')
     const key = row[keyField]
     const res = await updateRecord(ctx.appId, block, key, { [field]: value }, 'popup', { id: src.id, tableId: src.tableId })
-    setData((d) => d[src.id] ? { ...d, [src.id]: { ...d[src.id], rows: d[src.id].rows.map((r) => (r[keyField] === key ? { ...r, ...res.row } : r)) } } : d)
-  }, [ctx.appId, block])
+    const show = (now: NcRecord) => setData((d) => d[src.id] ? { ...d, [src.id]: { ...d[src.id], rows: d[src.id].rows.map((r) => (r[keyField] === key ? { ...r, ...now } : r)) } } : d)
+    own(it, res.row)
+    show(res.row)
+    if (touch) saved(savedText(field, saidValue(cols.find((c) => c.title === field), value)), res.undo, show)
+  }, [ctx.appId, block, touch])
   const editFor = (it: Item): EditApi | undefined => {
     if (ctx.appId == null) return undefined
     const sb = sourceAsBlock(block, it.src)
-    return canEditBlock(sb, ctx.role, ctx.user) ? makeEditApi(sb, it.cols, (r, f, v) => save(it.src, it.cols, r, f, v), 'popup', it.src.id) : undefined
+    return canEditBlock(sb, ctx.role, ctx.user) ? makeEditApi(sb, it.cols, (r, f, v) => save(it, it.src, it.cols, r, f, v), 'popup', it.src.id) : undefined
   }
 
   /** Record buttons that change a record: which table the server should look in, and how the list and panel show the new values. */
   const actionScope = (it: Item) => ({
     blockId: block.id,
     sourceId: it.src.id,
-    reload: () => { void loadOne(it.src) },
+    reload: () => { own(it); void loadOne(it.src) },
     next: () => go(1),   // "then go to the next record" buttons step down the list
     applyRow: (key: unknown, row: NcRecord) => {
       const k = it.cols.find((c) => c.pk)?.title
       if (!k) return
+      own(it, row)
       setData((d) => d[it.src.id] ? { ...d, [it.src.id]: { ...d[it.src.id], rows: d[it.src.id].rows.map((r) => (r[k] === key ? { ...r, ...row } : r)) } } : d)
     },
   })
 
-  const histShown = !!block.config.history && histOpen
+  const histShown = !!block.config.history && histOpen && !touch
   /** Where the history panel (or a History element in the record layout) finds this record's edits. */
   const historyFor = (it: Item): HistoryCtx => {
     const k = it.cols.find((c) => c.pk)?.title
     return { appId: ctx.appId ?? null, block, source: { id: it.src.id, tableId: it.src.tableId }, recordKey: k ? it.row[k] : undefined, version: JSON.stringify(it.row) }
   }
   const pos = current ? items.findIndex((it) => it.key === current.key) : -1
-  const go = (n: number) => { const next = items[Math.max(0, Math.min(items.length - 1, (pos < 0 ? 0 : pos) + n))]; if (next) setSel(next.key) }
+  // (no longer in the list: the one that took its place is "next")
+  const from = pos >= 0 ? pos : current ? lastPos.current - 0.5 : 0
+  const go = (n: number) => { const next = items[Math.max(0, Math.min(items.length - 1, n > 0 ? Math.floor(from + n) : Math.ceil(from + n)))]; if (next) setSel(next.key) }
   const onKey = (e: React.KeyboardEvent) => {
     // Keys typed in the search box or the filter controls (selects, buttons) belong to them, not to the list.
     if ((e.target as HTMLElement).closest('input, select, textarea, button, .filterbar')) return
@@ -181,7 +236,7 @@ export function ReviewBlock({ block, popupViews }: { block: Block; popupViews: P
     const img = it.src.imageField ? firstImage(it.row[it.src.imageField], it.src.connectionId) : undefined
     return (
       <div key={it.key} role="option" aria-selected={current?.key === it.key} className={'rv-card' + (current?.key === it.key ? ' sel' : '')}
-        style={{ '--c': accentOf(it.src, it.index) } as CSSProperties} onClick={() => setSel(it.key)}>
+        style={{ '--c': accentOf(it.src, it.index) } as CSSProperties} onClick={() => { setSel(it.key); if (upright) setPanel(true) }}>
         {img && <Thumb key={img.thumb} src={img.thumb} />}
         <div className="rv-main">
           <b className="rv-title">{it.title}</b>
@@ -192,9 +247,12 @@ export function ReviewBlock({ block, popupViews }: { block: Block; popupViews: P
             </div>
           )}
         </div>
+        {upright && <span className="rv-go" aria-hidden="true">›</span>}
       </div>
     )
   }
+  const around = (it: Item, inside: ReactNode) => <OverCtx.Provider value={over.current}><ActionCtx.Provider value={actionScope(it)}><RelatedEditCtx.Provider value={{ blockId: block.id, sourceId: it.src.id, allowed: ctx.appId != null && canEditBlock(sourceAsBlock(block, it.src), ctx.role, ctx.user) }}>{inside}</RelatedEditCtx.Provider></ActionCtx.Provider></OverCtx.Provider>
+  const hist = !block.config.history ? undefined : touch ? { open: histPanel, toggle: () => setHistPanel(!histPanel) } : { open: histShown, toggle: () => setHistOpen(!histShown) }
 
   return (
     <div className="rv" style={style} onClick={(e) => e.stopPropagation()}>
@@ -230,7 +288,7 @@ export function ReviewBlock({ block, popupViews }: { block: Block; popupViews: P
               </div>
             )
           })}
-          {items.length === 0 && <div className="empty">{all.length === 0 && !errors.length ? 'Loading…' : q && passing ? 'No records match your search and filters.' : q ? 'No records match your search.' : passing ? 'No records match these filters.' : 'No records.'}</div>}
+          {items.length === 0 && <div className="empty">{sources.some((s) => s.tableId && !data[s.id]) ? 'Loading…' : q && passing ? 'No records match your search and filters.' : q ? 'No records match your search.' : passing ? 'No records match these filters.' : 'No records.'}</div>}
         </div>
         <div className="rv-foot">
           {items.length} record{items.length === 1 ? '' : 's'}
@@ -240,44 +298,74 @@ export function ReviewBlock({ block, popupViews }: { block: Block; popupViews: P
 
       <div className={'rv-detail' + (histShown ? ' with-hist' : '')}>
         <div className="rv-dmain">
-          {current ? <ActionCtx.Provider value={actionScope(current)}><RelatedEditCtx.Provider value={{ blockId: block.id, sourceId: current.src.id, allowed: ctx.appId != null && canEditBlock(sourceAsBlock(block, current.src), ctx.role, ctx.user) }}><Detail key={current.key} item={current} views={popupViews} editing={editFor(current)} pos={pos} total={items.length} labels={showBadgeLabels}
-            onPrev={() => go(-1)} onNext={() => go(1)} historyCtx={historyFor(current)} history={block.config.history ? { open: histShown, toggle: () => setHistOpen(!histShown) } : undefined} /></RelatedEditCtx.Provider></ActionCtx.Provider> : <div className="empty">Choose a record on the left.</div>}
+          {upright ? null : current ? around(current, <Detail key={current.key} item={current} views={popupViews} editing={editFor(current)} pos={pos} total={items.length} labels={showBadgeLabels}
+            onPrev={() => go(-1)} onNext={() => go(1)} historyCtx={historyFor(current)} history={hist} />) : <div className="empty">Choose a record on the left.</div>}
         </div>
         {histShown && current && (
           <RecordHistory ctx={{ ...historyFor(current), from: 'panel' }} onClose={() => setHistOpen(false)} />
         )}
       </div>
+      {upright && panel && current && around(current, <DetailSheet item={current} views={popupViews} editing={editFor(current)} pos={pos} total={items.length} labels={showBadgeLabels}
+        onStep={go} historyCtx={historyFor(current)} history={hist} onClose={() => setPanel(false)} />)}
+      {touch && histPanel && current && around(current, <HistorySheet ctx={{ ...historyFor(current), from: 'panel' }} title={current.title} onClose={() => setHistPanel(false)} />)}
     </div>
   )
+}
+
+/** The table's own designed layout for a record, or a saved popup layout shared with other elements. */
+function layoutOf(s: ReviewSource, views: PopupView[]) {
+  const pseudo: Block = { id: `review-${s.id}`, type: 'grid', title: s.label, span: 12, tableId: s.tableId, connectionId: s.connectionId, viewId: s.viewId, config: { recordViewId: s.recordViewId, record: s.record, actions: s.actions } }
+  const r = resolveRecord(pseudo, views)
+  return { ...r, designed: !!(r.layout?.items?.length || r.layout?.titleField) }   // a designed view places its own heading
+}
+const Badges = ({ item, labels }: { item: Item; labels: boolean }) => item.badges.length > 0 && (
+  <div className="rv-dbadges">
+    {item.badges.map(({ badge, on }) => <Badge key={badge.id} icon={badge.icon} emoji={badge.emoji} label={badge.label} color={badge.color} on={on} size={26} showLabel={labels} />)}
+  </div>
+)
+
+/** The chosen record in a panel from the bottom: a tablet held upright, or a phone. */
+function DetailSheet({ item, views, editing, pos, total, labels, onStep, history, historyCtx, onClose }: {
+  item: Item; views: PopupView[]; editing?: EditApi; pos: number; total: number; labels: boolean; onStep: (d: -1 | 1) => void; history?: { open: boolean; toggle: () => void }; historyCtx: HistoryCtx; onClose: () => void
+}) {
+  const r = layoutOf(item.src, views)
+  return (
+    <ConnContext.Provider value={item.src.connectionId}>
+      <RecordSheet row={item.row} name={item.title} cols={item.cols} layout={r.layout} block={r.block} editing={editing} history={historyCtx} sourceId={item.src.id} at={pos} gone={pos < 0} count={total} onStep={onStep} onClose={onClose}
+        head={history && <button type="button" className="rv-hbtn" onClick={history.toggle}>History</button>}
+        above={<>{!r.designed && <h3 className="rv-dtitle">{item.title}</h3>}<Badges item={item} labels={labels} /></>} />
+    </ConnContext.Provider>
+  )
+}
+
+/** Who changed what, in a panel of its own (for a finger). */
+function HistorySheet({ ctx, title, onClose }: { ctx: HistoryCtx; title: string; onClose: () => void }) {
+  const box = useRef<HTMLDivElement>(null)
+  useTopKeys(box, onClose)
+  return <Sheet className="hist-sheet" width={520} title="History" sub={title} onClose={onClose}><div ref={box} className="hist-in"><RecordHistory ctx={ctx} /></div></Sheet>
 }
 
 function Detail({ item, views, editing, pos, total, labels, onPrev, onNext, history, historyCtx }: {
   item: Item; views: PopupView[]; editing?: EditApi; pos: number; total: number; labels: boolean; onPrev: () => void; onNext: () => void; history?: { open: boolean; toggle: () => void }; historyCtx: HistoryCtx
 }) {
   const s = item.src
-  // The record view: this table's own designed layout, or a saved popup layout shared with other elements.
-  const pseudo: Block = { id: `review-${s.id}`, type: 'grid', title: s.label, span: 12, tableId: s.tableId, connectionId: s.connectionId, viewId: s.viewId, config: { recordViewId: s.recordViewId, record: s.record, actions: s.actions } }
-  const r = resolveRecord(pseudo, views)
-  const designed = !!(r.layout?.items?.length || r.layout?.titleField)   // a designed view places its own heading
+  const r = layoutOf(s, views), touch = useTouch()
   return (
     <ConnContext.Provider value={s.connectionId}>
       <div className="rv-dhead">
         <span className="rv-chip" style={{ '--c': accentOf(s, item.index) } as CSSProperties}><span className="cal-sw" />{s.label}</span>
-        {editing && <span className="editchip" title={`${editing.click === 'single' ? 'Click' : 'Double-click'} a value to edit it. Changes save straight to the database.`}>✎ Editable</span>}
-        {history && <button type="button" className="rv-hbtn" aria-pressed={history.open} onClick={history.toggle} title="Who changed what, and when">🕘 History</button>}
+        {editing && !touch && <span className="editchip" title={`${editing.click === 'single' ? 'Click' : 'Double-click'} a value to edit it. Changes save straight to the database.`}>✎ Editable</span>}
+        {history && <button type="button" className="rv-hbtn" aria-pressed={history.open} onClick={history.toggle} title="Who changed what, and when">{touch ? 'History' : '🕘 History'}</button>}
         <span className="rv-nav">
           <button type="button" onClick={onPrev} disabled={pos <= 0} aria-label="Previous record">‹</button>
           <small>{pos >= 0 ? `${pos + 1} of ${total}` : ''}</small>
           <button type="button" onClick={onNext} disabled={pos >= total - 1} aria-label="Next record">›</button>
         </span>
       </div>
-      {!designed && <h3 className="rv-dtitle">{item.title}</h3>}
-      {item.badges.length > 0 && (
-        <div className="rv-dbadges">
-          {item.badges.map(({ badge, on }) => <Badge key={badge.id} icon={badge.icon} emoji={badge.emoji} label={badge.label} color={badge.color} on={on} size={26} showLabel={labels} />)}
-        </div>
-      )}
-      <RecordView row={item.row} cols={item.cols} layout={r.layout} block={r.block} editing={editing} history={historyCtx} sourceId={item.src.id} />
+      {!r.designed && <h3 className="rv-dtitle">{item.title}</h3>}
+      <Badges item={item} labels={labels} />
+      <RecordView row={item.row} cols={item.cols} layout={r.layout} block={r.block} editing={editing} history={historyCtx} sourceId={item.src.id} pinned={touch} />
+      {touch && <RecordButtons layout={r.layout} block={r.block} row={item.row} />}
     </ConnContext.Provider>
   )
 }

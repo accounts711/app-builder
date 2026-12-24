@@ -17,8 +17,13 @@ import { PortalFrame } from './PortalFrame'
 import { go as routerGo, Link } from './router'
 import { cssVarsFor, fontLinkFor, logoSrc, themeClass } from './theme'
 import type { AppLayout, Filter, NcRecord } from './types'
+import { TouchCtx, useCoarse, useUpright } from './touch'
 import './css/theme.css'
 import { shownBlocks } from './page-layout-core'
+import { LockedBlock } from './Sensitive'
+import type { Gate } from './Sensitive'
+import { blockSensitive, pageAsks, pageSensitive } from './sensitive-core'
+import { Sheet } from './Sheet'
 
 export const DEFAULT_COLOR = '#166ee1'
 export const DEFAULT_ICON = '📋'
@@ -45,22 +50,31 @@ export function useAppTheme(layout: AppLayout): { className: string; style: Reco
 }
 
 /** The finished app, as people use it: coloured left nav, page title, element canvas. Used by the app screen and by Preview. */
-export function AppFrame({ layout, pageId, onPage, pageTo, actions, footer, appId, role, user, draft, idleOut }: {
+export function AppFrame({ layout, pageId, onPage, pageTo, actions, footer, appId, role, user, draft, idleOut, gate }: {
   layout: AppLayout; pageId?: string; appId?: number; role?: Role; user?: string; draft?: boolean
   idleOut?: boolean                   // the finished app: a screen left alone times out (not in Preview)
+  gate?: Gate                         // the finished app, on a page with something sensitive: has the PIN been entered, and what asks for it
   onPage?: (id: string) => void       // preview: switch page in memory
   pageTo?: (id: string) => string     // deployed: real URLs
   actions?: ReactNode; footer?: ReactNode
 }) {
   const rowsRef = useRef<Record<string, NcRecord[] | null>>({})
   const onRows = useCallback((id: string, r: NcRecord[] | null) => { rowsRef.current[id] = r }, [])
-  const getRows = useCallback((id: string) => (id in rowsRef.current ? rowsRef.current[id] : []), [])
   const page = layout.pages.find((p) => p.id === pageId) ?? layout.pages[0]
+  const closed = !!gate && !gate.opened
+  const getRows = useCallback((id: string) => {
+    if (closed && page?.blocks.some((b) => b.id === id && blockSensitive(b))) { delete rowsRef.current[id]; throw new Error('Nothing was sent: the list this button sends asks for your PIN first. Open it, then try again.') }
+    return id in rowsRef.current ? rowsRef.current[id] : []
+  }, [closed, page])
   const [isFolded, toggleFold] = useFolded(String(appId ?? 'preview'), cleanGroup(page?.group))
   const themed = useAppTheme(layout)
   // the page's date range: in the address in the real app, in memory in Preview (it must not touch the builder's address)
   const dates = usePageDates(page, !!pageTo && !onPage)
   const logo = logoSrc(layout.theme)
+  const touch = useCoarse()
+  const bar = useUpright() && touch           // the menu sits at the bottom of an upright tablet or phone
+  const [allPages, setAllPages] = useState(false)
+  useEffect(() => { setAllPages(false) }, [page?.id, bar])
 
   // A block (a number tile) can open another page with a filter for it. The filter only counts on the page it was meant for,
   // and picking any page from the side bar drops it.
@@ -74,50 +88,64 @@ export function AppFrame({ layout, pageId, onPage, pageTo, actions, footer, appI
   const nav = useMemo(() => ({ go, incoming: incoming && incoming.pageId === page?.id ? incoming.filter : undefined }), [go, incoming, page?.id])
   const clear = () => setIncoming(undefined)
 
-  const item = (p: (typeof layout.pages)[number]) => {
-    const cls = 'navitem' + (p.id === page?.id ? ' on' : '')
+  const item = (p: (typeof layout.pages)[number], cls = 'navitem' + (p.id === page?.id ? ' on' : '')) => {
+    const name = pageAsks(layout, p) ? <><span className="nav-label">{p.name}</span><span className="nav-pin" title="Asks for your PIN" aria-label="Asks for your PIN">🔒</span></> : cls.startsWith('bar-item') ? <span className="nav-label">{p.name}</span> : p.name
+    const again = () => { clear(); setAllPages(false) }   // also when it is the page they are on
     return pageTo
-      ? <Link key={p.id} to={pageTo(p.id)} className={cls} onNavigate={() => { clear(); return true }}>{p.name}</Link>
-      : <button key={p.id} className={cls} onClick={() => { clear(); onPage?.(p.id) }}>{p.name}</button>
+      ? <Link key={p.id} to={pageTo(p.id)} className={cls} onNavigate={() => { again(); return true }}>{name}</Link>
+      : <button key={p.id} className={cls} onClick={() => { again(); onPage?.(p.id) }}>{name}</button>
   }
 
+  const head = (
+    <div className={'nav-head' + (logo ? ' haslogo' : '')}>
+      {logo && <img className="nav-logo" src={logo} alt="" />}
+      <span className="iface-icon">{layout.icon || DEFAULT_ICON}</span>
+      <strong className="navname">{layout.name}</strong>
+    </div>
+  )
+  const pages = (
+    <div className="nav-pages">
+      {navItems(layout.pages).map((it) => it.kind === 'page' ? item(it.page) : (
+        <NavGroup key={'g:' + it.name.toLowerCase()} name={it.name} count={it.pages.length} folded={isFolded(it.name)} onToggle={() => toggleFold(it.name)}>
+          {it.pages.map((p) => item(p))}
+        </NavGroup>
+      ))}
+    </div>
+  )
+  const first = navItems(layout.pages).flatMap((it) => (it.kind === 'page' ? [it.page] : it.pages)).slice(0, 4)
+
   return (
-    <EditCtx.Provider value={{ appId, role, user }}><PopupViewsCtx.Provider value={layout.popupViews ?? []}><FieldMapCtx.Provider value={layout.fieldMap}>
+    <TouchCtx.Provider value={touch}><EditCtx.Provider value={{ appId, role, user }}><PopupViewsCtx.Provider value={layout.popupViews ?? []}><FieldMapCtx.Provider value={layout.fieldMap}>
     <NavCtx.Provider value={nav}><DateRangeCtx.Provider value={dates}>
-    <div className={'frame ' + themed.className} style={themed.style}>
-      <nav className="appnav">
-        <div className={'nav-head' + (logo ? ' haslogo' : '')}>
-          {logo && <img className="nav-logo" src={logo} alt="" />}
-          <span className="iface-icon">{layout.icon || DEFAULT_ICON}</span>
-          <strong className="navname">{layout.name}</strong>
-        </div>
-        <div className="nav-pages">
-          {navItems(layout.pages).map((it) => it.kind === 'page' ? item(it.page) : (
-            <NavGroup key={'g:' + it.name.toLowerCase()} name={it.name} count={it.pages.length} folded={isFolded(it.name)} onToggle={() => toggleFold(it.name)}>
-              {it.pages.map(item)}
-            </NavGroup>
-          ))}
-        </div>
-        {footer && <div className="nav-foot">{footer}</div>}
-      </nav>
+    <div className={'frame ' + themed.className + (bar ? ' has-bar' : '')} style={themed.style}>
+      {!bar && <nav className="appnav">{head}{pages}{footer && <div className="nav-foot">{footer}</div>}</nav>}
       <main className="frame-main">
         <header className="page-head"><h1>{page?.name}</h1><span className="spacer" />{actions}</header>
+        {closed && pageSensitive(layout, page) ? <div className="sens-page">{gate!.card()}</div> : <>
         <DateRangeBar range={page?.dateRange} />
         {page?.portal ? (
           <div className="portal-canvas"><PortalFrame appId={appId} page={page} draft={draft} /></div>
         ) : (
           <div className="view-canvas">
             {page?.blocks.length === 0 && <div className="empty big">This page is empty.</div>}
-            {page && shownBlocks(page.blocks).map((b) => (
+            {page && shownBlocks(page.blocks).map((b) => (closed && blockSensitive(b) ? <LockedBlock key={b.id} block={b} gate={gate!} /> : 
               <LiveBlock key={(page?.id ?? '') + ':' + b.id} block={b} pageName={page.name} popupViews={layout.popupViews ?? []} onRows={onRows} getRows={getRows} sent={sendsRowsOf(layout.pages.flatMap((p) => p.blocks ?? []), b.id)} />
             ))}
           </div>
         )}
+        </>}
       </main>
+      {bar && (
+        <nav className="bottombar" aria-label="Pages">
+          {first.map((p) => item(p, 'bar-item' + (p.id === page?.id ? ' on' : '')))}
+          <button type="button" className={'bar-item' + (allPages || !first.some((p) => p.id === page?.id) ? ' on' : '')} aria-haspopup="dialog" onClick={() => setAllPages(true)}>{layout.pages.length > 4 ? 'All pages' : 'Menu'}</button>
+        </nav>
+      )}
+      {allPages && bar && <Sheet className="allpages" title={layout.name} onClose={() => setAllPages(false)} footer={footer ? <div className="nav-foot">{footer}</div> : undefined}>{pages}</Sheet>}
       <Toasts />
       {idleOut && <IdleGuard minutes={layout.idleMinutes} />}
     </div>
     </DateRangeCtx.Provider></NavCtx.Provider>
-    </FieldMapCtx.Provider></PopupViewsCtx.Provider></EditCtx.Provider>
+    </FieldMapCtx.Provider></PopupViewsCtx.Provider></EditCtx.Provider></TouchCtx.Provider>
   )
 }

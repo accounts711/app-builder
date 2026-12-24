@@ -41,7 +41,7 @@ export function describe(e: AuditEntry): { what: string; detail: string; tone: '
     case 'record': {
       if (e.action === 'create') return { what: e.via === 'duplicate' ? `Copied a record${e.button ? ` with the “${String(e.button)}” button` : ''}` : 'Added a record', detail: [list(e.created, (k, v) => `${k}: ${fmtValue(v)}`), where].filter(Boolean).join('  ·  '), tone: 'normal' }
       const rec = e.key !== undefined && e.key !== null ? ` (${fmtValue(e.key, 30)})` : ''
-      return { what: `Changed a record${rec}${e.via === 'button' && e.button ? ` with the “${String(e.button)}” button` : ''}`, detail: [list(e.changes, (k, v) => `${k}: ${fmtValue((v as { from?: unknown }).from)} → ${fmtValue((v as { to?: unknown }).to)}`), where].filter(Boolean).join('  ·  '), tone: 'normal' }
+      return { what: `Changed a record${rec}${e.via === 'button' && e.button ? ` with the “${String(e.button)}” button` : e.via === 'undo' ? ' back (Undo)' : ''}`, detail: [list(e.changes, (k, v) => `${k}: ${fmtValue((v as { from?: unknown }).from)} → ${fmtValue((v as { to?: unknown }).to)}`), where].filter(Boolean).join('  ·  '), tone: 'normal' }
     }
     case 'login': return { what: e.method === 'passkey' ? 'Signed in with a passkey' : 'Signed in', detail: [roleWord(e.role), e.ip && `from ${e.ip}`].filter(Boolean).join(' · '), tone: 'normal' }
     case 'logout': return { what: 'Signed out', detail: roleWord(e.role), tone: 'normal' }
@@ -51,6 +51,10 @@ export function describe(e: AuditEntry): { what: string; detail: string; tone: '
       : { what: 'Sign-ins paused', detail: [e.reason, e.ip && `from ${e.ip}`].filter(Boolean).join(' · '), tone: 'warn' }
     case 'unlock': return { what: `Unlocked the screen${unlockHow(e)}`, detail: [e.ip && `from ${e.ip}`].filter(Boolean).join(' · '), tone: 'normal' }
     case 'unlock-failed': return { what: `Wrong ${e.method === 'pin' || e.detail?.method === 'pin' ? 'PIN' : e.method === 'passkey' || e.detail?.method === 'passkey' ? 'passkey' : 'PIN or password'} on the lock screen`, detail: [attemptsLeft(e), e.ip && `from ${e.ip}`].filter(Boolean).join(' · '), tone: 'warn' }
+    case 'sensitive': case 'sensitive-failed': {
+      const how = e.method === 'password' ? 'password' : e.method === 'passkey' ? 'passkey' : 'PIN'
+      return { what: e.action === 'open' ? `Opened the sensitive page “${String(e.page ?? '')}” with their ${how}` : e.action === 'ended' ? `Signed out after too many wrong tries on the sensitive page “${String(e.page ?? '')}”` : `Wrong ${how} on the sensitive page “${String(e.page ?? '')}”`, detail: [e.app, e.ip && `from ${e.ip}`].filter(Boolean).join(' · '), tone: e.action === 'open' ? 'normal' : 'warn' }
+    }
     case 'unlock-ended': return { what: 'Signed out after too many wrong tries on the lock screen', detail: [e.ip && `from ${e.ip}`].filter(Boolean).join(' · '), tone: 'warn' }
     case 'lock': return { what: 'Locked the screen', detail: '', tone: 'normal' }
     case 'passkey': {

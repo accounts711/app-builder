@@ -1,8 +1,8 @@
-import { useContext, useEffect, useState } from 'react'
-import type { KeyboardEvent as ReactKeyboardEvent, ReactNode } from 'react'
+import { useContext, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import type { CSSProperties, KeyboardEvent as ReactKeyboardEvent, MouseEvent as ReactMouseEvent, ReactNode, RefObject } from 'react'
 import { ActionBtn } from './Actions'
 import { askConfirm, askText } from './dialogs'
-import { CellEditor, editKind, editTip, isTicked } from './editing'
+import { CellEditor, TouchEditor, editKind, editTip, isTicked } from './editing'
 import type { EditApi } from './editing'
 import { notify } from './n8n'
 import { RecordHistory } from './RecordHistory'
@@ -16,10 +16,16 @@ import type { LinkDisplay } from './link-core'
 import './css/layout.css'
 import { uid } from './data'
 import { SIDE_SIZE, photoFields, setSidePhoto, sidePhotoOf } from './record-core'
+import { oneColumn, pinnedButtons, roomForChoices, segmentsOf } from './record-touch-core'
 import { LinkChips, RelatedList } from './RelatedRecords'
+import { Sheet } from './Sheet'
+import { WAITING } from './grid-fields'
+import { oneTap, SAME } from './one-tap'
+import { useTouch } from './touch'
 import { isLinkType } from './types'
 import type { ActionButton, Block, BlockConfig, ColumnMeta, NcRecord, PopupView, RecordField, RecordItem, RecordLayout, SidePhoto } from './types'
 import './css/record.css'
+import './css/touch-record.css'
 
 export function recordFields(layout: RecordLayout | undefined, cols: ColumnMeta[], row: NcRecord): RecordField[] {
   if (layout?.fields?.length) return layout.fields.filter((f) => !f.hidden)
@@ -49,6 +55,10 @@ export function linkText(v: unknown): string {
 
 /** A field's value as text: linked records by name, everything else as the grid shows it. */
 export const valueText = (v: unknown, col?: ColumnMeta) => ((col && isLinkType(col.uidt)) || (typeof v === 'object' && v !== null && !isAttachmentValue(v)) ? linkText(v) : showText(v, col))
+
+/** A saved value as the message about it should say it: dates as they are shown, linked records and pictures not at all. */
+export const saidValue = (col: ColumnMeta | undefined, v: unknown): unknown =>
+  v == null || v === '' || typeof v === 'boolean' ? v : typeof v === 'object' || isLinkType(col?.uidt) ? {} : showText(v, col)
 
 /** Text, divider and picture elements: same rendering in the editor, the preview and the live popup. */
 export function PlainItem({ it, row }: { it: RecordItem; row: NcRecord }) {
@@ -116,7 +126,8 @@ function PopupValue({ row, field, col, mode, links, editing, block, sourceId }: 
   }
   if (ed) {
     // block and sourceId let the editor offer pickers for link and picture fields (optional props of CellEditor)
-    const extra = { block, sourceId }
+    // (asked through the element itself: `block` may be one made up here for a table of a record review or calendar)
+    const extra = { block: editing.block ?? block, sourceId }
     return (
       <CellEditor col={col} value={row[field]} {...extra} onCancel={() => setEd(false)} onCommit={async (v) => {
         setEd(false)
@@ -148,6 +159,64 @@ function PopupValue({ row, field, col, mode, links, editing, block, sourceId }: 
   return <span className={'ed-val' + (flash ? ' flash' : '')} data-ed={kind} tabIndex={0} title={editTip('double')} onDoubleClick={() => setEd(true)} onKeyDown={open}>{view}</span>
 }
 
+/** How wide the longest choice is, so CSS can tell whether they all fit in one row (touch-record.css). */
+const segStyle = (o: string[]) => ({ '--n': o.length, '--m': `${Math.max(64, Math.round(Math.max(...o.map((x) => x.length)) * 8.6 + 8))}px`, '--share': o.length > 4 ? '30%' : '40%' }) as CSSProperties
+
+/**
+ * One field of a record for a finger: its name, its value and a Change button that opens a big editor. A dropdown with a few short
+ * choices shows them side by side (one tap saves; tapping the one it has opens the sheet, which can also empty it), a tick box is
+ * ticked at once. What may be changed is exactly what the popup allows with a mouse.
+ */
+function TouchField({ row, field, col, label, hideLabel, plain, className = '', style, mode, links, size, editing, block, sourceId }: {
+  row: NcRecord; field: string; col?: ColumnMeta; label: string; hideLabel?: boolean; plain?: boolean; className?: string; style?: CSSProperties
+  mode?: RecordItem['imageMode']; links?: LinkDisplay; size?: string; editing?: EditApi; block?: Block; sourceId?: string
+}) {
+  const [ed, setEd] = useState(false)
+  const [flash, setFlash] = useState(false)
+  const [next, setNext] = useState<{ v: unknown }>()   // what was just tapped: shown at once, while it is being saved
+  const running = useRef(false), wish = useRef<{ v: unknown; show: boolean }[]>([])   // chosen while another was being saved: the last one counts (added pictures all count)
+  const v = next ? next.v : row[field]
+  const can = !!col && !!editing?.can(field)
+  const save = async (value: unknown, show = false) => {
+    setNext((n) => (show || n ? { v: value } : n))
+    if (running.current) { wish.current = [...(editKind(col) === 'files' ? wish.current : []), { v: value, show }]; return }
+    running.current = true
+    for (let now: { v: unknown; show: boolean } | undefined = { v: value, show }; now; now = wish.current.shift()) {
+      try { await editing!.save(row, field, now.v); setFlash(true); window.setTimeout(() => setFlash(false), 1200) } catch (e) { notify((e as Error).message, 'error') }
+    }
+    running.current = false
+    setNext(undefined)
+  }
+  const name = !hideLabel && <dt>{label}</dt>
+  const editor = ed && col && <TouchEditor col={col} value={v} title={label} block={editing?.block ?? block} sourceId={sourceId} onCommit={(x) => void save(x)} onClose={() => setEd(false)} />
+  const box = (kind: string, inside: ReactNode) => <div className={`tf ${kind} ${className}${flash ? ' flash' : ''}`} style={style}>{inside}{editor}</div>
+
+  if (can && editKind(col) === 'check') {
+    const on = isTicked(v)
+    return box('k-check', <label className="tf-in">
+      <span className="tf-main">{name}<dd>{on ? 'Yes' : 'No'}</dd></span>
+      <input type="checkbox" checked={on} aria-label={label} onChange={() => { oneTap(undefined, SAME); void save(!on, true) }} />
+    </label>)
+  }
+  const segs = can ? segmentsOf(col, v) : undefined
+  if (segs) {
+    return box('k-segs', <div className="tf-in">{name}
+      <div className="tf-seg" role="group" aria-label={label} style={segStyle(segs)}>
+        {segs.map((o) => <button key={o} type="button" aria-pressed={o === v} onClick={() => { oneTap(undefined, SAME); if (o === v) setEd(true); else void save(o, true) }}>{o}</button>)}
+      </div>
+    </div>)
+  }
+  const pics = showsPictures(v, col, links)
+  const view = col && isLinkType(col.uidt) ? <LinkChips row={row} col={col} block={block} /> : col?.uidt === 'Checkbox' && v !== WAITING ? (isTicked(v) ? 'Yes' : 'No') : <FieldValue v={v} col={col} mode={mode} links={links} />
+  if (!can) return box((plain ? 'k-plain' : 'k-read') + (pics ? ' k-pics' : ''), <div className="tf-in"><div className="tf-main">{name}<dd className={size}>{view}</dd></div></div>)
+  // the whole row opens the editor; a link or a picture in it still opens itself
+  const open = (e: ReactMouseEvent) => { if (!(e.target as HTMLElement).closest('a, button, img')) setEd(true) }
+  return box('k-row' + (pics ? ' k-pics' : ''), <div className="tf-in" onClick={pics ? undefined : open}>
+    <div className="tf-main">{name}<dd className={size}>{view}</dd></div>
+    <button type="button" className="tf-go" aria-label={`Change ${label}`} onClick={() => setEd(true)}>Change</button>
+  </div>)
+}
+
 /**
  * The picture field beside the fields: its first picture as a thumbnail (click for the full-size viewer), the rest as a small
  * strip. With editing on, a button under it changes the pictures. A record with no pictures shows nothing in the finished app
@@ -159,6 +228,8 @@ function SidePhotoBox({ photo, missing, row, col, editing, block, sourceId, prev
   const conn = useContext(ConnContext)
   const [open, setOpen] = useState<number>()
   const [ed, setEd] = useState(false)
+  const line = useRef<Promise<void>>(Promise.resolve())   // one change after the other: each adds to or removes from what is there
+  const touch = useTouch()
   const value = row[photo.field]
   // an attachment field's pictures, or the https links of a URL / text field chosen as the side photo
   // a link that turns out not to be a picture (a web page) is dropped, rather than shown as a broken image
@@ -169,13 +240,11 @@ function SidePhotoBox({ photo, missing, row, col, editing, block, sourceId, prev
   const canEdit = !preview && !!col && !!editing?.can(photo.field)
   const box = { width: SIDE_SIZE[photo.size] }
   if (missing) return preview ? <aside className="rec-side" style={box}><div className="rec-side-empty rec-missing">{photo.field} (not in table yet)</div></aside> : null
-  if (ed && col && editing) {
+  const change = (v: unknown) => { line.current = line.current.then(() => editing!.save(row, photo.field, v)).catch((e: Error) => notify(e.message, 'error')) }
+  if (ed && !touch && col && editing) {
     return (
       <aside className="rec-side editing">
-        <CellEditor col={col} value={value} block={block} sourceId={sourceId} onCancel={() => setEd(false)} onCommit={async (v) => {
-          setEd(false)
-          try { await editing.save(row, photo.field, v) } catch (e) { notify((e as Error).message, 'error') }
-        }} />
+        <CellEditor col={col} value={value} block={editing.block ?? block} sourceId={sourceId} onCancel={() => setEd(false)} onCommit={(v) => { setEd(false); change(v) }} />
       </aside>
     )
   }
@@ -200,6 +269,7 @@ function SidePhotoBox({ photo, missing, row, col, editing, block, sourceId, prev
       )}
       {canEdit && imgs.length > 0 && <button type="button" className="rec-side-edit" onClick={() => setEd(true)}>{isFiles ? 'Change pictures' : 'Change link'}</button>}
       {open !== undefined && <Lightbox items={imgs} start={open} onClose={() => setOpen(undefined)} />}
+      {ed && touch && col && editing && <TouchEditor col={col} value={value} block={editing.block ?? block} sourceId={sourceId} onCommit={(v) => change(v)} onClose={() => setEd(false)} />}
     </aside>
   )
 }
@@ -207,27 +277,61 @@ function SidePhotoBox({ photo, missing, row, col, editing, block, sourceId, prev
 /**
  * Shared by the popup and the live preview. `block` enables the buttons; `preview` renders them inert (and shows fields the table
  * does not have yet, in grey). `onClose` adds a ✕ to the header, so a popup needs no header of its own. `sourceId` names the
- * table inside a calendar or record review block, for editors that need to ask the server about it.
+ * table inside a calendar or record review block, for editors that need to ask the server about it. `pinned`: the buttons are drawn
+ * by whoever shows the record, at the bottom of the panel (RecordButtons); `noTitle`: so is the heading.
  */
 export function RecordView(props: {
   row: NcRecord; cols: ColumnMeta[]; layout?: RecordLayout; block?: Block; preview?: boolean; editing?: EditApi
   history?: HistoryCtx   // where to find this record's edit history (for a History element in the layout)
   onClose?: () => void
   sourceId?: string
+  pinned?: boolean; noTitle?: boolean
 }) {
   return <ConnContext.Provider value={props.block?.connectionId}><RecordViewInner {...props} /></ConnContext.Provider>
 }
 
-function RecordViewInner({ row, cols, layout, block, preview, editing, history, onClose, sourceId }: {
-  row: NcRecord; cols: ColumnMeta[]; layout?: RecordLayout; block?: Block; preview?: boolean; editing?: EditApi; history?: HistoryCtx; onClose?: () => void; sourceId?: string
+const headingOf = (layout: RecordLayout | undefined, cols: ColumnMeta[], row: NcRecord) => (layout?.titleField ? valueText(row[layout.titleField], cols.find((c) => c.title === layout.titleField)) : '')
+
+/** One column: every row is as tall as what is in it, except a group's title row (the title is drawn on the box behind it). */
+const titleRows = (items: RecordItem[]) => {
+  const titles = new Set(items.filter(hasTitleRow).map((g) => g.y)), n = Math.max(0, ...items.map((i) => i.y + i.h))
+  return Array.from({ length: n }, (_, y) => (titles.has(y) ? '44px' : 'auto')).join(' ')
+}
+
+const NARROW = 440   // a panel narrower than this (a phone, the record review beside its list) shows a designed layout in one column
+/** Is the space for the record narrow? Measured, because the same record is shown in panels of several widths. */
+function useNarrow(ref: RefObject<HTMLElement | null>, on: boolean) {
+  const [narrow, setNarrow] = useState(false)
+  useLayoutEffect(() => {
+    const el = ref.current
+    if (!on || !el) return
+    const fit = () => setNarrow(el.clientWidth > 0 && el.clientWidth < NARROW)
+    fit()
+    const r = new ResizeObserver(fit)
+    r.observe(el)
+    return () => r.disconnect()
+  }, [ref, on])
+  return on && narrow
+}
+
+function RecordViewInner({ row, cols, layout, block, preview, editing, history, onClose, sourceId, pinned, noTitle }: {
+  row: NcRecord; cols: ColumnMeta[]; layout?: RecordLayout; block?: Block; preview?: boolean; editing?: EditApi; history?: HistoryCtx; onClose?: () => void; sourceId?: string; pinned?: boolean; noTitle?: boolean
 }) {
-  const title = layout?.titleField ? valueText(row[layout.titleField], cols.find((c) => c.title === layout.titleField)) : ''
+  const touch = useTouch() && !preview
+  const canvas = useRef<HTMLDivElement>(null)
+  const narrow = useNarrow(canvas, touch && !!layout?.items?.length)
+  const title = noTitle ? '' : headingOf(layout, cols, row)
   const buttons = (block?.config.actions ?? []).filter((a) => a.inRecord !== false)
-  const items = layout?.items
+  // (for a finger: one column when it is narrow, and room for choices side by side)
+  const items = useMemo(() => {
+    const all = layout?.items
+    if (!touch || !all?.length) return all
+    return narrow ? oneColumn(all) : roomForChoices(all, (i) => i.kind === 'field' && !!editing?.can(i.field ?? '') && !!segmentsOf(cols.find((c) => c.title === i.field), row[i.field ?? '']))
+  }, [layout?.items, touch, narrow, editing, cols, row])
   // Like Airtable: the title and this record's buttons sit in a sticky header. Buttons placed on the layout itself stay where they are.
   const headOn = layout?.headerButtons !== false
   const placed = new Set((items ?? []).filter((i) => i.kind === 'button').map((i) => i.buttonId))
-  const headButtons = headOn && block ? buttons.filter((a) => !placed.has(a.id)) : []
+  const headButtons = headOn && block && !pinned ? buttons.filter((a) => !placed.has(a.id)) : []
   const header = headOn || onClose ? (
     (title || headButtons.length > 0 || onClose) && (
       <div className="rec-head">
@@ -259,13 +363,17 @@ function RecordViewInner({ row, cols, layout, block, preview, editing, history, 
     return (
       <>
         {header}
-        {withSide(<div className={'rec-canvas' + (side ? '' : wide)} style={{ gridAutoRows: ROW_H, gap: GAP }}>
+        {withSide(<div ref={canvas} className={'rec-canvas' + (narrow ? ' one' : '') + (side ? '' : wide)} style={touch ? { gridAutoRows: `minmax(${ROW_H}px, auto)`, gridTemplateRows: narrow ? titleRows(items) : undefined, gap: 12 } : { gridAutoRows: ROW_H, gap: GAP }}>
           {[...items.filter((i) => i.kind === 'group'), ...items.filter((i) => i.kind !== 'group')].map((it) => {
             // (group boxes first, so the elements in them are drawn on top)
             // the element's look (colours, box, text style) and, inside a group box, a little room from the box's edges
             const look = boxLook(it)
             const cls = 'rec-look ' + look.className + groupEdges(it, items)
-            const pos = { gridColumn: `${it.x + 1} / span ${it.w}`, gridRow: `${it.y + 1} / span ${it.h}`, ...look.style }
+            const pos: CSSProperties = { gridColumn: `${it.x + 1} / span ${it.w}`, gridRow: `${it.y + 1} / span ${it.h}`, ...look.style }
+            // for a finger rows grow with what is in them; what fills its box (pictures, history) keeps the height it was given
+            const own = layout?.items?.find((i) => i.id === it.id)?.h ?? it.h
+            const fills = touch && (it.kind === 'image' || it.kind === 'history' || (it.kind === 'field' && !!it.imageMode && it.imageMode !== 'thumbs' && showsPictures(row[it.field ?? ''], cols.find((c) => c.title === it.field), it.links)))
+            if (fills) { if (narrow) pos.height = own * ROW_H + (own - 1) * GAP; else pos.contain = 'size' }
             if (it.kind === 'spacer') return <div key={it.id} style={pos} className="rec-item spacer" aria-hidden="true" />
             if (it.kind === 'group') return <div key={it.id} style={pos} className={'rec-item grp ' + cls}>{hasTitleRow(it) && <div className="grp-title">{it.label}</div>}</div>
             if (it.kind === 'button') {
@@ -288,6 +396,10 @@ function RecordViewInner({ row, cols, layout, block, preview, editing, history, 
             }
             const pics = showsPictures(row[it.field ?? ''], col, it.links)
             const size = it.size && it.size !== 'normal' ? it.size : undefined
+            if (touch) {
+              const plain = !!size || !!it.hideLabel || !!it.fill || (!!it.frame && it.frame !== 'none')   // a value set as a heading, or with a box of its own
+              return <TouchField key={it.id} style={pos} className={'rec-item ' + cls} plain={plain} row={row} field={it.field ?? ''} col={col} label={it.label || it.field || ''} hideLabel={it.hideLabel} mode={it.imageMode} links={it.links} size={size} editing={editing} block={block} sourceId={sourceId} />
+            }
             return (
               <div key={it.id} style={pos} className={'rec-item ' + cls + (pics ? ' pics' : '')}>
                 {!it.hideLabel && <dt>{it.label || it.field}</dt>}
@@ -309,9 +421,10 @@ function RecordViewInner({ row, cols, layout, block, preview, editing, history, 
     <>
       {header}
       {withSide(<>
-      <dl className={'rec-grid' + (side ? '' : wide)} style={{ gridTemplateColumns: `repeat(${n}, 1fr)` }}>
+      <dl className={'rec-grid' + (n === 2 ? ' two' : '') + (side ? '' : wide)} style={{ gridTemplateColumns: `repeat(${n}, 1fr)` }}>
         {fields.map((f) => {
           if (missing(f.field)) return preview ? <div key={f.field}><dt className="rec-missing">{f.label || f.field} (not in table yet)</dt></div> : null
+          if (touch) return <TouchField key={f.field} style={{ gridColumn: n === 2 && f.span === 2 ? '1 / -1' : undefined }} row={row} field={f.field} col={cols.find((c) => c.title === f.field)} label={f.label || f.field} editing={editing} block={block} sourceId={sourceId} />
           return (
             <div key={f.field} style={{ gridColumn: n === 2 && f.span === 2 ? '1 / -1' : undefined }}>
               <dt>{f.label || f.field}</dt>
@@ -320,13 +433,78 @@ function RecordViewInner({ row, cols, layout, block, preview, editing, history, 
           )
         })}
       </dl>
-      {block && !headOn && buttons.length > 0 && (
+      {block && !headOn && !pinned && buttons.length > 0 && (
         <div className="rec-actions">{buttons.map((a) => <ActionBtn key={a.id} button={a} block={block} row={row} disabled={preview} />)}</div>
       )}
       </>)}
     </>
   )
 }
+
+/** The buttons at the bottom of a record on a tablet: the ones its layout does not place itself. */
+export function RecordButtons({ layout, block, row }: { layout?: RecordLayout; block: Block; row: NcRecord }) {
+  const list = pinnedButtons(layout, block.config.actions)
+  return list.length ? <ConnContext.Provider value={block.connectionId}><div className="rec-pinned">{list.map((a) => <ActionBtn key={a.id} button={a} block={block} row={row} />)}</div></ConnContext.Provider> : null
+}
+
+/**
+ * Keys for a panel that may have another one on top (an editor, a linked record, the picture viewer, a question): only the top one
+ * answers. `ref` is anything inside the panel. Works wherever the focus is, so also after a button that had it was taken away.
+ */
+export function useTopKeys(ref: RefObject<HTMLElement | null>, onClose: () => void, onStep?: (d: -1 | 1) => void) {
+  const now = useRef({ onClose, onStep })
+  useEffect(() => { now.current = { onClose, onStep } })
+  useEffect(() => {
+    const k = (e: KeyboardEvent) => {
+      const all = document.querySelectorAll('.sheet-bg'), mine = ref.current?.closest('.sheet-bg')
+      if (!mine || all[all.length - 1] !== mine || document.querySelector('.lightbox, .dialog-bg')) return
+      const typing = (e.target as HTMLElement | null)?.closest('input:not([type=checkbox]), textarea, select, [contenteditable]')
+      const d = e.key === 'ArrowRight' ? 1 : e.key === 'ArrowLeft' ? -1 : 0
+      if (e.key !== 'Escape' && (!d || typing)) return
+      e.stopImmediatePropagation(); e.preventDefault()
+      if (e.key === 'Escape') now.current.onClose(); else if (d) now.current.onStep?.(d)
+    }
+    window.addEventListener('keydown', k, true)
+    return () => window.removeEventListener('keydown', k, true)
+  }, [ref])
+}
+
+/**
+ * A record in a panel at the side, for a finger (from the bottom when the screen is upright): previous, next and close at the top,
+ * the owner's layout in the middle, the record's buttons pinned at the bottom. Any block can use it instead of its popup.
+ * Without a `row` it shows only `note` (still loading, or what went wrong). `above` is drawn over the record; `name` is what the panel is called when the layout has no heading.
+ */
+export function RecordSheet({ row, name, cols = [], layout, block, editing, history, sourceId, at = -1, gone, count = 0, onStep, note, above, head, noButtons, className = '', onClose }: {
+  row?: NcRecord; name?: string; cols?: ColumnMeta[]; layout?: RecordLayout; block: Block; editing?: EditApi; history?: HistoryCtx; sourceId?: string
+  at?: number; /** no longer in the list it was opened from: "next" still goes on from where it was */ gone?: boolean; count?: number; onStep?: (d: -1 | 1) => void; note?: ReactNode; above?: ReactNode; head?: ReactNode; noButtons?: boolean; className?: string; onClose: () => void
+}) {
+  const box = useRef<HTMLDivElement>(null)
+  const steps = !!onStep && (gone ? count > 0 : count > 1 && at >= 0)
+  const id = row && `${sourceId ?? ''}|${keyOfRow(row, cols)}`   // (two tables of a record review can both have a record 1)
+  useTopKeys(box, onClose, steps ? (d) => { if (at + d >= 0 && at + d < count) onStep!(d) } : undefined)
+  const first = cols.find((c) => !c.pk)
+  const title = row ? headingOf(layout, cols, row) || name || (first && valueText(row[first.title], first)) : ''
+  return (
+    <Sheet className={`rec-sheet ${steps ? 'steps' : ''} ${className}`} width={layout?.width === 'wide' ? 760 : 600} title={title || 'Record'} onClose={onClose}
+      head={<>
+        {steps && <span className="rec-steps">
+          <button type="button" onClick={() => onStep!(-1)} disabled={at <= 0} aria-label="Previous record">‹</button>
+          <button type="button" onClick={() => onStep!(1)} disabled={at >= count - 1} aria-label="Next record">›</button>
+          <small>{gone ? '' : `${at + 1} of ${count}`}</small>
+        </span>}
+        {head}
+      </>}
+      footer={row && !noButtons ? <RecordButtons key={id} layout={layout} block={block} row={row} /> : undefined}>
+      <div ref={box} className="rec-sheet-in">
+        {note && <p className="hint" role="status">{note}</p>}
+        {above}
+        {/* keyed by the record: stepping to the next one starts its lists, chips and editors afresh */}
+        {row && <RecordView key={id} row={row} cols={cols} layout={layout} block={block} editing={editing} history={history} sourceId={sourceId} pinned noTitle={!steps} />}
+      </div>
+    </Sheet>
+  )
+}
+const keyOfRow = (row: NcRecord, cols: ColumnMeta[]) => String(row[cols.find((c) => c.pk)?.title ?? ''] ?? '')
 
 /** Layout + block to render for a record popup: a linked saved view wins over the block's own layout. */
 export function resolveRecord(block: Block, views?: PopupView[]): { layout?: RecordLayout; block: Block } {

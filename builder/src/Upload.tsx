@@ -1,6 +1,8 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import type { Att } from './attachments'
+import { useTouch } from './touch'
 import './css/forms.css'
+import './css/touch-forms.css'
 
 /** Does this device seem to have a camera? Phones and tablets (coarse pointer) are assumed to; elsewhere we ask the browser. */
 export function useHasCamera(): boolean {
@@ -51,6 +53,7 @@ export function Upload({ files, onFiles, existing = [], removed = [], onRemoved,
   const shoot = useRef<HTMLInputElement>(null)
   const hasCamera = useHasCamera()
   const phone = isPhone()
+  const touch = useTouch()
   const add = (list: FileList | null) => {
     if (!list?.length) return
     const next = [...files, ...Array.from(list)].slice(0, MAX_FILES)
@@ -78,10 +81,15 @@ export function Upload({ files, onFiles, existing = [], removed = [], onRemoved,
         </div>
       )}
       <div className="upl-btns">
+        {touch ? <>
+          <button type="button" className="upl-big" disabled={disabled || full} onClick={() => shoot.current?.click()}><span aria-hidden="true">📷</span> Take a photo</button>
+          <button type="button" className="upl-big" disabled={disabled || full} onClick={() => pick.current?.click()}><span aria-hidden="true">🖼</span> Choose files</button>
+        </> : <>
         {/* on a phone with "camera first", the main button opens the camera; a second button still lets people pick from their photos */}
         <button type="button" disabled={disabled || full} onClick={() => (camera && phone ? shoot : pick).current?.click()}>{camera && phone ? '📷 Take a picture' : label}</button>
         {camera && phone && <button type="button" disabled={disabled || full} onClick={() => pick.current?.click()}>Choose from photos</button>}
         {!(camera && phone) && hasCamera && <button type="button" disabled={disabled || full} aria-label="Take a picture with the camera" onClick={() => shoot.current?.click()}>📷 Camera</button>}
+        </>}
         <input ref={pick} type="file" multiple accept="image/*,.pdf,.doc,.docx,.xls,.xlsx,.csv,.txt" tabIndex={-1} onChange={(e) => { add(e.target.files); e.target.value = '' }} />
         <input ref={shoot} type="file" accept="image/*" capture="environment" tabIndex={-1} onChange={(e) => { add(e.target.files); e.target.value = '' }} />
         {total > 0 && <span className="upl-count">{total} {total === 1 ? 'file' : 'files'}{full ? ` · at most ${MAX_FILES} at a time` : ''}</span>}

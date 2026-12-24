@@ -1,14 +1,21 @@
 import { createContext, useContext, useEffect, useId, useRef, useState } from 'react'
-import { getConnections, uploadAttachments } from './api'
+import { getConnections, linkOptions, uploadAttachments } from './api'
 import type { ConnInfo, Role } from './api'
 import { allows } from './access-core'
 import { attachments } from './attachments'
-import { fromDateTimeLocal, linkKey, toDateTimeLocal } from './form-core'
+import { askConfirm } from './dialogs'
+import { notify } from './n8n'
+import { fromDateTimeLocal, linkKey, stepOf, toDateTimeLocal } from './form-core'
+import { httpUrl } from './link-core'
 import { LinkPicker } from './LinkPicker'
+import { solid } from './select-colors'
+import { ChoiceSheet, Sheet } from './Sheet'
+import { choicesOf, nudge, quickDay } from './touch-edit-core'
 import { isLinkType } from './types'
 import type { Block, BlockConfig, ColumnMeta, EditClick, NcRecord, Who } from './types'
 import { Upload } from './Upload'
 import { WhoPicker } from './Who'
+import './css/touch-grid.css'
 
 /** Who is using the app and which app it is, so blocks can save edits. Set by the app screen and by Preview. */
 export const EditCtx = createContext<{ appId?: number; role?: Role; user?: string }>({})
@@ -100,8 +107,9 @@ const draftOf = (col: ColumnMeta, value: unknown) => (col.uidt === 'Date' ? toTe
 /**
  * Pictures and files inside a cell or popup value: the ones on the record (cross to take one off), new ones chosen here, and a
  * Save button. Saving uploads the new files through the server first, then hands back { upload, remove } for the record.
+ * `touch` is the title of the sheet it is drawn in for a finger; without it, it sits in the cell.
  */
-function AttachmentEditor({ col, value, block, sourceId, onCommit, onCancel }: { col: ColumnMeta; value: unknown; block?: Block; sourceId?: string; onCommit: (v: unknown) => void; onCancel: () => void }) {
+function AttachmentEditor({ col, value, block, sourceId, onCommit, onCancel, touch }: { touch?: string; col: ColumnMeta; value: unknown; block?: Block; sourceId?: string; onCommit: (v: unknown) => void; onCancel: () => void }) {
   const ctx = useContext(EditCtx)
   const [files, setFiles] = useState<File[]>([])
   const [removed, setRemoved] = useState<string[]>([])
@@ -121,11 +129,24 @@ function AttachmentEditor({ col, value, block, sourceId, onCommit, onCancel }: {
       onCommit(change)
     } catch (e) { setErr((e as Error).message || 'Could not upload.'); setBusy(false) }
   }
+  // a tap beside the sheet must not quietly throw away a photo that was just taken
+  const leave = async () => { if (!busy && (!changed || await askConfirm(`“${touch}” has not been saved yet.`, { title: 'Leave without saving?', ok: 'Leave', danger: true }))) onCancel() }
   useEffect(() => {
+    if (touch) return   // the sheet has its own Escape
     const k = (e: KeyboardEvent) => { if (e.key === 'Escape') { e.stopPropagation(); onCancel() } }
     document.addEventListener('keydown', k, true)
     return () => document.removeEventListener('keydown', k, true)
-  }, [onCancel])
+  }, [onCancel, touch])
+  if (touch) {
+    return (
+      <Sheet kind="choose" className="touch-ed" title={touch} onClose={() => void leave()}
+        footer={<><button type="button" disabled={busy} onClick={onCancel}>Cancel</button><button type="button" className="primary" disabled={busy || !live || !changed} onClick={() => void save()}>{busy ? <><i className="tg-spin" /> Saving</> : 'Save'}</button></>}>
+        <Upload files={files} onFiles={setFiles} existing={existing} removed={removed} onRemoved={setRemoved} disabled={busy || !live}
+          note={!live ? 'Works in the finished app and in Preview.' : undefined} />
+        {err && <p className="fm-err" role="alert">{err}</p>}
+      </Sheet>
+    )
+  }
   return (
     <div className="cell-upl" onClick={(e) => e.stopPropagation()} onDoubleClick={(e) => e.stopPropagation()}>
       <Upload files={files} onFiles={setFiles} existing={existing} removed={removed} onRemoved={setRemoved} disabled={busy || !live}
@@ -148,7 +169,8 @@ export function CellEditor({ col, value, onCommit, onCancel, block, sourceId }: 
   col: ColumnMeta; value: unknown; onCommit: (v: unknown) => void; onCancel: () => void; block?: Block; sourceId?: string
 }) {
   const ctx = useContext(EditCtx)
-  const [draft, setDraft] = useState<string>(draftOf(col, value))
+  const [start] = useState(() => draftOf(col, value))   // what it was when it opened: a colleague's change meanwhile is not "a change" made here
+  const [draft, setDraft] = useState<string>(start)
   const done = useRef(false)
   const ref = useRef<HTMLInputElement & HTMLSelectElement & HTMLTextAreaElement>(null)
   useEffect(() => { ref.current?.focus(); if (!['SingleSelect', 'Date', 'DateTime'].includes(col.uidt)) ref.current?.select?.() }, [col.uidt])
@@ -159,8 +181,10 @@ export function CellEditor({ col, value, onCommit, onCancel, block, sourceId }: 
     if (changed) onCommit(v); else onCancel()
   }
   const commitDraft = () => {
+    // a half-filled date or "12-" reads as empty: that must not empty the field
+    if (!done.current && ref.current?.validity?.badInput) { notify(`Nothing was changed: that is not a ${NUMBERS.has(col.uidt) ? 'number' : 'full date'}.`, 'error'); finish(null, false); return }
     const v = NUMBERS.has(col.uidt) ? (draft.trim() === '' ? null : draft) : col.uidt === 'DateTime' ? fromDateTimeLocal(draft) : draft
-    finish(v, draft !== draftOf(col, value))
+    finish(v, draft !== start)
   }
   const key = (multiline: boolean) => (e: React.KeyboardEvent) => {
     e.stopPropagation()
@@ -206,6 +230,154 @@ export function CellEditor({ col, value, onCommit, onCancel, block, sourceId }: 
     <input ref={ref} className="celled" type={NUMBERS.has(col.uidt) ? 'number' : col.uidt === 'Date' ? 'date' : col.uidt === 'DateTime' ? 'datetime-local' : 'text'} step="any"
       value={draft} onClick={stop} onDoubleClick={stop} onChange={(e) => setDraft(e.target.value)} onKeyDown={key(false)} onBlur={commitDraft} />
   )
+}
+
+/* ---------- the same changes with a finger: one big sheet per value (css/touch-grid.css) ---------- */
+
+const QUICK_DAYS: [string, number][] = [['Today', 0], ['Tomorrow', 1], ['In 1 week', 7]]
+const KEYBOARDS: Record<string, 'email' | 'url' | 'tel'> = { Email: 'email', URL: 'url', PhoneNumber: 'tel' }
+
+/** A number, date or text in a big box, with Cancel and Save. `onDone` gets the new value, or nothing when it did not change. */
+function TouchBox({ col, value, title, onDone }: { col: ColumnMeta; value: unknown; title: string; onDone: (v?: { v: unknown }) => void }) {
+  const [start] = useState(() => draftOf(col, value))   // what it was when it opened: a live reload meanwhile is not "a change"
+  const [draft, setDraft] = useState(start)
+  const [bad, setBad] = useState(false)                 // the number box holds something that is not a number (its value reads as empty)
+  const box = useRef<HTMLInputElement & HTMLTextAreaElement>(null)
+  const number = NUMBERS.has(col.uidt), time = col.uidt === 'DateTime', date = time || col.uidt === 'Date', long = col.uidt === 'LongText'
+  // straight to typing, except for a date: its quick choices come first
+  useEffect(() => { if (date) return; box.current?.focus({ preventScroll: true }); if (!long) box.current?.select() }, [date, long])
+  const changed = draft !== start
+  const save = () => { if (!bad) onDone(changed ? { v: number ? (draft.trim() === '' ? null : draft) : time ? fromDateTimeLocal(draft) : draft } : undefined) }
+  // a tap beside the sheet must not quietly throw away what was typed
+  const leave = async () => { if (!(changed || bad) || await askConfirm(`“${title}” has not been saved yet.`, { title: 'Leave without saving?', ok: 'Leave', danger: true })) onDone() }
+  const least = col.uidt === 'Rating' ? 0 : undefined
+  const read = (e: { currentTarget: HTMLInputElement }) => setBad(e.currentTarget.validity.badInput)   // (keys and leaving too: the last part of a date emptied sends no input event)
+  const step = (by: number) => { setBad(false); setDraft((d) => nudge(d, by, least, col.uidt === 'Year' ? new Date().getFullYear() : 0)) }
+  const link = col.uidt === 'URL' ? httpUrl(draft) : undefined
+  const typed = { 'aria-label': title, value: draft, onKeyDown: (e: React.KeyboardEvent) => { if (e.key === 'Enter' && !long) { e.preventDefault(); save() } } }
+  return (
+    <Sheet kind="choose" className="touch-ed" title={title} onClose={() => void leave()}
+      footer={<><button type="button" onClick={() => onDone()}>Cancel</button><button type="button" className="primary" disabled={bad} onClick={save}>Save</button></>}>
+      {number ? (
+        <div className="te-num">
+          <button type="button" className="te-step" aria-label="One less" onClick={() => step(-1)}>−</button>
+          <input ref={box} type="number" step="any" inputMode={stepOf(col) === '1' ? 'numeric' : 'decimal'} {...typed} onInput={read} onKeyUp={read} onBlur={read} onChange={(e) => setDraft(e.target.value)} />
+          <button type="button" className="te-step" aria-label="One more" onClick={() => step(1)}>+</button>
+        </div>
+      ) : date ? (
+        <>
+          <div className="te-quick">
+            {QUICK_DAYS.map(([label, n]) => {
+              const d = quickDay(draft, n, time)
+              const on = !!draft && d.slice(0, 10) === draft.slice(0, 10)
+              return <button key={n} type="button" className={on ? 'on' : ''} aria-pressed={on} onClick={() => { setBad(false); setDraft(d) }}>{label}</button>
+            })}
+          </div>
+          <div className="te-date">
+            <input ref={box} type={time ? 'datetime-local' : 'date'} {...typed} onInput={read} onKeyUp={read} onBlur={read} onChange={(e) => setDraft(e.target.value)} />
+            {(draft || bad) && <button type="button" onClick={() => { if (box.current) box.current.value = ''; setBad(false); setDraft('') }}>Clear</button>}
+          </div>
+        </>
+      ) : long ? <textarea ref={box} rows={7} aria-label={title} value={draft} onChange={(e) => setDraft(e.target.value)} />
+        : <input ref={box} type="text" inputMode={KEYBOARDS[col.uidt]} enterKeyHint="done" autoCapitalize={KEYBOARDS[col.uidt] ? 'off' : undefined} {...typed} onChange={(e) => setDraft(e.target.value)} />}
+      {bad && <p className="fm-err" role="alert">{number ? 'That is not a number.' : 'That is not a full date.'}</p>}
+      {link && <a className="te-link" href={link} target="_blank" rel="noopener noreferrer">Open this link</a>}
+    </Sheet>
+  )
+}
+
+/** Ticks for a field that can hold several choices, saved together. */
+function TouchMulti({ col, value, title, onDone }: { col: ColumnMeta; value: unknown; title: string; onDone: (v?: { v: unknown }) => void }) {
+  const [start] = useState(() => choicesOf(value))
+  const [on, setOn] = useState(start)
+  const all = [...(col.options ?? []), ...start.filter((x) => !col.options?.includes(x))]
+  const list = all.filter((x) => on.includes(x))
+  const save = () => onDone(list.length !== start.length || list.some((x) => !start.includes(x)) ? { v: list.join(',') || null } : undefined)
+  return (
+    <Sheet kind="choose" className="touch-ed" title={title} sub="Tap all that apply" onClose={() => onDone()}
+      footer={<><button type="button" onClick={() => onDone()}>Cancel</button><button type="button" className="primary" onClick={save}>Save</button></>}>
+      <div className={'big-choices' + (all.length > 8 ? ' many' : '')}>
+        {all.map((o) => {
+          const is = on.includes(o), color = solid(col.colors?.[o])?.bg
+          return (
+            <button key={o} type="button" aria-pressed={is} className={'big-choice' + (is ? ' on' : '')} onClick={() => setOn(is ? on.filter((x) => x !== o) : [...on, o])}>
+              {color && <i style={{ background: color }} />}<span>{o}</span>{is && <b aria-hidden="true">✓</b>}
+            </button>
+          )
+        })}
+      </div>
+    </Sheet>
+  )
+}
+
+/** The records a link field may point at, as big rows under a search box. A tap picks one. */
+function TouchLink({ col, value, title, block, sourceId, onDone }: { col: ColumnMeta; value: unknown; title: string; block?: Block; sourceId?: string; onDone: (v?: { v: unknown }) => void }) {
+  const { appId } = useContext(EditCtx)
+  // a field that links to many records holds how many there are, not which: none of the choices is "the one it has now"
+  const [current] = useState(() => (typeof value === 'number' && (col.linkType === 'mm' || col.linkType === 'hm') ? undefined : linkKey(value)))
+  const [q, setQ] = useState('')
+  const [got, setGot] = useState<{ options: { key: string; title: string }[]; more: boolean }>()
+  const [err, setErr] = useState('')
+  const box = useRef<HTMLInputElement>(null)
+  useEffect(() => {
+    if (!block) return
+    let on = true
+    const t = window.setTimeout(() => {   // a moment after typing stops, not on every key
+      linkOptions(appId, block, col.title, q, sourceId ? { id: sourceId } : undefined)
+        .then((r) => { if (on) { setGot(r); setErr('') } })
+        .catch((e: Error) => { if (on) setErr(e.message || 'Could not load the records.') })
+    }, q ? 250 : 0)
+    return () => { on = false; window.clearTimeout(t) }
+  }, [q, appId, block, col.title, sourceId])
+  const pick = (k: string | null) => onDone(k === current ? undefined : { v: k })
+  const row = (k: string | null, label: string) => (
+    <button key={k ?? ''} type="button" className={'te-row' + (k === current ? ' on' : '') + (k === null ? ' none' : '')} aria-pressed={k === current} onClick={() => pick(k)}>
+      <span>{label}</span>{k === current && <b aria-hidden="true">✓</b>}
+    </button>
+  )
+  return (
+    <Sheet className="touch-ed" title={title} onClose={() => onDone()} footer={<button type="button" onClick={() => onDone()}>Cancel</button>}>
+      {!block ? <p className="hint">Links can be changed in the finished app and in Preview.</p> : (
+        <>
+          <input ref={box} type="search" className="te-find" placeholder="Search" aria-label="Search" value={q} onChange={(e) => setQ(e.target.value)} />
+          <div className="te-rows">
+            {!q && row(null, 'Empty')}
+            {got?.options.map((o) => row(o.key, o.title || `Record ${o.key}`))}
+          </div>
+          <p className="hint" role="status">{err || (!got ? 'Looking…' : !got.options.length ? (q ? 'Nothing matches.' : 'No records to choose from.') : got.more ? 'There are more: type to narrow them down.' : '')}</p>
+        </>
+      )}
+    </Sheet>
+  )
+}
+
+/**
+ * Changes one value with a finger. It opens the right sheet for the field: big choices, a number with - and +, a date with quick
+ * days, text, pictures or a linked record. A tick box has no sheet: it is ticked (or unticked) as soon as this is shown. `onCommit`
+ * gets exactly what CellEditor would give, and only when the value changed; `onClose` always follows, also after Cancel. Show it
+ * only for a field the person may edit (`editing.can`). `title` is the field's name unless another one is given.
+ */
+export function TouchEditor({ col, value, onCommit, onClose, block, sourceId, title }: { col: ColumnMeta; value: unknown; onCommit: (v: unknown) => void; onClose: () => void; block?: Block; sourceId?: string; title?: string }) {
+  const done = useRef(false)
+  const finish = (r?: { v: unknown }) => {
+    if (done.current) return
+    done.current = true
+    if (r) onCommit(r.v)
+    onClose()
+  }
+  const check = col.uidt === 'Checkbox'
+  useEffect(() => { if (check) finish({ v: !isTicked(value) }) }, [])   // eslint-disable-line react-hooks/exhaustive-deps
+  if (check) return null
+  const name = title || col.title
+  if (col.uidt === 'SingleSelect') {
+    const now = toText(value), list = col.options ?? []
+    const options = [...list, ...(now && !list.includes(now) ? [now] : [])].map((o) => ({ value: o, label: o, color: solid(col.colors?.[o])?.bg }))
+    return <ChoiceSheet title={name} options={[...options, { value: '', label: 'Empty', color: undefined }]} value={now} onPick={(v) => finish({ v: v || null })} onClose={() => finish()} />
+  }
+  if (col.uidt === 'MultiSelect') return <TouchMulti col={col} value={value} title={name} onDone={finish} />
+  if (col.uidt === 'Attachment') return <AttachmentEditor touch={name} col={col} value={value} block={block} sourceId={sourceId} onCommit={(v) => finish({ v })} onCancel={() => finish()} />
+  if (isLinkType(col.uidt)) return <TouchLink col={col} value={value} title={name} block={block} sourceId={sourceId} onDone={finish} />
+  return <TouchBox col={col} value={value} title={name} onDone={finish} />
 }
 
 /** A list of ticked fields with "all / none" shortcuts. */

@@ -1,7 +1,10 @@
 // The value controls of a date filter, like Airtable's: "today", "one week ago", "number of days from now" (with a number box),
 // "exact date" (with a date picker), and for "is within" the past / next week, month, year, a number of days, or a calendar
 // week / month / year. Shared by the fixed filters (FilterEditor) and the filters people can change (FilterBar).
+import { useState } from 'react'
 import { DATE_MODES, WITHIN_PRESETS, dateMode, dateValue } from './filter-core'
+import { FIRST_DAYS, FIRST_PERIODS, periodLabel, spanOf, spanValue } from './touch-forms-core'
+import { Stepper } from './TouchInputs'
 
 /** "is / is before / is after …": which day to compare with. */
 export function DateValueInput({ value, onChange }: { value?: string; onChange: (v: string) => void }) {
@@ -46,5 +49,56 @@ export function WithinInput({ value, onChange, hide }: { value?: string; onChang
           onChange={(e) => onChange(`${n[1]}_${e.target.value.replace(/\D/g, '')}`)} />
       )}
     </span>
+  )
+}
+
+// ---------- the same values with a finger: tiles (the filter panel, on touch only) ----------
+function DayCount({ value, words, onChange }: { value: string; words: string; onChange: (v: string) => void }) {
+  return <div className="count-row"><Stepper value={value} name="Number of days" whole placeholder="0" aria-label="Number of days" onChange={(v) => onChange(v.replace(/\D/g, ''))} /><span>{words}</span></div>
+}
+const tile = (id: string, label: string, on: boolean, tap: () => void) =>
+  <button key={id} type="button" className={'ptile' + (on ? ' on' : '')} aria-pressed={on} onClick={tap}>{on && <b aria-hidden="true">✓</b>}<span>{label}</span></button>
+
+/** "is within" with a finger: the periods as tiles (tapped again: none), a number of days, or two dates of one's own. */
+export function PeriodTiles({ value, onChange, hide = [] }: { value: string; onChange: (v: string) => void; hide?: string[] }) {
+  const [more, setMore] = useState(false)
+  const span = spanOf(value), n = value.match(/^(past|next)_(\d*)$/)
+  const list = WITHIN_PRESETS.map((p) => p.id).filter((id) => !hide.includes(id) && !id.endsWith('_N'))
+  const all = more || (!!value && !span && !FIRST_PERIODS.includes(value))
+  const shown = all ? [...FIRST_PERIODS, ...list.filter((id) => !FIRST_PERIODS.includes(id))] : FIRST_PERIODS
+  const days = (dir: string) => tile(dir, periodLabel(`${dir}_N`), n?.[1] === dir, () => onChange(n?.[1] === dir ? '' : `${dir}_${n?.[2] || '14'}`))
+  return (
+    <div className="ptile-wrap">
+      <div className="ptile-grid">
+        {shown.map((id) => tile(id, periodLabel(id), id === value, () => onChange(id === value ? '' : id)))}
+        {all && <>{days('past')}{days('next')}</>}
+        {tile('span', 'Pick dates', !!span, () => onChange(span ? '' : spanValue('', '')))}
+      </div>
+      {n && <DayCount value={n[2]} words={n[1] === 'past' ? 'days back' : 'days ahead'} onChange={(d) => onChange(`${n[1]}_${d}`)} />}
+      {span && (
+        <div className="two-dates">
+          <label>From<input type="date" value={span.from} onChange={(e) => onChange(spanValue(e.target.value, span.to))} /></label>
+          <label>To<input type="date" value={span.to} onChange={(e) => onChange(spanValue(span.from, e.target.value))} /></label>
+        </div>
+      )}
+      {!all && <button type="button" className="ptile-more" onClick={() => setMore(true)}>More periods</button>}
+    </div>
+  )
+}
+
+/** "is / before / after …" with a finger: the usual days as tiles, a number of days, or a date. */
+export function DayTiles({ value, onChange }: { value: string; onChange: (v: string) => void }) {
+  const [more, setMore] = useState(false)
+  const { mode, days, date } = dateMode(value), exact = mode === 'exact'
+  const all = more || (!exact && !FIRST_DAYS.includes(mode))
+  const set = (id: string, d?: true) => onChange(id === mode ? '' : dateValue(id, d ? days || '7' : undefined))
+  const modes = DATE_MODES.filter((m) => !m.exact && (all || FIRST_DAYS.includes(m.id))).sort((a, b) => (FIRST_DAYS.includes(a.id) ? 0 : 1) - (FIRST_DAYS.includes(b.id) ? 0 : 1))
+  return (
+    <div className="ptile-wrap">
+      <div className="ptile-grid">{modes.map((m) => tile(m.id, m.days ? `… days ${m.id === 'days_ago' ? 'ago' : 'from now'}` : m.label.charAt(0).toUpperCase() + m.label.slice(1), m.id === mode, () => set(m.id, m.days)))}</div>
+      {(mode === 'days_ago' || mode === 'days_from_now') && <DayCount value={days ?? ''} words={mode === 'days_ago' ? 'days ago' : 'days from now'} onChange={(d) => onChange(dateValue(mode, d))} />}
+      <label className="one-date">Or a date<input type="date" value={exact && /^\d{4}-\d{2}-\d{2}$/.test(date ?? '') ? date : ''} onChange={(e) => onChange(e.target.value)} /></label>
+      {!all && <button type="button" className="ptile-more" onClick={() => setMore(true)}>More days</button>}
+    </div>
   )
 }

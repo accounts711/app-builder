@@ -6,16 +6,19 @@ import { createPortal } from 'react-dom'
 import { updateRelatedRecord } from './api'
 import { ConnContext, Thumbs, attachments, pictureItems } from './attachments'
 import { showText } from './data'
-import { CellEditor, EditCtx, editClickOf, editKind, editTip, isEditableType } from './editing'
+import { CellEditor, EditCtx, TouchEditor, editClickOf, editKind, editTip, isEditableType, isTicked } from './editing'
 import { FiltersEditor } from './FilterEditor'
 import { LINKABLE_TYPES } from './link-core'
 import { notify } from './n8n'
 import { isSlim, WAITING } from './grid-fields'
 import { getColumns, getLinked, getRecord } from './nocodb'
-import { RecordView, linkText } from './RecordView'
+import { RecordSheet, RecordView, linkText, saidValue } from './RecordView'
 import { RELATED_LIMIT, cleanPaths, isLinkCol, loadRelated, pathTables } from './related-core'
 import type { RelatedRow } from './related-core'
+import { oneTap, SAME } from './one-tap'
+import { useTouch } from './touch'
 import type { Block, ColumnMeta, EditClick, NcRecord, PopupView, RecordItem, RecordLayout, RelatedHop, RelatedSetup } from './types'
+import { saved, savedText } from './undo'
 
 /** The app's saved popup layouts, for rows and chips that open a record on top. */
 export const PopupViewsCtx = createContext<PopupView[]>([])
@@ -61,7 +64,9 @@ export function StackedRecord({ tableId, recordKey, viewId, onClose }: { tableId
   }, [tableId, recordKey, conn])
   const close = useRef(onClose)
   close.current = onClose
+  const touch = useTouch()
   useEffect(() => {
+    if (touch) return   // the panel for a finger has its own keys
     const me = {}
     layers.push(me)
     const k = (e: KeyboardEvent) => {
@@ -71,7 +76,7 @@ export function StackedRecord({ tableId, recordKey, viewId, onClose }: { tableId
     }
     window.addEventListener('keydown', k, true)
     return () => { window.removeEventListener('keydown', k, true); layers.splice(layers.indexOf(me), 1) }
-  }, [])
+  }, [touch])
   const view = viewId ? views.find((v) => v.id === viewId) : undefined
   const layout: RecordLayout | undefined = view?.layout
   const block: Block = { id: `rel-${tableId}`, type: 'grid', title: '', span: 12, tableId, connectionId: conn, config: { actions: [] } }
@@ -80,6 +85,14 @@ export function StackedRecord({ tableId, recordKey, viewId, onClose }: { tableId
   const anchor = useRef<HTMLSpanElement>(null)
   const [host, setHost] = useState<Element>()
   useLayoutEffect(() => setHost(anchor.current?.closest('.themed') ?? document.body), [])
+  if (touch) {
+    return (
+      <RelatedEditCtx.Provider value={{}}>
+        <RecordSheet className="stacked" row={state.cols && state.row} cols={state.cols} layout={layout ?? { titleField: state.cols?.find((c) => !c.pk)?.title }} block={block} onClose={onClose}
+          note={state.err ? <span className="err">{state.err}</span> : state.row ? undefined : 'Loading…'} />
+      </RelatedEditCtx.Provider>
+    )
+  }
   if (!host) return <span ref={anchor} hidden />
   return createPortal(
     <div className="modal-bg stacked" onClick={(e) => { e.stopPropagation(); onClose() }} onDoubleClick={stop} onKeyDown={stop} onPointerDown={stop}>
@@ -159,6 +172,7 @@ export function RelatedList({ it, row, cols, block, preview, click: popupClick }
   const tableId = block?.tableId
   const pk = cols.find((c) => c.pk)?.title
   const parentKey = pk ? row[pk] : undefined
+  const touch = useTouch() && !preview
   const [state, setState] = useState<{ rows: RelatedRow[]; total: number; problems: string[]; truncated: boolean; err?: string; loading: boolean }>({ rows: [], total: 0, problems: [], truncated: false, loading: true })
   const [open, setOpen] = useState<RelatedRow>()
   const [ed, setEd] = useState<{ key: string; field: string }>()
@@ -174,12 +188,20 @@ export function RelatedList({ it, row, cols, block, preview, click: popupClick }
     const fresh = shownFor.current !== which
     shownFor.current = which
     setState((s) => (fresh ? { rows: [], total: 0, problems: [], truncated: false, loading: true } : { ...s, loading: true }))
-    setEd(undefined)
+    if (fresh) setEd(undefined)   // (only the same list again: what is being typed stays)
     loadRelated(tableId, parentKey, r, { columns: columnsOf(conn), linked: (t, c, k, fields) => getLinked(t, c, k, { fields, conn, limit: 1000 }) })
-      .then((res) => on && setState({ ...res, loading: false }), (e: Error) => on && setState({ rows: [], total: 0, problems: [], truncated: false, err: e.message, loading: false }))
+      .then((res) => {
+        if (!on) return
+        setState({ ...res, loading: false })
+        // with a mouse the editor is in the row: gone with it (a finger's is a sheet, which keeps what is being typed)
+        if (!touch) setEd((e) => (e && res.rows.some((x) => `${x.tableId}|${String(x.key)}` === e.key) ? e : undefined))
+      }, (e: Error) => on && setState({ rows: [], total: 0, problems: [], truncated: false, err: e.message, loading: false }))
     return () => { on = false }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [setup, tableId, String(parentKey), conn, seen.n])
+  const [ticking, setTicking] = useState<Record<string, boolean>>({})   // for a finger: ticks shown at once, while they are being saved
+  const kept = useRef<RelatedRow>(undefined)
+  const wish = useRef(new Map<string, boolean | undefined>())   // per tick box being saved: what was tapped meanwhile (the last tap counts)
   if (!r) return null
   const fields = r.fields ?? []
   const paths = cleanPaths(r)
@@ -188,13 +210,29 @@ export function RelatedList({ it, row, cols, block, preview, click: popupClick }
   // comes from the popup's editing; the block's setting otherwise)
   const click: EditClick = popupClick ?? (block ? editClickOf(block.config, 'popup') : 'double')
   const save = async (x: RelatedRow, field: string, value: unknown) => {
-    setEd(undefined)
     try {
       const res = await updateRelatedRecord(app.appId!, { blockId: edit.blockId!, sourceId: edit.sourceId }, { itemId: it.id, parentKey, tableId: x.tableId }, x.key, { [field]: value })
-      setState((s) => ({ ...s, rows: s.rows.map((y) => (y === x ? { ...y, row: { ...y.row, ...res.row } } : y)) }))
+      const show = (now: NcRecord) => setState((s) => ({ ...s, rows: s.rows.map((y) => (y.tableId === x.tableId && y.key === x.key ? { ...y, row: { ...y.row, ...now } } : y)) }))
+      show(res.row)
+      if (touch) saved(savedText(field, saidValue(x.cols.find((c) => c.title === field), value)), res.undo, show)
     } catch (e) { notify((e as Error).message, 'error') }
   }
+  const tick = async (x: RelatedRow, field: string, on: boolean) => {
+    const id = `${x.tableId}|${String(x.key)}|${field}`
+    oneTap(undefined, SAME)
+    setTicking((t) => ({ ...t, [id]: on }))
+    if (wish.current.has(id)) { wish.current.set(id, on); return }
+    for (let now: boolean | undefined = on; now !== undefined; now = wish.current.get(id)) { wish.current.set(id, undefined); await save(x, field, now) }
+    wish.current.delete(id)
+    setTicking((t) => { const n = { ...t }; delete n[id]; return n })
+  }
   const title = r.title ?? ''
+  // the value being changed with a finger: its editor is a sheet over the list, not a box in the cell
+  // (kept while it is open, also when the list was read again without that record)
+  const idOf = (x?: RelatedRow) => x && `${x.tableId}|${String(x.key)}`
+  const found = touch && ed ? state.rows.find((x) => idOf(x) === ed.key) : undefined
+  if (found) kept.current = found
+  const edRow = found ?? (touch && ed && idOf(kept.current) === ed.key ? kept.current : undefined), edCol = edRow?.cols.find((c) => c.title === ed!.field)
   return (
     <div className="rel-list">
       {(title || r.showCount) && <div className="rel-title">{title}{r.showCount && !state.loading && <small> ({state.total})</small>}</div>}
@@ -204,7 +242,7 @@ export function RelatedList({ it, row, cols, block, preview, click: popupClick }
         : (
           <div className="rel-scroll">
             <table className="rel-table">
-              <thead><tr>{fields.map((f) => <th key={f}>{f}</th>)}</tr></thead>
+              <thead><tr>{fields.map((f) => <th key={f}>{f}</th>)}{touch && <th aria-label="Open" />}</tr></thead>
               <tbody>
                 {state.rows.map((x) => (
                   <tr key={`${x.tableId}|${String(x.key)}`} onClick={() => !ed && setOpen(x)} title="Open this record">
@@ -212,12 +250,21 @@ export function RelatedList({ it, row, cols, block, preview, click: popupClick }
                       const col = x.cols.find((c) => c.title === f)
                       const can = canEdit && !!r.editFields?.includes(f) && relatedEditable(col)
                       const v = x.row[f]
+                      if (can && touch) {
+                        const id = `${x.tableId}|${String(x.key)}|${f}`, on = ticking[id] ?? isTicked(v)
+                        return (
+                          <td key={f} className="rel-ed" onClick={(e) => e.stopPropagation()}>
+                            {col!.uidt === 'Checkbox' ? <label className="rel-tick"><input type="checkbox" checked={on} aria-label={f} onChange={() => void tick(x, f, !on)} /></label>
+                              : <button type="button" className="rel-go" data-ed={editKind(col)} aria-label={`Change ${f}`} onClick={() => setEd({ key: `${x.tableId}|${String(x.key)}`, field: f })}>{cellOf(v, col, conn) || <i>Add</i>}</button>}
+                          </td>
+                        )
+                      }
                       if (can && col!.uidt === 'Checkbox') {
                         const on = v === true || v === 1 || v === 'true'
-                        return <td key={f} className="rel-check" onClick={(e) => e.stopPropagation()}><input type="checkbox" checked={on} aria-label={f} onChange={() => save(x, f, !on)} /></td>
+                        return <td key={f} className="rel-check" onClick={(e) => e.stopPropagation()}><input type="checkbox" checked={on} aria-label={f} onChange={() => { setEd(undefined); void save(x, f, !on) }} /></td>
                       }
                       const me = ed && ed.key === `${x.tableId}|${String(x.key)}` && ed.field === f
-                      if (can && me) return <td key={f} className="editing" onClick={(e) => e.stopPropagation()}><CellEditor col={col!} value={v} onCancel={() => setEd(undefined)} onCommit={(nv) => save(x, f, nv)} /></td>
+                      if (can && me) return <td key={f} className="editing" onClick={(e) => e.stopPropagation()}><CellEditor col={col!} value={v} onCancel={() => setEd(undefined)} onCommit={(nv) => { setEd(undefined); void save(x, f, nv) }} /></td>
                       const start = (e: React.MouseEvent) => { e.stopPropagation(); setEd({ key: `${x.tableId}|${String(x.key)}`, field: f }) }
                       return (
                         <td key={f} className={can ? 'ed-cell' + (click === 'single' ? ' one' : '') : undefined} data-ed={can ? editKind(col) : undefined} title={can ? editTip(click) : undefined}
@@ -226,6 +273,7 @@ export function RelatedList({ it, row, cols, block, preview, click: popupClick }
                         </td>
                       )
                     })}
+                    {touch && <td className="row-go"><button type="button" aria-label="Open this record" onClick={(e) => { e.stopPropagation(); setOpen(x) }}>›</button></td>}
                   </tr>
                 ))}
               </tbody>
@@ -237,6 +285,7 @@ export function RelatedList({ it, row, cols, block, preview, click: popupClick }
           </div>
         )}
       {state.problems.map((p) => <p key={p} className="hint warn">{p}</p>)}
+      {edRow && edCol && <TouchEditor col={edCol} value={edRow.row[edCol.title]} onCommit={(v) => { setEd(undefined); void save(edRow, edCol.title, v) }} onClose={() => setEd(undefined)} />}
       {open && <StackedRecord tableId={open.tableId} recordKey={open.key} viewId={r.recordViewId} onClose={() => setOpen(undefined)} />}
     </div>
   )

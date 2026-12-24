@@ -31,10 +31,10 @@ export const normalise = (e) => (e.kind ? e : { ...e, kind: 'record', action: e.
 
 export const KIND_GROUPS = {
   records: ['record'],
-  signins: ['login', 'logout', 'unlock'],
+  signins: ['login', 'logout', 'unlock', 'sensitive'],
   admin: ['user', 'connection', 'app', 'storage', 'audit-export', 'passkey', 'pin', 'security'],
   automation: ['n8n', 'portal'],
-  problems: ['login-failed', 'login-blocked', 'denied', 'unlock-failed', 'unlock-ended'],
+  problems: ['login-failed', 'login-blocked', 'denied', 'unlock-failed', 'unlock-ended', 'sensitive-failed'],
 }
 
 export function createAudit({ dir, maxBytes = 10 * 1024 * 1024, keep = 4 }) {

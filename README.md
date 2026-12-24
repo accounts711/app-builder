@@ -155,6 +155,27 @@ and a PIN: people you added before are still there with their roles and apps, ma
 - Passwords are stored hashed (scrypt) in `users.json` in the data folder, next to your saved connections, so keep that
   folder on a persistent volume. Add `EDITOR_PASSWORD` before adding people so you can't lock yourself out.
 
+## Sensitive pages, sections and elements (ask for the PIN every time)
+
+For wages, takings and personal details: people who may see the page still have to **enter their own PIN each time they open it**.
+
+- **A page:** in the builder, the button in the page's header that says **🔓 No PIN** → "Ask for their PIN every time they open this page".
+- **A section** (a heading in the side bar): the same menu, or 🔐 beside the section's name. Every page in it asks, also pages added later.
+- **One element:** select it and tick **Ask for PIN** in its settings. The rest of the page works; the element shows its title and a button.
+
+It takes effect when you publish. Pages that ask have a 🔒 in the menu.
+
+- **Whose PIN:** the PIN of the person who is signed in. With Google sign-in a colleague's PIN is refused, also on a shared Google account. Without Google sign-in, floor staff use their PIN and everyone else their password or a passkey.
+- **How long:** until they leave the page, reload it, open it in another tab, lock the screen, sign out, or leave the screen alone until it times out. One PIN opens that one page.
+- **Wrong tries** count together with those on the lock screen: after 5 in a row they are signed out. Opened pages and wrong tries are in the activity log.
+- **It is the server that keeps it closed.** Before the PIN, the browser gets the page's name and nothing else: no settings, no rows, no live updates, no portal page.
+- **Who may see a page is still set with "Who can see this".** The PIN comes on top of it.
+- **Workflows:** an n8n workflow that only a sensitive part uses can't be started without the PIN either. If an open page uses the same workflow, it can.
+- **Pictures** in a sensitive table are fetched by their own long address, and someone who has kept that exact address can still open the picture while signed in.
+- **Watch out for the same table on an open page.** What an open page shows can be read there without a PIN. The builder warns you when a sensitive table is also on another page.
+- **Admins** are asked in the finished app too, but not in the builder, where they need to see what they design.
+- With no sign-in set up at all, or in the demo, there is no PIN to ask for.
+
 ## Activity log (who did what)
 
 **Settings → Activity log** shows what has happened, newest first. Filter by *Record changes*, *Sign-ins*, *Admin changes*, *Automation* or *Problems and refusals*, search for a person or any text, page back with **Show older**, and **Download CSV** for a spreadsheet (up to the latest 5,000 matching rows). Only admins can open it; the server refuses everyone else.
@@ -712,6 +733,9 @@ On the apps screen: **Export** on an app card (one app), **⬇ Export all** (eve
 - The import dialog also opens a single layout, or the server's own `apps.json` from a backup (names are not in those, so ids are matched as they are).
 - Portal pages keep their page address, allowed workflows and the n8n credentials they used, as *references*: choose which credentials on the new server to use, and enter the secret there.
 
+### Letting an AI redesign your screens
+[LAYOUT-DESIGN-GUIDE.md](LAYOUT-DESIGN-GUIDE.md) explains the export file to an AI model: what it may change, what it must keep, every element's settings, and how to design for tablets. Give the AI that guide and an exported app; import its answer as a new, unpublished copy.
+
 ### Versions of the builder
 Every saved design carries a **layout version** (currently 2). When a design is opened:
 - **Older designs** are brought up to date automatically (and repaired if an old save left something broken, such as two elements with the same id). A note at the top says what was tidied. Nothing changes on the server until you save.
@@ -919,6 +943,16 @@ clock time it says. Values are only shown this way, never saved like it, and a g
 **n8n buttons:** paste a webhook URL, name the button, done. Buttons can be a column in a grid (first or last), live in
 record popups, or on **Kanban / Gallery cards**, or be a **Button block** you drag anywhere on the page. A page button can send the rows currently shown
 in another block. Payload: `{source, test, button, block, tableId, viewId, record, triggeredAt}` (+ `page`, `rows`).
+
+### On tablets and phones (touch screens)
+
+The finished app changes by itself on a touch screen. With a mouse, and in the builder, everything is as it was.
+
+- **Taps:** buttons and rows dip when touched, a save shows that it is busy and then done, and **Undo** is offered for a few seconds after a change. (Not for pictures, linked records, or buttons that also start a workflow. If someone else has changed the record since, Undo says so and leaves it alone.) Android devices also buzz lightly; iPads and iPhones don't allow that.
+- **Lists:** taller rows. Tap a value you may change to pick a new one; tap anywhere else on the row to open the record.
+- **Records** open in a panel at the side, or from the bottom when the tablet is upright.
+- **Boards:** each card has **Move to…**. **Filters** sit behind one button. **Calendars** show dots with the day's list under them on narrow screens. **Forms** have bigger boxes and quick dates.
+- **Held upright**, the menu is a bar at the bottom with the first four pages and **All pages**, so put the pages people use most first.
 
 ### Timing out a screen that is left alone
 

@@ -2,6 +2,7 @@
 // copied for another department, with one filter value swapped everywhere on it. Free of React so it can be tested on its own.
 import { collectRefs, EXPORT_FORMAT, LAYOUT_VERSION, parseImport, stripDangerousKeys } from './portable.ts'
 import type { ExportRefs } from './portable.ts'
+import { pageSensitive } from './sensitive-core.ts'
 import type { AppLayout, Block, Page, PopupView } from './types'
 
 type Obj = Record<string, unknown>
@@ -31,7 +32,9 @@ function renamed<T>(x: T, key: string, swap: Map<string, string>): T {
 export function takePart(layout: AppLayout, pageId: string, blockId?: string): Omit<Part, 'notes'> | undefined {
   const page = layout.pages.find((p) => p.id === pageId), block = blockId ? page?.blocks.find((b) => b.id === blockId) : undefined
   if (!page || (blockId && !block)) return undefined
-  const p: Page = block ? { id: 'part', name: block.title || 'Element', blocks: [block] } : page
+  // protected by its section or page: what is taken out stays protected by itself
+  const asks = pageSensitive(layout, page)
+  const p: Page = block ? { id: 'part', name: block.title || 'Element', blocks: [asks ? { ...block, sensitive: true } : block] } : asks ? { ...page, sensitive: true } : page
   const all = layout.popupViews ?? [], views: PopupView[] = []
   const add = (from: unknown) => { for (const id of under(from, 'recordViewId')) { const v = all.find((x) => x.id === id); if (v && !views.includes(v)) { views.push(v); add(v) } } }
   add(p.blocks)

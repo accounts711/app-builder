@@ -1,4 +1,5 @@
-import { useContext, useEffect, useState } from 'react'
+import { useContext, useEffect, useLayoutEffect, useRef, useState } from 'react'
+import type { MouseEvent as Press } from 'react'
 import { copyRecord, duplicatePlan, duplicateRecord, getConnections, linkOptions, runRecordAction } from './api'
 import type { ConnInfo } from './api'
 import { bulkOnly, canPress, conditionText, holdsAll, inBulkBar, isCopy, isUpdate, OPS, rulesOf, summary, writes } from './action-core'
@@ -8,11 +9,17 @@ import { askDuplicate } from './Duplicate'
 import { autoConnect, dateColumns, dayTargets, defaultSetup, guessDays, isDuplicate, linkColumns, moneyFields, nameColumns, setupProblem, sourcesFor, whenOf } from './duplicate-core'
 import { ActionCtx, EditCtx, isEditableType } from './editing'
 import { checkN8n, notify, runAction, webhookPath } from './n8n'
+import type { ToastAction } from './n8n'
 import { getColumns, listTables } from './nocodb'
+import { oneTap } from './one-tap'
+import { promptAnswer, promptBox, promptStart } from './prompt-core'
+import { buzz, useOver, useTouch } from './touch'
 import { isLinkType } from './types'
 import type { ActionButton, Block, BlockConfig, ButtonCondition, ColumnMeta, DaysSetup, NcRecord, TableMeta } from './types'
+import { saved } from './undo'
 import { WhoPicker } from './Who'
 import './css/record.css'
+import './css/touch-kanban.css'
 
 const blankButton = (): ActionButton => ({ id: uid(), label: 'Run automation', webhook: '' })
 
@@ -27,12 +34,45 @@ const titleFor = (button: ActionButton, fits: boolean, appId: number | undefined
 
 const btnStyle = (b: ActionButton) => (b.color ? { background: b.color, borderColor: b.color, color: '#fff' } : undefined)
 
+/**
+ * Pressing a button, once. The lock is a ref: a double tap is quicker than the screen, so `disabled` alone lets the second one
+ * through. With a finger the button also says what it is doing ("Saving"), then shows a tick; a mouse keeps the plain "…".
+ * `work` may switch the busy look on and off itself (not while it waits for an answer) and returns true when there is something to tick.
+ */
+function usePress(word: string) {
+  const touch = useTouch()
+  const lock = useRef(false)
+  const [look, setLook] = useState<'busy' | 'done'>()
+  const press = async (e: Press, work: (busy: (on: boolean) => void) => Promise<boolean | void>) => {
+    e.stopPropagation()
+    if (lock.current) return
+    lock.current = true
+    const at = oneTap()
+    let ok: boolean | void = false
+    try { ok = await work((on) => setLook(on ? 'busy' : undefined)) } catch (err) { notify(String((err as Error).message), 'error') }
+    oneTap(at) // the record may have left its place, with the next one's button now under the finger
+    if (ok && touch) { setLook('done'); await new Promise((r) => setTimeout(r, 1200)) }
+    setLook(undefined)
+    lock.current = false
+  }
+  /** The label is kept (hidden) under the word, so the button stays exactly as wide as it was. */
+  const face = (label: string) => !touch ? (look ? '…' : label) : (
+    <>
+      <span className="btn-label">{label}</span>
+      {look && <span className="btn-now">{look === 'busy' ? <><i className="btn-spin" aria-hidden="true" />{word}</> : <><i className="btn-tick" aria-hidden="true">✓</i>Done</>}</span>}
+    </>
+  )
+  return { touch, press, face, busy: !!look, cls: touch && look ? ` is-${look}` : '' }
+}
+
 type LinkOption = { key: string; title: string }
 
 /** A small window to pick one record of the table a link field points at (searches as you type). */
 export function LinkPickDialog({ appId, block, field, sourceId, onPick, onCancel }: {
   appId?: number; block: Block; field: string; sourceId?: string; onPick: (o: LinkOption) => void; onCancel: () => void
 }) {
+  useOver()
+  useLayoutEffect(() => { oneTap(); return () => { oneTap() } }, [])   // a double tap must not press what opens or what lies under it
   const [q, setQ] = useState('')
   const [opts, setOpts] = useState<LinkOption[]>()
   const [more, setMore] = useState(false)
@@ -73,47 +113,44 @@ export function LinkPickDialog({ appId, block, field, sourceId, onPick, onCancel
 function DuplicateBtn({ button, block, row, disabled }: { button: ActionButton; block: Block; row: NcRecord; disabled?: boolean }) {
   const ctx = useContext(EditCtx)
   const scope = useContext(ActionCtx)
-  const [busy, setBusy] = useState(false)
+  const b = usePress('Opening')
   if (!canPress(button, ctx.role, ctx.user)) return null // the server refuses anyone else; there is no point showing it
   const fits = holdsAll(button, row)
   const title = titleFor(button, fits, ctx.appId, button.copy?.days ? 'Add extra days for this record' : 'Copy this record to other days')
   return (
     <button
-      className="action-btn"
-      disabled={busy || disabled || !fits}
+      className={'action-btn' + b.cls}
+      disabled={b.busy || disabled || !fits}
       title={title}
       style={btnStyle(button)}
-      onClick={async (e) => {
-        e.stopPropagation()
+      onClick={(e) => void b.press(e, async (setBusy) => {
         const appId = ctx.appId, blockId = scope.blockId
         if (appId == null || !blockId) { notify('This button copies the record. Use it in the finished app or in Preview.', 'error'); return }
         setBusy(true)
-        try {
-          const cols = await getColumns(block.tableId ?? '', block.connectionId)
-          const pk = cols.find((c) => c.pk)?.title
-          if (!pk) throw new Error('This table has no primary key, so its records cannot be duplicated.')
-          const problem = setupProblem(button.copy, cols)
-          if (problem) throw new Error(problem)
-          const setup = button.copy!
-          const when = whenOf(row[setup.dateField!])
-          const key = row[pk]
-          const source = scope.sourceId ? { id: scope.sourceId } : undefined
-          const plan = await duplicatePlan(appId, blockId, button, key, block.tableId, source) // what to warn about, and where the days go
-          askDuplicate({
-            name: String(row[setup.nameField!] ?? ''), nameLabel: setup.nameField!, dateLabel: setup.dateField!, day: when?.day, time: when?.time,
-            moves: (setup.moveFields ?? []).filter((f) => f !== setup.dateField && f !== setup.nameField),
-            plan,
-            create: async (copies, choices) => {
-              const res = await duplicateRecord(appId, blockId, button, key, copies, choices, block.tableId, source)
-              scope.reload?.()
-              const n = res.created
-              notify(plan.days ? `Added ${n} ${n === 1 ? 'day' : 'days'} to ${plan.days.table}.` : `Created ${n} ${n === 1 ? 'copy' : 'copies'}.`)
-            },
-          })
-        } catch (err) { notify(String((err as Error).message), 'error') }
-        setBusy(false)
-      }}
-    >{busy ? '…' : button.label}</button>
+        const cols = await getColumns(block.tableId ?? '', block.connectionId)
+        const pk = cols.find((c) => c.pk)?.title
+        if (!pk) throw new Error('This table has no primary key, so its records cannot be duplicated.')
+        const problem = setupProblem(button.copy, cols)
+        if (problem) throw new Error(problem)
+        const setup = button.copy!
+        const when = whenOf(row[setup.dateField!])
+        const key = row[pk]
+        const source = scope.sourceId ? { id: scope.sourceId } : undefined
+        const plan = await duplicatePlan(appId, blockId, button, key, block.tableId, source) // what to warn about, and where the days go
+        askDuplicate({
+          name: String(row[setup.nameField!] ?? ''), nameLabel: setup.nameField!, dateLabel: setup.dateField!, day: when?.day, time: when?.time,
+          moves: (setup.moveFields ?? []).filter((f) => f !== setup.dateField && f !== setup.nameField),
+          plan,
+          create: async (copies, choices) => {
+            const res = await duplicateRecord(appId, blockId, button, key, copies, choices, block.tableId, source)
+            scope.reload?.()
+            const n = res.created
+            buzz()
+            notify(plan.days ? `Added ${n} ${n === 1 ? 'day' : 'days'} to ${plan.days.table}.` : `Created ${n} ${n === 1 ? 'copy' : 'copies'}.`)
+          },
+        })
+      })}
+    >{b.face(button.label)}</button>
   )
 }
 
@@ -121,33 +158,51 @@ function DuplicateBtn({ button, block, row, disabled }: { button: ActionButton; 
 function CopyBtn({ button, block, row, disabled }: { button: ActionButton; block: Block; row: NcRecord; disabled?: boolean }) {
   const ctx = useContext(EditCtx)
   const scope = useContext(ActionCtx)
-  const [busy, setBusy] = useState(false)
+  const b = usePress('Saving')
   if (!canPress(button, ctx.role, ctx.user)) return null
   const fits = holdsAll(button, row)
   const title = titleFor(button, fits, ctx.appId, summary(button))
   return (
     <button
-      className="action-btn"
-      disabled={busy || disabled || !fits}
+      className={'action-btn' + b.cls}
+      disabled={b.busy || disabled || !fits}
       title={title}
       style={btnStyle(button)}
-      onClick={async (e) => {
-        e.stopPropagation()
+      onClick={(e) => void b.press(e, async (setBusy) => {
         if (ctx.appId == null || !scope.blockId) { notify('This button copies the record. Use it in the finished app or in Preview.', 'error'); return }
         if (button.confirm && !(await askConfirm(button.confirm, { ok: button.label || 'Copy' }))) return
         setBusy(true)
-        try {
-          const cols = await getColumns(block.tableId ?? '', block.connectionId)
-          const pk = cols.find((c) => c.pk)?.title
-          if (!pk) throw new Error('This table has no primary key, so its records cannot be copied.')
-          const res = await copyRecord(ctx.appId, scope.blockId, button, row[pk], block.tableId, scope.sourceId ? { id: scope.sourceId } : undefined)
-          if (scope.addRow) scope.addRow(res.row); else scope.reload?.()
-          notify('Copy made.')
-        } catch (err) { notify(String((err as Error).message), 'error') }
-        setBusy(false)
-      }}
-    >{busy ? '…' : button.label}</button>
+        const cols = await getColumns(block.tableId ?? '', block.connectionId)
+        const pk = cols.find((c) => c.pk)?.title
+        if (!pk) throw new Error('This table has no primary key, so its records cannot be copied.')
+        const res = await copyRecord(ctx.appId, scope.blockId, button, row[pk], block.tableId, scope.sourceId ? { id: scope.sourceId } : undefined)
+        if (scope.addRow) scope.addRow(res.row); else scope.reload?.()
+        notify('Copy made.')
+        buzz()
+        return true
+      })}
+    >{b.face(button.label)}</button>
   )
+}
+
+/** The question a button asks before it changes something, shaped like the field (not for link fields). Undefined = they cancelled. */
+export async function askForValue(col: ColumnMeta | undefined, label: string, title: string, now: unknown, touch: boolean): Promise<string | undefined> {
+  const t = col?.uidt
+  if (t === 'SingleSelect' && col?.options?.length) {
+    const v = await askChoice({ title, message: label, choices: [...col.options.map((o) => ({ label: o, value: o })), { label: 'Cancel', value: '\u0000cancel', cancel: true }], tiles: touch ? { now: String(now ?? '') } : undefined })
+    return v === undefined || v === '\u0000cancel' ? undefined : v
+  }
+  if (t === 'Checkbox') {
+    const v = await askChoice({ title, message: label, choices: [{ label: 'Cancel', value: 'cancel', cancel: true }, { label: 'Not ticked', value: 'false' }, { label: 'Ticked', value: 'true', primary: true }], tiles: touch ? { now: [true, 1, '1', 'true'].includes(now as string) ? 'true' : now === undefined ? '' : 'false' } : undefined })
+    return v === undefined || v === 'cancel' ? undefined : v
+  }
+  if (touch) { // the box and keyboard that suit the field
+    const v = await askText(label, promptStart(col, now), { title, ok: title || 'OK', box: promptBox(col) })
+    return v === undefined ? undefined : promptAnswer(col, v)
+  }
+  const start = now == null || typeof now === 'object' ? '' : String(now)
+  const placeholder = t === 'Date' ? 'YYYY-MM-DD' : t === 'DateTime' ? 'YYYY-MM-DD HH:MM' : undefined
+  return askText(label, start, { title, ok: title || 'OK', placeholder })
 }
 
 /**
@@ -158,7 +213,7 @@ function CopyBtn({ button, block, row, disabled }: { button: ActionButton; block
 function UpdateBtn({ button, block, row, disabled }: { button: ActionButton; block: Block; row: NcRecord; disabled?: boolean }) {
   const ctx = useContext(EditCtx)
   const scope = useContext(ActionCtx)
-  const [busy, setBusy] = useState(false)
+  const b = usePress('Saving')
   // A link field prompt opens a picker window; this holds the promise waiting for its answer.
   const [linkAsk, setLinkAsk] = useState<{ field: string; resolve: (v?: string) => void }>()
   if (!canPress(button, ctx.role, ctx.user)) return null // the server refuses anyone else; there is no point showing it
@@ -168,59 +223,48 @@ function UpdateBtn({ button, block, row, disabled }: { button: ActionButton; blo
   /** Asks the person for the prompt field's value, shaped like the field. Undefined = they cancelled. */
   const askValue = async (col: ColumnMeta | undefined): Promise<string | undefined> => {
     const p = button.prompt!
-    const label = p.label || `${p.field}?`
-    const t = col?.uidt
-    if (t === 'SingleSelect' && col?.options?.length) {
-      const v = await askChoice({ title: button.label, message: label, choices: [...col.options.map((o) => ({ label: o, value: o })), { label: 'Cancel', value: '\u0000cancel' }] })
-      return v === undefined || v === '\u0000cancel' ? undefined : v
-    }
-    if (t === 'Checkbox') {
-      const v = await askChoice({ title: button.label, message: label, choices: [{ label: 'Cancel', value: 'cancel' }, { label: 'Not ticked', value: 'false' }, { label: 'Ticked', value: 'true', primary: true }] })
-      return v === undefined || v === 'cancel' ? undefined : v
-    }
-    if (isLinkType(t)) return new Promise<string | undefined>((resolve) => setLinkAsk({ field: p.field, resolve }))
-    const current = row[p.field]
-    const start = current == null || typeof current === 'object' ? '' : String(current)
-    const placeholder = t === 'Date' ? 'YYYY-MM-DD' : t === 'DateTime' ? 'YYYY-MM-DD HH:MM' : undefined
-    return askText(label, start, { title: button.label, ok: button.label || 'OK', placeholder })
+    if (isLinkType(col?.uidt)) return new Promise<string | undefined>((resolve) => setLinkAsk({ field: p.field, resolve }))
+    return askForValue(col, p.label || `${p.field}?`, button.label, row[p.field], b.touch)
   }
 
   return (
     <>
       <button
-        className="action-btn"
-        disabled={busy || disabled || !fits}
+        className={'action-btn' + b.cls}
+        disabled={b.busy || disabled || !fits}
         title={title}
         style={btnStyle(button)}
-        onClick={async (e) => {
-          e.stopPropagation()
+        onClick={(e) => void b.press(e, async (setBusy) => {
           if (ctx.appId == null || !scope.blockId) { notify('This button changes the record. Use it in the finished app or in Preview.', 'error'); return }
           if (button.confirm && !(await askConfirm(button.confirm, { ok: button.label || 'Update' }))) return
           setBusy(true)
-          try {
-            const cols = await getColumns(block.tableId ?? '', block.connectionId)
-            const pk = cols.find((c) => c.pk)?.title
-            if (!pk) throw new Error('This table has no primary key, so its records cannot be changed.')
-            let input: string | undefined
-            if (button.prompt?.field) {
-              input = await askValue(cols.find((c) => c.title === button.prompt!.field))
-              if (input === undefined) { setBusy(false); return }
-            }
-            const key = row[pk]
-            const res = await runRecordAction(ctx.appId, scope.blockId, button, key, block.tableId, scope.sourceId ? { id: scope.sourceId } : undefined, input)
-            scope.applyRow?.(key, res.row)
-            notify(res.changed ? `${button.label || 'Updated'}: saved.` : 'Nothing to change: the record already has these values.')
-            if (button.webhook) {
-              // the record is saved either way; a failed workflow is reported, not rolled back
-              try { notify(await runAction(button, block, res.row)) } catch (err) { notify(`Saved, but the workflow did not run: ${String((err as Error).message)}`, 'error') }
-            }
-            if (button.then === 'next') scope.next?.()
-          } catch (err) { notify(String((err as Error).message), 'error') }
-          setBusy(false)
-        }}
-      >{busy ? '…' : button.label}</button>
+          const cols = await getColumns(block.tableId ?? '', block.connectionId)
+          const pk = cols.find((c) => c.pk)?.title
+          if (!pk) throw new Error('This table has no primary key, so its records cannot be changed.')
+          let input: string | undefined
+          if (button.prompt?.field) {
+            if (b.touch) setBusy(false) // nothing is being saved while it asks
+            input = await askValue(cols.find((c) => c.title === button.prompt!.field))
+            if (input === undefined) return
+            setBusy(true)
+          }
+          const key = row[pk]
+          const res = await runRecordAction(ctx.appId, scope.blockId, button, key, block.tableId, scope.sourceId ? { id: scope.sourceId } : undefined, input)
+          scope.applyRow?.(key, res.row)
+          const said = `${button.label || 'Updated'}: saved.`
+          if (res.changed && b.touch) saved(said, res.undo, (r) => scope.applyRow?.(key, r))
+          else notify(res.changed ? said : 'Nothing to change: the record already has these values.')
+          let ran = true
+          if (button.webhook) {
+            // the record is saved either way; a failed workflow is reported, not rolled back
+            try { notify(await runAction(button, block, res.row)) } catch (err) { ran = false; notify(`Saved, but the workflow did not run: ${String((err as Error).message)}`, 'error') }
+          }
+          if (button.then === 'next') scope.next?.()
+          return res.changed && ran && button.then !== 'next' // (the next record must not show this one's tick)
+        })}
+      >{b.face(button.label)}</button>
       {linkAsk && (
-        <LinkPickDialog appId={ctx.appId} block={block} field={linkAsk.field} sourceId={scope.sourceId}
+        <LinkPickDialog appId={ctx.appId} block={{ ...block, id: scope.blockId ?? block.id }} field={linkAsk.field} sourceId={scope.sourceId}
           onPick={(o) => { linkAsk.resolve(o.key); setLinkAsk(undefined) }} onCancel={() => { linkAsk.resolve(undefined); setLinkAsk(undefined) }} />
       )}
     </>
@@ -229,36 +273,44 @@ function UpdateBtn({ button, block, row, disabled }: { button: ActionButton; blo
 
 /** Runtime n8n button: asks to confirm if needed, POSTs the row to n8n, shows a toast. */
 function N8nBtn({ button, block, row, disabled }: { button: ActionButton; block: Block; row: NcRecord; disabled?: boolean }) {
-  const [busy, setBusy] = useState(false)
+  const b = usePress('Sending')
   return (
     <button
-      className="action-btn"
-      disabled={busy || disabled}
+      className={'action-btn' + b.cls}
+      disabled={b.busy || disabled}
       style={btnStyle(button)}
-      onClick={async (e) => {
-        e.stopPropagation()
+      onClick={(e) => void b.press(e, async (setBusy) => {
         if (button.confirm && !(await askConfirm(button.confirm, { ok: button.label || 'Send' }))) return
         setBusy(true)
-        try { notify(await runAction(button, block, row)) } catch (err) { notify(String((err as Error).message), 'error') }
-        setBusy(false)
-      }}
-    >{busy ? '…' : button.label}</button>
+        notify(await runAction(button, block, row))
+        buzz()
+        return true
+      })}
+    >{b.face(button.label)}</button>
   )
 }
 
+interface Toast { message: string; kind: string; id: number; action?: ToastAction }
 export function Toasts() {
-  const [t, setT] = useState<{ message: string; kind: string; id: number }[]>([])
+  const [t, setT] = useState<Toast[]>([])
   useEffect(() => {
     const on = (e: Event) => {
-      const d = (e as CustomEvent).detail as { message: string; kind: string }
+      const d = (e as CustomEvent).detail as Omit<Toast, 'id'>
       const id = Date.now() + Math.random()
-      setT((x) => [...x, { ...d, id }])
-      setTimeout(() => setT((x) => x.filter((y) => y.id !== id)), 4500)
+      // only the newest change can be undone from here: an older Undo beside it would be easy to press by mistake
+      setT((x) => [...x.filter((y) => !(d.action && y.action)), { ...d, id }])
+      setTimeout(() => setT((x) => x.filter((y) => y.id !== id)), d.action ? 6000 : 4500)
     }
-    window.addEventListener('app-toast', on)
-    return () => window.removeEventListener('app-toast', on)
+    const over = () => setT((x) => x.filter((y) => y.kind === 'error'))   // a sensitive page was closed: “Pay is now 33” goes with it
+    window.addEventListener('app-toast', on); window.addEventListener('app-visit-ended', over)
+    return () => { window.removeEventListener('app-toast', on); window.removeEventListener('app-visit-ended', over) }
   }, [])
-  return <div className="toasts">{t.map((x) => <div key={x.id} className={'toast ' + x.kind}>{x.message}</div>)}</div>
+  const press = (x: Toast) => { setT((a) => a.filter((y) => y.id !== x.id)); void x.action!.run() } // gone at once, so it is pressed once
+  return (
+    <div className="toasts" role="status" aria-live="polite">
+      {t.map((x) => <div key={x.id} className={'toast ' + x.kind + (x.action ? ' has-do' : '')}><span>{x.message}</span>{x.action && <button type="button" className="toast-do" onClick={() => press(x)}>{x.action.label}</button>}</div>)}
+    </div>
+  )
 }
 
 /** Pick which n8n instance a button calls (only shown when there is more than one). */
@@ -742,28 +794,26 @@ export function ActionsInspector({ block, sample, onChange, noBulk }: { block: B
 /** Page-level button (a block of its own): move it by dragging, size it with Width, align it inside. */
 export function PageButton({ block, getRows, pageName }: { block: Block; getRows: (id: string) => NcRecord[] | null; pageName: string }) {
   const b = block.config.button
-  const [busy, setBusy] = useState(false)
+  const p = usePress('Sending')
   const justify = block.config.align === 'center' ? 'center' : block.config.align === 'right' ? 'flex-end' : 'flex-start'
   if (!b) return <div className="empty">Set a label and webhook →</div>
   const from = block.config.sendFrom
   return (
     <div className="pb-wrap" style={{ display: 'flex', justifyContent: justify }}>
       <button
-        className="action-btn page-btn"
-        disabled={busy}
+        className={'action-btn page-btn' + p.cls}
+        disabled={p.busy}
         style={b.color ? { background: b.color, borderColor: b.color, color: '#fff' } : undefined}
-        onClick={async (e) => {
-          e.stopPropagation()
+        onClick={(e) => void p.press(e, async (setBusy) => {
           if (b.confirm && !(await askConfirm(b.confirm, { ok: b.label || 'Send' }))) return
           setBusy(true)
-          try {
-            const rows = from ? getRows(from) : undefined
-            if (rows === null) throw new Error('Nothing was sent: the list this button sends has not loaded the chosen dates yet. Try again when it has.')
-            notify(await runAction(b, block, {}, false, { page: pageName, ...(rows ? { rows } : {}) }))
-          } catch (err) { notify(String((err as Error).message), 'error') }
-          setBusy(false)
-        }}
-      >{busy ? '…' : b.label || 'Button'}</button>
+          const rows = from ? getRows(from) : undefined
+          if (rows === null) throw new Error('Nothing was sent: the list this button sends has not loaded the chosen dates yet. Try again when it has.')
+          notify(await runAction(b, block, {}, false, { page: pageName, ...(rows ? { rows } : {}) }))
+          buzz()
+          return true
+        })}
+      >{p.face(b.label || 'Button')}</button>
     </div>
   )
 }

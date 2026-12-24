@@ -15,8 +15,10 @@ export function webhookPath(input: string): string {
 
 export const n8nPrefix = (conn?: string) => '/n8n' + (conn ? `/@${conn}` : '')
 
-export function notify(message: string, kind: 'ok' | 'error' = 'ok') {
-  window.dispatchEvent(new CustomEvent('app-toast', { detail: { message, kind } }))
+/** Something to press in a message, such as Undo. */
+export interface ToastAction { label: string; run: () => void | Promise<void> }
+export function notify(message: string, kind: 'ok' | 'error' = 'ok', action?: ToastAction) {
+  window.dispatchEvent(new CustomEvent('app-toast', { detail: { message, kind, action } }))
 }
 
 export function payload(button: ActionButton, block: Block, record: NcRecord, test = false, extra: Record<string, unknown> = {}) {

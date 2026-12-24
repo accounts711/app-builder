@@ -9,6 +9,8 @@ import { extname, join, normalize, resolve, dirname } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { Readable } from 'node:stream'
 import { createStore, pollSecondsOf } from './connections.mjs'
+import { appAsks, createVisits, hookKey, lockLayout, namesHook, pageAsks, sectionKey, viewsUsed } from './visits.mjs'
+import { createUndos, landed, sameValue, tooLong } from './undo.mjs'
 import { createLive, createNocoSignature } from './live.mjs'
 import { remember } from './memo.mjs'
 import { belongsTo, findRelatedItem, linkPath, namesOnly, relatedTables } from './related.mjs'
@@ -596,10 +598,38 @@ function visibleTo(user, apps) {
   for (const a of apps) {
     if (!appOpens(user, a)) continue                       // the app's own list of people, or the apps given in Settings -> People
     const pages = a.layout.pages.filter((pg) => pageAllows(pg, user)) // a page's list can name roles and people
-    if (pages.length) out.push({ ...a, layout: { ...a.layout, pages } })
+    if (!pages.length) continue
+    const layout = { ...a.layout, pages }
+    if (pages.length < a.layout.pages.length && Array.isArray(layout.popupViews)) { // popup layouts of the pages they do not have say what is there
+      const used = viewsUsed(pages, layout.popupViews)
+      layout.popupViews = layout.popupViews.filter((v) => v && used.has(v.id))
+    }
+    if (Array.isArray(layout.sensitiveSections)) { // nor the name of a section they have no page in (a damaged list stays: it closes everything)
+      const named = new Set(pages.map((pg) => sectionKey(pg.group)))
+      layout.sensitiveSections = layout.sensitiveSections.filter((s) => named.has(sectionKey(s)))
+    }
+    out.push({ ...a, layout })
   }
   return out
 }
+const visits = createVisits()
+/** Sensitive parts as this request may see them: closed, except on the page it is visiting (`who.visit`, set once their PIN was right). */
+const lockApps = (who, apps) => apps.map((a) => ({ ...a, layout: lockLayout(a.layout, who.visit?.appId === a.rowId ? who.visit.pageId : undefined) }))
+/** Everything someone who is not an admin sees. Every rule about what they may read, change or press starts from this. */
+const seenBy = (who, apps) => lockApps(who, who.user ? visibleTo(who.user, publishedOnly(apps)) : publishedOnly(apps))
+/** Is their reading held to the tables of those pages? People: always. The older shared viewing password: once any app has a sensitive part. */
+const heldToPages = (who, apps) => !!who.user || (who.role !== 'editor' && publishedOnly(apps).some((a) => appAsks(a.layout)))
+/** The layout to send someone: no other people's names, and only the field map their charts need. */
+const forScreen = (who, layout) => (who.user ? scrubFor(trimFieldMap(layout), who.user) : trimFieldMap(layout))
+/** The token of a visit travels in a header, or in the address where a header can't be set (live updates, portal pages). */
+const visitToken = (req, url) => { const h = req.headers['x-visit'] ?? url?.searchParams.get('visit'); return typeof h === 'string' && h ? h.slice(0, 100) : undefined }
+const VISIT_OVER = { error: 'Enter your PIN again to see this page.', code: 'sensitive' }
+/** A workflow that only a sensitive part uses runs only during a visit to it. (One that no app names is as before: any staff member may call it.) */
+function hookClosed(who, apps, address) {
+  const key = hookKey(address), all = publishedOnly(apps)
+  return all.some((a) => appAsks(a.layout) && namesHook(a.layout, key) && !namesHook(lockLayout(a.layout), key)) && !seenBy(who, apps).some((a) => namesHook(a.layout, key))
+}
+
 /** NocoDB tables used by the visible pages: the only data these users may read through the proxy. */
 function tablesOf(apps) {
   const set = new Set()
@@ -786,10 +816,13 @@ function coerce(col, v) {
 /** Finds the block a request claims to edit through, in the version of the app this person is allowed to see. */
 async function findBlock(who, appId, blockId) {
   const rows = await allApps(true)
+  const has = (l) => { for (const pg of l?.pages ?? []) for (const b of pg.blocks ?? []) if (b.id === blockId && !b.locked) return b }
   let layout
   if (who.role === 'editor') { const a = rows.find((x) => x.rowId === appId); layout = a && (a.draft ?? a.layout) }
-  else if (who.user) layout = visibleTo(who.user, publishedOnly(rows)).find((x) => x.rowId === appId)?.layout
-  for (const pg of layout?.pages ?? []) for (const b of pg.blocks ?? []) if (b.id === blockId) return { block: b, app: layout.name, layout }
+  else if (who.user) layout = seenBy(who, rows).find((x) => x.rowId === appId)?.layout
+  const block = has(layout)
+  if (block) return { block, app: layout.name, layout }
+  if (who.user && has(visibleTo(who.user, publishedOnly(rows)).find((x) => x.rowId === appId)?.layout)) throw fail(403, VISIT_OVER.error)
   return undefined
 }
 
@@ -823,7 +856,8 @@ async function openLive(req, res, who, url) {
   const ip = clientIp(req)
   if ((liveStreams.get(ip) ?? 0) >= 30) return json(res, 429, { error: 'Too many live connections from this address.' })
   const keys = [...new Set(url.searchParams.getAll('w'))].slice(0, 60)
-  const visible = who.user ? watchableBy(visibleTo(who.user, publishedOnly(await allApps()))) : undefined // a signal only says "changed"
+  const apps = await allApps(), token = visitToken(req, url)
+  const visible = heldToPages(who, apps) ? watchableBy(seenBy(who, apps)) : undefined // a signal only says "changed"
   const subs = []
   for (const k of keys) {
     const i = k.indexOf('|')
@@ -851,7 +885,7 @@ async function openLive(req, res, who, url) {
   // Each heartbeat looks again: a screen that has locked, been signed out or left the studio network stops getting news.
   const beat = setInterval(() => {
     const now = identity(req)
-    if (!now || gate(req, now)) { finish(); try { res.end() } catch { /* gone */ } return }
+    if (!now || gate(req, now) || (token && !visits.get(token, now.sid ?? '', { touch: false }))) { finish(); try { res.end() } catch { /* gone */ } return }
     try { res.write(': ping\n\n') } catch { /* gone */ }
   }, 20000)
   req.on('close', finish)
@@ -915,7 +949,8 @@ async function relatedRule(found, body, rule, conn, key) {
 /** Values as the activity log keeps them: pictures and linked records by name, not as whole objects. */
 const brief = (v) => (Array.isArray(v) ? v.map(brief) : v && typeof v === 'object' ? (v.title ?? v.Title ?? v.name ?? v.Id ?? JSON.stringify(v).slice(0, 80)) : v ?? null)
 
-async function editRecord(who, body) {
+/** Who may change which record through a block: checked before every edit, and again before one is taken back. */
+async function editTarget(who, body) {
   if (!['editor', 'supervisor', 'floor'].includes(who.role)) throw fail(403, 'You cannot edit records.')
   const { appId, blockId, key, changes } = body ?? {}
   const where = body?.where === 'popup' ? 'popup' : 'grid'
@@ -931,21 +966,29 @@ async function editRecord(who, body) {
   if (!conn) throw fail(503, 'That database connection no longer exists.')
   if (!conn.writable) throw fail(403, 'Editing is switched off for this database connection. An admin can allow it in Settings.')
   if (body.related) rule = await relatedRule(found, body, rule, conn, key)
+  return { found, rule, conn }
+}
 
+/**
+ * Which fields a block allows editing: the chosen list (popup falls back to the block's list), or for older apps every editable
+ * field except columns marked read-only.
+ */
+const allowedField = (rule, f) => (Array.isArray(rule.chosen) ? rule.chosen.includes(f) : !rule.legacyLocked.has(f))
+
+async function editRecord(who, body) {
+  const { found, rule, conn } = await editTarget(who, body)
+  const { key, changes } = body
   const table = rule.tableId
   const cols = await tableColumns(conn, table)
   const pks = cols.filter((c) => c.pk)
   if (pks.length !== 1) throw fail(400, 'This table needs a single primary key column before its records can be edited.')
   const keyCol = pks[0].name
-  // Which fields this block allows editing: the chosen list (popup falls back to the block's list), or for older apps
-  // every editable field except columns marked read-only.
-  const allowedField = (f) => (Array.isArray(rule.chosen) ? rule.chosen.includes(f) : !rule.legacyLocked.has(f))
 
   const clean = {}, links = {}, pictures = {}
   for (const [field, value] of Object.entries(changes)) {
     const col = cols.find((c) => c.name === field)
     if (!col) throw fail(400, `Unknown field “${field}”.`)
-    if (col.pk || !changeable(col) || !allowedField(field)) throw fail(403, `“${field}” cannot be edited${rule.where === 'popup' ? ' in the popup' : rule.where === 'record' ? ' in the record panel' : ' here'}.`)
+    if (col.pk || !changeable(col) || !allowedField(rule, field)) throw fail(403, `“${field}” cannot be edited${rule.where === 'popup' ? ' in the popup' : rule.where === 'record' ? ' in the record panel' : ' here'}.`)
     if (rule.where === 'related' && (isLink(col) || col.uidt === 'Attachment')) throw fail(403, `“${field}” cannot be changed in a related records list.`)
     if (isLink(col)) { if (conn.type === 'postgres') throw fail(400, 'Link fields can only be set on NocoDB connections.'); links[field] = coerce(col, value) }
     else if (col.uidt === 'Attachment') { if (conn.type === 'postgres') throw fail(400, 'Pictures and files can only be added on NocoDB connections.'); pictures[field] = readAttachmentChange(value) }
@@ -966,6 +1009,45 @@ async function editRecord(who, body) {
   for (const f of [...Object.keys(clean), ...Object.keys(links)]) diff[f] = { from: brief(before?.[f]), to: brief(after?.[f]) }
   audit({ kind: 'record', action: 'edit', who: whoName(who), role: who.role, app: found.app, block: rule.label, connection: conn.name, connectionId: conn.id, table, key, changes: diff })
   live.bump(conn.id, table) // everyone looking at this table sees it now
+  const undo = Object.keys(links).length || Object.keys(pictures).length ? undefined
+    : canUndo(who, { connId: conn.id, table, keyCol, key, app: found.app, block: rule.label, sent: clean, before, after, again: async (w, fields) => { const t = await editTarget(w, body); return t.conn.id === conn.id && t.rule.tableId === table && fields.every((f) => allowedField(t.rule, f)) } })
+  return { row: after, ...(undo ? { undo } : {}) }
+}
+
+/**
+ * Undo: for two minutes, whoever made a change to ordinary values may take it back. Not for pictures and links, and not when a
+ * workflow has already acted on it. `again` checks once more that they may change those fields there.
+ */
+const undos = createUndos()
+function canUndo(who, { sent, before, after, ...rest }) {
+  if (!before || !after) return undefined
+  const changed = Object.keys(sent).filter((f) => !sameValue(before[f], after[f]))
+  // not when the record already holds something else than was sent (a colleague was quicker), or the old value is not known exactly
+  if (!changed.length || changed.some((f) => !landed(sent[f], after[f]) || tooLong(before[f]))) return undefined
+  const pick = (row) => Object.fromEntries(changed.map((f) => [f, row[f] ?? null]))
+  return undos.add({ ...rest, sid: who.sid ?? '', was: pick(before), now: pick(after) })
+}
+async function undoRecord(who, body) {
+  const late = () => fail(410, 'It is too late to undo that. Change the record by hand instead.')
+  const asked = undos.look(body?.undo, who.sid ?? '')
+  if (!asked) throw late()
+  if (!(await asked.again(who, Object.keys(asked.was)))) throw fail(403, 'Not undone: that can no longer be changed here.')
+  const u = undos.take(body.undo, who.sid ?? '') // used up only now, so of two presses at once one goes on
+  if (!u) throw late()
+  const conn = store.resolve('database', u.connId)
+  if (!conn?.writable) throw fail(403, 'Editing is switched off for this database connection. An admin can allow it in Settings.')
+  const guard = (row) => { if (Object.keys(u.now).some((f) => !sameValue(row?.[f], u.now[f]))) throw fail(409, 'Not undone: someone has changed it again since.') }
+  let after
+  if (conn.type === 'postgres') ({ after } = await pgdb.updateRecord(conn, u.table, u.keyCol, u.key, u.was, guard))
+  else {
+    const rec = `/api/v2/tables/${encodeURIComponent(u.table)}/records`, one = `${rec}/${encodeURIComponent(String(u.key))}`
+    guard(await nc(conn, one).catch(recordGone))
+    await nc(conn, rec, { method: 'PATCH', body: JSON.stringify({ [u.keyCol]: u.key, ...u.was }) })
+    after = await nc(conn, one)
+  }
+  const diff = Object.fromEntries(Object.keys(u.was).map((f) => [f, { from: brief(u.now[f]), to: brief(after?.[f]) }]))
+  audit({ kind: 'record', action: 'edit', via: 'undo', who: whoName(who), role: who.role, app: u.app, block: u.block, connection: conn.name, connectionId: conn.id, table: u.table, key: u.key, changes: diff })
+  live.bump(conn.id, u.table)
   return { row: after }
 }
 
@@ -1074,6 +1156,16 @@ async function setLink(conn, table, col, key, target) {
   }
 }
 
+/** Is there an "update" button here that asks for this field, and that this person may press? (buttonTarget looks in the same places.) */
+function buttonAsks(found, body, field, who) {
+  const { block, layout } = found, cfg = block.config ?? {}
+  const holder = block.type === 'review' || block.type === 'calendar'
+    ? ((block.type === 'review' ? cfg.review?.sources : cfg.calendar?.sources) ?? []).find((s) => s && s.id === String(body.sourceId)) : cfg
+  const view = holder?.recordViewId ? layout?.popupViews?.find((v) => v.id === holder.recordViewId) : undefined
+  const all = [...(holder?.actions ?? []), ...(view?.actions ?? [])].filter((a) => a && a.kind === 'update')
+  return all.some((a) => a.prompt?.field === field && listAllows(a.roles, who) && all.find((x) => x.id === a.id) === a)   // the first one with that id is the one that would run
+}
+
 /**
  * GET /api/records/link-options: the records a link field may point at, for picking one. Only for a field this person may edit
  * through the block (admins: any link field of the block's table). Newest 50, narrowed by ?q= on the display field.
@@ -1085,8 +1177,15 @@ async function linkOptions(who, q) {
   const found = await findBlock(who, Number(q.get('appId')), String(q.get('blockId')))
   if (!found) throw fail(404, 'That block was not found (it may have been changed or removed).')
   const body = { sourceId: q.get('sourceId') ?? undefined }
-  const rule = editRuleFor(found.block, body, 'popup')
-  if (who.role !== 'editor') {
+  let rule = editRuleFor(found.block, body, 'popup')
+  if (found.block.type === 'form') { // whoever may add records with the form may choose what its link fields point at
+    const form = found.block.config?.form, f = (form?.fields ?? []).find((x) => x && x.field === field)
+    if (!f || f.hidden) throw fail(403, `“${field}” is not part of this form.`)
+    rule = { editable: true, roles: form.roles, chosen: [field], tableId: found.block.tableId, connectionId: found.block.connectionId }
+  }
+  const inGrid = found.block.type !== 'form' && !body.sourceId ? editRuleFor(found.block, body, 'grid') : undefined   // a cell may allow fields the popup does not
+  const cell = inGrid?.editable && listAllows(inGrid.roles, who) && allowedField(inGrid, field)
+  if (who.role !== 'editor' && !cell && !(found.block.type !== 'form' && buttonAsks(found, body, field, who))) {
     if (!rule.editable || !listAllows(rule.roles, who)) throw fail(403, 'You are not allowed to edit here.')
     if (!(Array.isArray(rule.chosen) ? rule.chosen.includes(field) : !rule.legacyLocked.has(field))) throw fail(403, `“${field}” cannot be edited here.`)
   }
@@ -1251,7 +1350,9 @@ async function runRecordAction(who, body) {
   }
   if (Object.keys(diff).length) live.bump(conn.id, tableId)
   if (Object.keys(diff).length) audit({ kind: 'record', action: 'edit', via: 'button', button: btn.label, who: whoName(who), role: who.role, app: found.app, block: block.title, connection: conn.name, connectionId: conn.id, table: tableId, key, changes: diff })
-  return { row: after, changed: Object.keys(diff).length > 0 }
+  const undo = Object.keys(links).length || btn.webhook ? undefined // the button's workflow has the record by then
+    : canUndo(who, { connId: conn.id, table: tableId, keyCol, key, app: found.app, block: block.title, sent: clean, before, after, again: async (w, fields) => { const t = await buttonTarget(w, body, 'update'); return t.conn.id === conn.id && t.tableId === tableId && fields.every((f) => t.btn.prompt?.field === f || t.sets.some((s) => s.field === f)) } })
+  return { row: after, changed: Object.keys(diff).length > 0, ...(undo ? { undo } : {}) }
 }
 
 /** The separate table of extra days a button fills, checked against the database as it is now. */
@@ -1572,7 +1673,9 @@ function outsideHeaders(r) {
 async function forward(res, target, init) {
   let r
   try { r = await fetch(target, { ...init, redirect: 'manual' }) } catch (e) { return json(res, 502, { error: `Upstream unreachable: ${e.message}` }) }
-  res.writeHead(r.status, outsideHeaders(r))
+  const out = outsideHeaders(r)
+  if (res.getHeader('cache-control') === 'no-store') for (const h of ['cache-control', 'etag', 'last-modified']) delete out[h] // a sensitive page's data is kept nowhere
+  res.writeHead(r.status, out)
   if (!r.body) return res.end()
   Readable.fromWeb(r.body).pipe(res)
 }
@@ -1587,7 +1690,7 @@ async function portalLayout(who, appId, draft) {
   const a = (await allApps(who.role === 'editor')).find((x) => x.rowId === appId)
   if (!a) return null
   if (who.role === 'editor') return draft && a.draft ? a.draft : a.layout
-  return (who.user ? visibleTo(who.user, publishedOnly([a])) : publishedOnly([a]))[0]?.layout ?? null
+  return seenBy(who, [a])[0]?.layout ?? null
 }
 
 const credentialHeaders = (conn) => (conn.headerName && conn.secret ? { [conn.headerName]: conn.secret } : {})
@@ -1630,8 +1733,11 @@ async function servePortal(req, res, { draft, appId, rest }) {
   if (g?.status === 403) return note(403, 'Studio network only', g.body.error)
   if (g?.status === 401) return note(401, 'Sign in required', 'Sign in to the app, then open this page again.')
   if (g) return note(423, 'Locked', 'Unlock the app, then open this page again.')
+  const url = new URL(req.url, 'http://x')
+  who.visit = visits.get(visitToken(req, url), who.sid ?? '')
   const layout = await portalLayout(who, appId, draft)
   if (!layout) return note(404, 'Not found', 'That app is not available to you.')
+  if (layout.pages.some((x) => x.locked && x.id === rest)) return note(403, 'Enter your PIN again', 'This page is sensitive. Open it from the menu and enter your PIN.')
   const sub = rest.match(/^(?:.*\/)?webhook(?:-test)?\/(.+)$/)
   const want = sub ? normPath(sub[1]) : null
   const page = sub
@@ -1713,12 +1819,12 @@ function serveStatic(req, res, pathname) {
 // ---------- unlocking, and people's own account ----------
 const MAX_UNLOCK_TRIES = 5
 /** Does this passkey answer belong to this person, and is it good? Returns the new counter, or undefined. */
-function ownPasskey(req, account, challengeId, credential) {
+function ownPasskey(req, account, challengeId, credential, requireUV = false) {
   const ch = challenges.take(challengeId, 'login') // used up whatever happens next
   const k = (account.passkeys ?? []).find((x) => x.id === credential?.id)
   if (!ch || !k || (credential.userHandle && credential.userHandle !== account.webauthnId)) return undefined
   try {
-    const n = verifyAssertion(credential, { challenge: ch.challenge, ...rpOf(req), publicKey: k.publicKey, alg: k.alg, signCount: k.signCount })
+    const n = verifyAssertion(credential, { challenge: ch.challenge, ...rpOf(req), publicKey: k.publicKey, alg: k.alg, signCount: k.signCount, requireUV })
     users.touchPasskey(account.username, k.id, n)
     return n
   } catch { return undefined }
@@ -1728,6 +1834,76 @@ function ownPasskey(req, account, challengeId, credential) {
  * POST /api/unlock { pin } | { password } | { challengeId, credential }. The shared admin password unlocks with itself; a person
  * with their PIN, their password or one of their own passkeys. Five wrong tries in a row end the session (sign in again).
  */
+/** Without Google: is this really the person who is signed in? By PIN (floor staff), password or passkey. { method, ok }, or { error } when that way is not theirs. */
+function proveIt(req, who, b, { person = false } = {}) {
+  const a = who.account
+  if (b.challengeId !== undefined || b.credential !== undefined) {
+    if (!a) return { error: 'Use the admin password.' }
+    if (!security.get().passkeys) return { error: 'Passkeys are switched off. Use your PIN or password.' }
+    return { method: 'passkey', ok: ownPasskey(req, a, b.challengeId, b.credential, person) !== undefined }
+  }
+  if (b.pin !== undefined) {
+    if (!a?.pinHash || a.role !== 'floor') return { error: 'There is no PIN for this account. Use the password.' }
+    return { method: 'pin', ok: users.verifyPin(a.username, String(b.pin)) }
+  }
+  if (b.password === undefined) return { error: 'Enter your PIN or password.' }
+  const pw = String(b.password)
+  return { method: 'password', ok: a ? !!users.verify(a.username, pw) : who.kind === 'shared' ? !!EDITOR_PASSWORD && same(pw, EDITOR_PASSWORD) : !!VIEWER_PASSWORD && same(pw, VIEWER_PASSWORD) }
+}
+const WRONG_SECRET = { pin: 'That PIN is not right.', password: 'That password is not right.', passkey: 'That passkey was not accepted.' }
+
+/**
+ * POST /api/sensitive/open { appId, pageId, pin | password | passkey }: the person enters their own PIN to visit a sensitive page.
+ * Answers with the visit's token and the app as they see it while there. /keep: still on the page. /leave: gone from it.
+ * Wrong tries count together with those on the lock screen: five in a row and they are signed out.
+ */
+async function sensitiveRoutes(req, res, who, p) {
+  const sid = who.sid ?? ''
+  if (p === '/api/sensitive/keep') return visits.get(visitToken(req), sid) ? json(res, 200, { ok: true }) : json(res, 403, VISIT_OVER, { 'x-visit-over': '1' })
+  const b = await readObj(req)
+  if (p === '/api/sensitive/leave') { visits.close(b.visit, sid); return json(res, 200, { ok: true }) }
+  if (p !== '/api/sensitive/open') return json(res, 404, { error: 'Not found' })
+  const apps = await allApps(true), appId = Number(b.appId), pageId = String(b.pageId ?? '')
+  // the page has to be one they can see at all; for an admin it may be in the draft
+  const a = (who.role === 'editor' ? apps : seenBy({ ...who, visit: undefined }, apps)).find((x) => x.rowId === appId)
+  const has = (l) => l?.pages?.find((x) => x?.id === pageId && (x.locked || pageAsks(l, x)))
+  const page = has(a?.layout) ?? (who.role === 'editor' ? has(a?.draft) : undefined)
+  if (!page) return json(res, 404, { error: 'That page was not found, or it does not ask for a PIN any more. Load the app again.' })
+  const name = whoName(who), ip = clientIp(req), about = { who: name, role: who.role, ip, app: a.layout.name, page: page.name }
+  if (who.kind !== 'open') {
+    let method = 'pin', ok = false, error = 'That is not your PIN.'
+    if (google) {
+      const pin = String(b.pin ?? '')
+      if (!/^\d{4}$/.test(pin)) return json(res, 400, { error: 'Enter your PIN: 4 numbers.' })
+      if (pinProblem(pin)) return json(res, 401, { error, attemptsLeft: MAX_UNLOCK_TRIES - sessions.fails(sid) }) // nobody's: a key held down
+      // Only their own counts: a colleague's PIN on the same Google account is as wrong as any other, and is not told apart.
+      const r = await tryPin(req, res, who.account.email, pin, { who: name, role: who.role, check: async () => { const u = await users.byEmailPin(who.account.email, pin); return u?.username === who.account.username ? u : undefined } })
+      if (!r) return
+      ok = !!r.u
+    } else {
+      const r = proveIt(req, who, b, { person: true }) // a passkey must check the person (face, finger, code), not just that the device is there
+      if (r.error) return json(res, 400, { error: r.error })
+      method = r.method; ok = r.ok; error = WRONG_SECRET[method]
+    }
+    if (!identity(req) || sessions.isEnded(sid)) return json(res, 401, { error: 'Sign in again.', signedOut: true }) // signed out while this waited its turn
+    if (!ok) {
+      if (!google && who.account) failed('u:' + who.account.username) // slows password guessing for that account
+      const n = sessions.fail(sid)
+      const last = n >= MAX_UNLOCK_TRIES
+      audit({ kind: 'sensitive-failed', action: last ? 'ended' : 'wrong', method, ...about })
+      if (!last) return json(res, 401, { error, attemptsLeft: MAX_UNLOCK_TRIES - n })
+      sessions.end(sid); visits.closeAll(sid)
+      return json(res, 401, { error: 'Too many wrong tries. Sign in again.', signedOut: true }, { 'set-cookie': cookieHeader(req, '', 0) })
+    }
+    if (lockState(who) !== 'ok') return json(res, 423, { error: 'Locked', locked: true }) // locked while this waited: the right PIN here must not unlock it
+    sessions.unlock(sid) // the wrong tries before it are forgotten, and it counts as using the screen
+    audit({ kind: 'sensitive', action: 'open', method, ...about })
+  }
+  const visit = visits.open(sid, appId, pageId)
+  const seen = who.role === 'editor' ? undefined : seenBy({ ...who, visit: { appId, pageId } }, apps).find((x) => x.rowId === appId)?.layout
+  return json(res, 200, { visit, ...(seen ? { layout: forScreen(who, seen) } : {}) }, { 'cache-control': 'no-store' })
+}
+
 async function unlock(req, res, who) {
   if (who.kind === 'open') return json(res, 200, { ok: true })
   // The limit here is this screen's own 5 tries (then it is signed out). The address and account limits are not checked: on
@@ -1735,21 +1911,9 @@ async function unlock(req, res, who) {
   const ip = clientIp(req), a = who.account, ukey = a ? 'u:' + a.username : undefined
   const b = await readObj(req)
   if (google) return unlockWithPin(req, res, who, String(b.pin ?? ''))
-  let method, ok = false
-  if (b.challengeId !== undefined || b.credential !== undefined) {
-    method = 'passkey'
-    if (!a) return json(res, 400, { error: 'Unlock with the admin password.' })
-    if (!security.get().passkeys) return json(res, 400, { error: 'Passkeys are switched off. Use your PIN or password.' })
-    ok = ownPasskey(req, a, b.challengeId, b.credential) !== undefined
-  } else if (b.pin !== undefined) {
-    method = 'pin'
-    if (!a?.pinHash || a.role !== 'floor') return json(res, 400, { error: 'There is no PIN for this account. Use the password.' })
-    ok = users.verifyPin(a.username, String(b.pin))
-  } else if (b.password !== undefined) {
-    method = 'password'
-    const pw = String(b.password)
-    ok = a ? !!users.verify(a.username, pw) : who.kind === 'shared' ? !!EDITOR_PASSWORD && same(pw, EDITOR_PASSWORD) : !!VIEWER_PASSWORD && same(pw, VIEWER_PASSWORD)
-  } else return json(res, 400, { error: 'Enter your PIN or password.' })
+  const r = proveIt(req, who, b)
+  if (r.error) return json(res, 400, { error: r.error })
+  const { method, ok } = r
 
   const name = whoName(who)
   if (ok) {
@@ -1765,8 +1929,7 @@ async function unlock(req, res, who) {
     return json(res, 401, { error: 'Too many wrong tries. Sign in again.', signedOut: true }, { 'set-cookie': cookieHeader(req, '', 0) })
   }
   audit({ kind: 'unlock-failed', who: name, role: who.role, ip, method })
-  const error = { pin: 'That PIN is not right.', password: 'That password is not right.', passkey: 'That passkey was not accepted.' }[method]
-  return json(res, 401, { error, attemptsLeft: MAX_UNLOCK_TRIES - n })
+  return json(res, 401, { error: WRONG_SECRET[method], attemptsLeft: MAX_UNLOCK_TRIES - n })
 }
 
 /**
@@ -2067,12 +2230,22 @@ const server = createServer(async (req, res) => {
       // On EVERY request: the studio network (so leaving it cuts an open screen off), then the lock. Unlocking and locking
       // are the only things a locked screen may do.
       const g = gate(req, who, { lockedOk: p === '/api/unlock' || p === '/api/lock' })
+      if (g?.status === 423) visits.closeAll(who.sid) // locked by time: sensitive pages are closed too
       if (g) return json(res, g.status, g.body, g.clear ? { 'set-cookie': cookieHeader(req, '', 0) } : {})
       if (req.method !== 'GET' && req.method !== 'HEAD' && !sameOrigin(req)) return json(res, 403, { error: 'Bad origin' })
 
+      // ---- sensitive pages: a visit opened with their PIN ----
+      if (p.startsWith('/api/sensitive/') && req.method === 'POST') return await sensitiveRoutes(req, res, who, p)
+      const visit = visitToken(req, p === '/api/live' ? url : undefined)
+      if (visit && !['/api/activity', '/api/lock', '/api/unlock', '/api/session'].includes(p)) {
+        who.visit = visits.get(visit, who.sid ?? '')
+        if (!who.visit) return json(res, 403, VISIT_OVER, { 'x-visit-over': '1' })
+        res.setHeader('cache-control', 'no-store')
+      }
+
       // ---- the screen lock ----
       if (p === '/api/activity' && req.method === 'POST') { sessions.touch(who.sid); return json(res, 200, { ok: true, lockMinutes: lockMinutesOf(who) }) }
-      if (p === '/api/lock' && req.method === 'POST') { if (who.kind !== 'open') sessions.lock(who.sid); return json(res, 200, { ok: true }) }
+      if (p === '/api/lock' && req.method === 'POST') { if (who.kind !== 'open') { sessions.lock(who.sid); visits.closeAll(who.sid) } return json(res, 200, { ok: true }) }
       if (p === '/api/unlock' && req.method === 'POST') return await unlock(req, res, who)
 
       // ---- my account: name, PIN, password, passkeys (people with an account of their own) ----
@@ -2262,6 +2435,7 @@ const server = createServer(async (req, res) => {
           throw e
         }
       }
+      if (p === '/api/records/undo' && req.method === 'POST') return json(res, 200, await undoRecord(who, await readJson(req)))
       const press = { '/api/records/action': runRecordAction, '/api/records/duplicate': runDuplicate, '/api/records/duplicate/plan': duplicatePlan, '/api/records/copy': runCopy }[p]
       if (press && req.method === 'POST') {
         const body = await readJson(req)
@@ -2285,10 +2459,9 @@ const server = createServer(async (req, res) => {
         if (req.method === 'GET') {
           const apps = await allApps(role === 'editor')
           if (role === 'editor') return json(res, 200, apps)
-          if (!who.user) return json(res, 200, publishedOnly(apps).map((a) => ({ ...a, layout: trimFieldMap(a.layout) })))
           // People only learn their own name from the lists, never who else is on them or the app's own list.
-          // The charts' field map keeps only the tables their visible charts read.
-          return json(res, 200, visibleTo(who.user, publishedOnly(apps)).map((a) => ({ ...a, layout: scrubFor(trimFieldMap(a.layout), who.user) })))
+          // The charts' field map keeps only the tables their visible charts read. Sensitive parts are closed until their PIN.
+          return json(res, 200, seenBy(who, apps).map((a) => ({ ...a, layout: forScreen(who, a.layout) })))
         }
         if (req.method === 'PUT') {
           if (role !== 'editor') return json(res, 403, { error: 'Editors only' })
@@ -2315,15 +2488,19 @@ const server = createServer(async (req, res) => {
         const m = p.match(/^\/nocodb\/(?:@([\w-]+)\/)?(.*)$/)
         const conn = store.resolve('database', m[1])
         if (!conn) return json(res, 503, { error: m[1] ? 'That database connection no longer exists.' : 'No database connection yet. An editor can add one in Settings.' })
-        if (who.user) {
+        const apps = who.role === 'editor' ? [] : await allApps()
+        if (who.role !== 'editor' && heldToPages(who, apps)) {
           // Supervisors and floor staff may only read the tables used on pages they can see (plus picture downloads).
           const mt = m[2].match(/^api\/v2\/(?:meta\/)?tables\/([^/?]+)/)
           if (mt) {
-            const readable = tablesOf(visibleTo(who.user, publishedOnly(await allApps())))
+            const readable = tablesOf(seenBy(who, apps))
             if (!readable.has(`${conn.id}|${decodeURIComponent(mt[1])}`)) return json(res, 403, { error: 'You do not have access to that data.' })
             // a link field's records (popup chips, related lists): only their names when the table it leads to is not readable here.
             // Judged as NocoDB reads the path (decoded, any case); any other path with a "links" part is refused.
             const lp = linkPath(m[2])
+            // NocoDB can be asked for more of the linked records than their names (nested[Customer][fields]=...). The app never does,
+            // and the table they are in may not be readable here, so that part of a question is left out. ([nested][Customer] is read the same way.)
+            for (const k of [...url.searchParams.keys()]) if (/^[\s[\]]*nested/i.test(k)) url.searchParams.delete(k)
             if (lp.bad || (lp.mentionsLinks && !lp.links)) return json(res, 403, { error: 'Not allowed.' })
             if (lp.links && conn.type !== 'postgres') {
               if (!readable.has(`${conn.id}|${lp.links.table}`)) return json(res, 403, { error: 'You do not have access to that data.' })
@@ -2336,6 +2513,11 @@ const server = createServer(async (req, res) => {
               }
             }
           } else if (!/^(download|dltemp)\//.test(m[2])) return json(res, 403, { error: 'Not allowed.' })
+          else { // a picture of a table that sensitive parts show is not kept on the device
+            const parts = m[2].split('/').map((x) => { try { return decodeURIComponent(x) } catch { return x } })
+            const open = publishedOnly(apps), named = tablesOf(open.filter((a) => appAsks(a.layout))), free = tablesOf(open.map((a) => ({ ...a, layout: lockLayout(a.layout) })))
+            if (parts.some((t) => named.has(`${conn.id}|${t}`) && !free.has(`${conn.id}|${t}`))) res.setHeader('cache-control', 'no-store')
+          }
         }
         if (conn.type === 'postgres') return json(res, 200, await pgdb.handleApi(conn, m[2], url.searchParams))
         return forward(res, conn.url + '/' + m[2] + url.search, { method: req.method, headers: { 'xc-token': conn.secret } })
@@ -2351,6 +2533,7 @@ const server = createServer(async (req, res) => {
         const hook = sub.startsWith('/webhook/') || sub.startsWith('/webhook-test/') || sub.startsWith('/webhook-waiting/')
         if (sub === '/healthz' && req.method === 'GET') return forward(res, conn.url + sub, { method: 'GET', headers })
         if (!hook) return json(res, 403, { error: 'Only n8n webhook URLs can be called' })
+        if (who.role !== 'editor' && hookClosed(who, await allApps(), sub)) return json(res, 403, VISIT_OVER)
         const hasBody = !['GET', 'HEAD'].includes(req.method)
         if (hook) res.on('finish', () => audit({ kind: 'n8n', who: whoName(who), role, connection: conn.name, method: req.method, path: sub, status: res.statusCode }))
         return forward(res, conn.url + sub + url.search, {

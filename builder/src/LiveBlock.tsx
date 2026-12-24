@@ -27,7 +27,7 @@ import type { EditApi } from './editing'
 import { applyBar, emptyBar, FilterBar } from './FilterBar'
 import type { BarState } from './FilterBar'
 import type { HistoryCtx } from './RecordHistory'
-import { RecordView, resolveRecord } from './RecordView'
+import { RecordSheet, RecordView, resolveRecord, saidValue } from './RecordView'
 import { RelatedEditCtx } from './RelatedRecords'
 import { startLive } from './live'
 import { groupRows } from './data'
@@ -40,11 +40,14 @@ import { TimelineBlock } from './TimelineBlock'
 import { isKnownBlockType, OP_LABELS } from './types'
 import type { Block, ColumnMeta, Filter, NcRecord, PopupView } from './types'
 import { isRealDateField } from './timechart-core'
+import { useTouch } from './touch'
+import { saved, savedText } from './undo'
 import './css/daterange.css'
 
 /**
  * The record popup. `at` / `count` and the arrows step through the records the block is showing (the same list a "then go to
  * the next record" button follows). The popup's own header is small: the record layout draws the title and buttons itself.
+ * For a finger it is a panel at the side instead (RecordSheet).
  */
 function RecordModal({ row, cols, block, views, onClose, editing, history, at, count, onStep, waiting }: {
   row: NcRecord; cols: ColumnMeta[]; block: Block; views: PopupView[]; onClose: () => void; editing?: EditApi; history?: HistoryCtx
@@ -53,7 +56,9 @@ function RecordModal({ row, cols, block, views, onClose, editing, history, at, c
 }) {
   const r = resolveRecord(block, views)
   const ownClose = r.layout?.headerButtons === false   // the record layout's own sticky header has the ✕ unless it is turned off
+  const touch = useTouch()
   useEffect(() => {
+    if (touch) return   // the panel has its own keys
     const key = (e: KeyboardEvent) => {
       if ((e.target as HTMLElement | null)?.closest('input, textarea, select, [contenteditable]')) return
       if (e.key === 'Escape') onClose()
@@ -62,7 +67,8 @@ function RecordModal({ row, cols, block, views, onClose, editing, history, at, c
     }
     window.addEventListener('keydown', key)
     return () => window.removeEventListener('keydown', key)
-  }, [at, count, onClose, onStep])
+  }, [touch, at, count, onClose, onStep])
+  if (touch) return <RecordSheet row={row} cols={cols} layout={r.layout} block={waiting ? { ...r.block, config: { ...r.block.config, actions: [] } } : r.block} editing={editing} history={history} at={at} count={count} onStep={onStep} note={waiting} onClose={onClose} />
   return (
     <div className="modal-bg" onClick={(e) => { e.stopPropagation(); onClose() }}>
       <div className="modal" onClick={(e) => e.stopPropagation()}>
@@ -172,6 +178,16 @@ function KnownLiveBlock({ block, pageName, popupViews, edit, onRows, getRows, se
   const [loading, setLoading] = useState(!!block.tableId && block.type !== 'form')
   const [total, setTotal] = useState<number>()   // the server's own count for a count tile (so the row limit cannot cap it)
   const [open, setOpen] = useState<NcRecord>()
+  const follow = useRef(false)
+  /** An open record shows what the list shows, also after a colleague changed it. (With a mouse the popup stays as it was opened.) */
+  const refreshOpen = (c: ColumnMeta[], list: NcRecord[]) => {
+    const pk = c.find((x) => x.pk)?.title
+    if (pk) setOpen((o) => {
+      const now = o && list.find((x) => x[pk] === o[pk])
+      if (!now || Object.keys(now).every((k) => JSON.stringify(now[k]) === JSON.stringify(o[k]))) return o
+      return isSlim(o) ? { ...o, ...now } : wholeRow(o, now)   // (a list of only some fields leaves the others as they are)
+    })
+  }
   const [over, setOver] = useState<DropSide>()
   const dropTarget = !!edit?.dropTarget
   const sideOf = (e: React.DragEvent<HTMLElement>) => { const r = e.currentTarget.getBoundingClientRect(); return sideAt(e.clientX - r.left, e.clientY - r.top, r.width, r.height) }
@@ -228,7 +244,7 @@ function KnownLiveBlock({ block, pageName, popupViews, edit, onRows, getRows, se
         : read(),
       countTile ? countRecords(tableId, q).catch(() => undefined) : Promise.resolve(undefined), // no count route (old NocoDB, Postgres without it): the rows are counted instead
     ])
-      .then(([c, r, count]) => { if (!mine()) return; landed(); setCols(c); setRows(r); setRowsKey(qkey); setTotal(cut ? undefined : count); setErr(''); setSynced(new Date()) })
+      .then(([c, r, count]) => { if (!mine()) return; landed(); setCols(c); setRows(r); if (follow.current) refreshOpen(c, r); setRowsKey(qkey); setTotal(cut ? undefined : count); setErr(''); setSynced(new Date()) })
       .catch(async (e) => { const title = await getTableTitle(tableId, block.connectionId).catch(() => undefined); if (!mine()) return; landed(); setErr(friendlyError(e, block, title)); 
         // rows of other dates are not these ('-' = they answer no question at all, also not the one asked before)
         if (dated && heldKey.current !== qkey) { setRows([]); setTotal(undefined); setRowsKey('-') } })
@@ -249,14 +265,20 @@ function KnownLiveBlock({ block, pageName, popupViews, edit, onRows, getRows, se
 
   // Inline editing (only in the finished app and Preview, never on the builder canvas).
   const ctx = useContext(EditCtx)
+  const touch = useTouch()
+  follow.current = touch
   const keyField = cols.find((c) => c.pk)?.title
   const save = useCallback(async (row: NcRecord, field: string, value: unknown, where: 'grid' | 'popup') => {
     if (!keyField || ctx.appId == null) throw new Error('Save the app first, then open it to edit records.')
     const key = row[keyField]
     const res = await updateRecord(ctx.appId, block, key, { [field]: value }, where)
-    setRows((rs) => rs.map((r) => (r[keyField] === key ? { ...r, ...res.row } : r)))
-    setOpen((o) => (o && o[keyField] === key ? { ...o, ...res.row } : o))
-  }, [keyField, ctx.appId, block])
+    const show = (now: NcRecord) => {
+      setRows((rs) => rs.map((r) => (r[keyField] === key ? { ...r, ...now } : r)))
+      setOpen((o) => (o && o[keyField] === key ? { ...o, ...now } : o))
+    }
+    show(res.row)
+    if (touch) saved(savedText(field, saidValue(cols.find((c) => c.title === field), value)), res.undo, show)
+  }, [keyField, ctx.appId, block, cols, touch])
   const allowed = !edit && ctx.appId != null && canEditBlock(block, ctx.role, ctx.user)
   const editing = allowed ? makeEditApi(block, cols, (r, f, v) => save(r, f, v, 'grid'), 'grid') : undefined
   const popupEditing = allowed ? makeEditApi(block, cols, (r, f, v) => save(r, f, v, 'popup'), 'popup') : undefined

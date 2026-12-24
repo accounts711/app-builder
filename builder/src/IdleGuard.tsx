@@ -23,6 +23,7 @@ export function IdleGuard({ minutes }: { minutes?: number }) {
     const check = () => {
       if (out || !isIdle(last.current, Date.now(), min)) return
       out = true; setTimedOut(true); setLivePaused(true)
+      window.dispatchEvent(new Event('app-idle')) // a sensitive page closes again
     }
     for (const e of EVENTS) window.addEventListener(e, touch, { capture: true, passive: true })
     const timer = setInterval(check, Math.min(10000, Math.max(250, min * 6000))) // a few checks a minute is plenty

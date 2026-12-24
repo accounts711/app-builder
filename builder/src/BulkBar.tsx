@@ -1,12 +1,16 @@
-import { useContext, useState } from 'react'
+import { useContext, useRef, useState } from 'react'
+import { askForValue } from './Actions'
 import { bulkWarning, canPress, holds, inBulkBar } from './action-core'
 import { copyRecord, runRecordAction } from './api'
 import { askConfirm, askText } from './dialogs'
 import { ActionCtx, EditCtx } from './editing'
 import { toggled } from './kanban-core'
 import { notify, runAction } from './n8n'
+import { getColumns } from './nocodb'
+import { useTouch } from './touch'
 import type { ActionButton, Block, NcRecord } from './types'
 import './css/boards.css'
+import './css/touch-grid.css'
 
 /** The records a person has ticked, by key. Kept on screen only; it is never saved. */
 export function useSelection() {
@@ -58,6 +62,8 @@ export function BulkBar({ block, rows, selected, keyField, onClear }: {
   const ctx = useContext(EditCtx)
   const scope = useContext(ActionCtx)
   const [busy, setBusy] = useState<string>()   // id of the button that is running
+  const running = useRef(false)                // at once, so a second quick tap does not start it again
+  const touch = useTouch()
   const picked = rows.filter((r) => selected.has(r[keyField]))
   if (!picked.length) return null
   const buttons = (block.config.actions ?? []).filter((a) => inBulkBar(a) && canPress(a, ctx.role, ctx.user))
@@ -76,7 +82,9 @@ export function BulkBar({ block, rows, selected, keyField, onClear }: {
     let input: string | undefined
     if (b.kind === 'update' && b.prompt?.field) {
       // asked once, and the same answer is written to every record
-      input = await askText(`${b.prompt.label || b.prompt.field} (for ${fit.length} ${noun})`, '', { title: b.label })
+      const ask = `${b.prompt.label || b.prompt.field} (for ${fit.length} ${noun})`, field = b.prompt.field
+      const col = touch ? (await getColumns(block.tableId ?? '', block.connectionId).catch(() => [])).find((c) => c.title === field) : undefined
+      input = col ? await askForValue(col, ask, b.label, undefined, true) : await askText(ask, '', { title: b.label })
       if (input === undefined) return
     }
     setBusy(b.id)
@@ -108,8 +116,8 @@ export function BulkBar({ block, rows, selected, keyField, onClear }: {
       {buttons.length
         ? buttons.map((b) => (
           <button key={b.id} className="action-btn" disabled={!!busy} title={b.kind === 'update' || b.kind === 'copy' ? 'Runs for every selected record' : 'Sends every selected record to n8n, one at a time'}
-            style={b.color ? { background: b.color, borderColor: b.color, color: '#fff' } : undefined} onClick={() => void run(b)}>
-            {busy === b.id ? '…' : b.label}
+            style={b.color ? { background: b.color, borderColor: b.color, color: '#fff' } : undefined} onClick={() => { if (running.current) return; running.current = true; void run(b).finally(() => { running.current = false }) }}>
+            {busy === b.id ? (touch ? <><i className="tg-spin" role="status" aria-label="Working" /> {b.label}</> : '…') : b.label}
           </button>
         ))
         : <small>No buttons to run. Add one under Buttons and tick “When several are ticked”.</small>}

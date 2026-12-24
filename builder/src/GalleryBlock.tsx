@@ -8,6 +8,7 @@ import { heightPx } from './height-core'
 import { sectionOrder, toggled } from './kanban-core'
 import type { Block, ColumnMeta, NcRecord } from './types'
 import './css/boards.css'
+import './css/touch-grid.css'
 
 /**
  * Picture cards in a grid. With a group-by field the cards sit in collapsible sections, one per value, with a count. The picture

@@ -1,0 +1,208 @@
+/* A record with a finger: the panel at the side, its value rows and buttons, the record review, the lists of related records and the
+   rows behind a number, the edit history and the picture viewer. Shared sizes are in touch.css, panels in sheet.css. */
+
+/* ---- the panel ---- */
+.touch .frame .rec-sheet > .sheet-head { padding: 12px 16px; }
+.touch .frame .rec-sheet.steps .sheet-title { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }   /* read out, not shown: the record has its own heading */
+.touch .frame .rec-steps { display: flex; align-items: center; gap: 10px; flex: 1; min-width: 0; }
+.touch .frame .rec-steps button, .touch .frame .rec-sheet .sheet-x, .touch .frame .drill-sheet .sheet-x, .touch .frame .hist-sheet .sheet-x { width: 48px; height: 48px; padding: 0; border: 1px solid var(--line); border-radius: 12px; background: var(--panel); color: var(--ink); font-size: 24px; line-height: 1; display: grid; place-items: center; flex: none; }
+.touch .frame .rec-sheet .sheet-x, .touch .frame .drill-sheet .sheet-x, .touch .frame .hist-sheet .sheet-x { font-size: 18px; }
+.touch .frame .rec-steps button:disabled { opacity: .35; }
+.touch .frame .rec-steps small { color: var(--mute); font-size: 16px; white-space: nowrap; margin-left: 2px; }
+.touch.upright .frame .rec-sheet.steps { height: min(90vh, 90dvh); }   /* the same height for every record, so the arrows stay under the thumb */
+.touch .frame .sheet.stacked { box-shadow: -12px 0 44px rgba(16, 24, 40, .34); }
+.touch:not(.upright) .frame .sheet.stacked { width: min(var(--sheet-w, 480px) - 24px, 92vw); }   /* a little of the one underneath stays in sight */
+.touch .frame .rec-sheet-in { min-width: 0; }
+.touch .frame .rec-sheet-in > .hint { margin: 0 0 12px; font-size: 16px; color: var(--mute); }
+.touch .frame .rec-sheet-in .err { color: #b91c1c; }
+
+.touch .frame :is(.rec-sheet, .rv-detail) .rec-head { position: static; margin: 0 0 14px; padding: 0; border: 0; background: none; }
+.touch .frame :is(.rec-sheet, .rv-detail) .rec-head .rec-title.xl { font-size: 28px; }
+
+/* ---- the record's buttons, by the thumb ---- */
+.touch .frame .rec-sheet > .sheet-foot:not(:has(.action-btn)) { display: none; }   /* none this person may press */
+.touch .frame .rec-pinned { flex: 1; min-width: 0; display: grid; grid-template-columns: repeat(auto-fit, minmax(min(170px, 100%), 1fr)); gap: 12px; max-height: 40vh; overflow: auto; }
+.touch .frame .rec-pinned:not(:has(.action-btn)) { display: none; }
+.touch .frame :is(.rec-pinned, .rec-item.btn, .rec-actions, .rec-head-btns) .action-btn { min-height: 56px; max-width: none; margin: 0; padding: 6px 14px; border-radius: 14px; font-size: 17px; font-weight: 600; white-space: normal; line-height: 1.2; }
+.touch .frame .rec-item.btn { overflow: visible; }
+.touch .frame .rec-item.btn .action-btn { width: 100%; }
+
+/* ---- a designed layout: rows grow with what is in them ---- */
+.touch .frame .rec-canvas { align-items: stretch; }
+.touch .frame .rec-item.plain { overflow: visible; min-height: 0; }
+.touch .frame .rec-canvas.one { align-items: start; }
+.touch .frame .rec-canvas.one > .rec-item.grp { align-self: stretch; }
+.touch .frame .rec-canvas.one > .rec-item.btn { min-height: 56px; }
+.touch .frame .grp-title { font-size: 17px; }
+.touch .frame .rec-canvas.one .grp-title { height: 48px; }
+.touch .frame .rec-item.rel { overflow: visible; }
+.touch .frame .rec-grid { gap: 12px; }
+.touch .frame .rec-grid.two { grid-template-columns: repeat(auto-fit, minmax(min(230px, 100%), 1fr)) !important; }
+
+/* ---- one value: its name, the value, Change ---- */
+.touch .frame .tf { min-width: 0; overflow: visible; display: flex; flex-direction: column; }
+.touch .frame .tf > .tf-in { flex: 1; min-width: 0; min-height: 60px; box-sizing: border-box; display: flex; align-items: center; gap: 12px; }
+.touch .frame .tf-main { flex: 1; min-width: 0; }
+.touch .frame .tf dt { font-size: 14px; font-weight: 500; margin: 0 0 2px; color: var(--label-c, var(--mute)); }
+.touch .frame .tf dd { margin: 0; font-size: 17px; font-weight: 550; line-height: 1.3; white-space: pre-wrap; overflow: visible; overflow-wrap: anywhere; }
+.touch .frame .tf dd.title { font-size: 24px; font-weight: 700; }
+.touch .frame .tf dd.xl { font-size: 30px; font-weight: 700; }
+.touch .frame .tf dd.large { font-size: 20px; }
+.touch .frame .tf dd.small { font-size: 14px; }
+.touch .frame .tf:is(.k-read, .k-row, .k-check) > .tf-in { border-radius: 12px; padding: 8px 16px; background: color-mix(in srgb, var(--ink) 4%, var(--panel)); }
+.touch .frame .tf.k-row:not(.k-pics) > .tf-in { padding-right: 4px; cursor: pointer; }
+.touch .frame .tf.k-row:not(.k-pics) > .tf-in:active, .touch .frame .tf.k-check > .tf-in:active { background: color-mix(in srgb, var(--ink) 9%, var(--panel)); }
+.touch .frame .tf-go, .touch .frame .tf-go:hover { flex: none; min-height: 48px; min-width: 48px; padding: 0 12px; border: 0; background: none; color: var(--accent); font-size: 16px; font-weight: 600; }
+.touch .frame .tf-go:focus-visible, .touch .frame .tf-seg button:focus-visible { outline: 3px solid color-mix(in srgb, var(--accent) 45%, transparent); outline-offset: 0; }
+/* the owner's own box around an element stays the box: the row inside it has none */
+.touch .frame .tf:is(.filled, [class*=' fr-']) > .tf-in { background: none; padding: 0; min-height: 48px; }
+.touch .frame .tf.fr-pill { background: none; }
+.touch .frame .tf.on-fill:not(.filled, [class*=' fr-'], .k-pics, .k-segs) > .tf-in { background: rgba(255, 255, 255, .75); }
+.touch .frame .tf.k-plain > .tf-in { min-height: 0; }
+.touch .frame .tf.flash > .tf-in { animation: savedflash 1.2s ease-out; }
+
+/* a filled box is light, in dark mode too: so is everything in it */
+.touch .frame .rec-item:is(.filled, .on-fill):not(.btn) { --panel: #fff; --ink: #1d2433; --line: #dfe4ec; }
+.touch .frame .rec-item:is(.filled, .on-fill) .tf-go { color: color-mix(in srgb, var(--accent) 82%, #000); }
+
+/* tick boxes */
+.touch .frame .tf.k-check > .tf-in { cursor: pointer; }
+.touch .frame .tf.k-check input { width: 32px; height: 32px; margin: 0; flex: none; accent-color: var(--iface, var(--accent)); }
+
+/* choices side by side: one row when they all fit (--n of them, the longest needs --m), else two or three to a row */
+.touch .frame .tf.k-segs > .tf-in { flex-direction: column; align-items: stretch; gap: 6px; }
+.touch .frame .tf-seg { display: grid; --all: calc(var(--n) * (var(--m) + 5px) + 5px); grid-template-columns: repeat(auto-fit, minmax(max(var(--m), min(var(--share), (var(--all) - 100%) * 999)), 1fr)); gap: 5px; padding: 5px; border-radius: 14px; background: color-mix(in srgb, var(--ink) 7%, var(--panel)); }
+.touch .frame .tf-seg button, .touch .frame .tf-seg button:hover { min-height: 52px; min-width: 0; padding: 4px 2px; border: 0; border-radius: 10px; background: transparent; color: color-mix(in srgb, var(--ink) 75%, var(--panel)); font-size: 16px; font-weight: 600; line-height: 1.15; overflow-wrap: anywhere; }
+.touch .frame .tf-seg button[aria-pressed=true], .touch .frame .tf-seg button[aria-pressed=true]:hover { background: var(--panel); color: color-mix(in srgb, var(--iface, var(--accent)) 72%, var(--ink)); box-shadow: 0 1px 4px rgba(16, 24, 40, .22); }
+
+/* in dark mode the chosen one is lighter than the others, not darker */
+.touch .frame.dark .tf:not(.filled, .on-fill) .tf-seg button[aria-pressed=true], .touch .frame.dark .tf:not(.filled, .on-fill) .tf-seg button[aria-pressed=true]:hover { background: color-mix(in srgb, var(--ink) 24%, var(--panel)); color: var(--ink); }
+@media (prefers-color-scheme: dark) { .touch .frame:not(.light) .tf:not(.filled, .on-fill) .tf-seg button[aria-pressed=true], .touch .frame:not(.light) .tf:not(.filled, .on-fill) .tf-seg button[aria-pressed=true]:hover { background: color-mix(in srgb, var(--ink) 24%, var(--panel)); color: var(--ink); } }
+
+/* ---- pictures ---- */
+.touch .frame .tf.k-pics > .tf-in { flex-direction: column; align-items: stretch; justify-content: flex-start; background: none; padding: 0; gap: 8px; min-height: 0; }
+.touch .frame .tf.k-pics .tf-main { display: flex; flex-direction: column; min-height: 0; }
+.touch .frame .tf.k-pics dd { flex: 1; min-height: 0; }
+.touch .frame .tf.k-pics .tf-go { align-self: flex-start; border: 1px solid var(--line); border-radius: 12px; padding: 0 18px; background: var(--panel); }
+.touch .frame .attv.thumbgrid { gap: 10px; }
+.touch .frame .attv.thumbgrid img { width: 120px; height: 120px; border-radius: 12px; }
+.touch .frame .attv.hero .strip { overflow-x: auto; }
+.touch .frame .attv.hero .strip img { width: 72px; height: 72px; border-radius: 10px; flex: none; }
+.touch .frame :is(.car-prev, .car-next) { width: 48px; height: 48px; font-size: 26px; border-radius: 50%; }
+.touch .frame :is(.car-prev, .car-next):active { transform: translateY(-50%) scale(.95); }
+.touch .frame .dots span { width: 9px; height: 9px; }
+.touch .frame .attv img[role=button]:active, .touch .frame .thumbs img[role=button]:active, .touch .frame .rec-side button:active img { filter: brightness(.88); }
+.touch .frame .thumbs img { border-radius: 9px; }
+.touch .frame .thumbs .more { font-size: 15px; }
+.touch .frame .filechip, .touch .frame .filechip:hover { min-height: 48px; box-sizing: border-box; padding: 0 16px; display: inline-flex; align-items: center; font-size: 16px; border-color: var(--line); color: var(--accent); }
+.touch .frame .link-chips { gap: 8px; white-space: normal; }
+.touch .frame .link-chip { font-size: 16px; padding: 4px 14px; border-radius: 999px; }
+.touch .frame button.link-chip, .touch .frame button.link-chip:hover { min-height: 48px; padding: 0 16px; font-size: 16px; font-weight: 600; background: color-mix(in srgb, var(--accent) 10%, var(--panel)); }
+.touch .frame .rec-body-in { gap: 18px; }
+.touch .frame .rec-side { gap: 8px; padding: 0; }
+.touch .frame .rec-side-main { border-radius: 14px; }
+.touch .frame .rec-side-empty { font-size: 16px; border-radius: 14px; }
+.touch .frame .rec-side-strip { gap: 8px; }
+.touch .frame .rec-side-strip button { width: 64px; height: 64px; border-radius: 10px; font-size: 16px; }
+.touch .frame .rec-side-edit { min-height: 48px; padding: 0 14px; font-size: 16px; font-weight: 600; color: var(--accent); border-radius: 12px; }
+
+/* the viewer (drawn on the page itself, so it has a class of its own for a finger) */
+.lightbox.big { touch-action: manipulation; -webkit-tap-highlight-color: transparent; }
+.lightbox.big :is(.lb-prev, .lb-next, .lb-close), .lightbox.big :is(.lb-prev, .lb-next, .lb-close):hover { width: 60px; height: 60px; font-size: 32px; background: rgba(255, 255, 255, .2); }
+.lightbox.big .lb-close, .lightbox.big .lb-close:hover { font-size: 22px; top: calc(16px + env(safe-area-inset-top)); }
+.lightbox.big :is(.lb-prev, .lb-next) { transform: translateY(-50%); }
+.lightbox.big :is(.lb-prev, .lb-next, .lb-close):active { background: rgba(255, 255, 255, .42); }
+.lightbox.big .lb-cap { font-size: 16px; bottom: calc(20px + env(safe-area-inset-bottom)); padding: 0 16px; }
+
+/* ---- lists of records: related ones, and the rows behind a number ---- */
+.touch .frame .rel-title { font-size: 17px; }
+.touch .frame .rel-scroll { flex: none; max-height: min(60vh, 520px); border-radius: 12px; overscroll-behavior: contain; }
+.touch .frame .rel-table, .touch .frame .drill-t table { font-size: 16px; }
+.touch .frame .rel-table th, .touch .frame .drill-t th { font-size: 14px; padding: 10px 12px; z-index: 1; }
+.touch .frame .rel-table td, .touch .frame .drill-t td { height: 60px; box-sizing: border-box; padding: 4px 12px; vertical-align: middle; }
+.touch .frame .rel-table td { min-width: 84px; overflow-wrap: break-word; }   /* whole words: a narrow list slides sideways, its › stays in sight */
+.touch .frame .rel-table .thumbs { flex-wrap: nowrap; }
+.touch .frame .rel-table tbody tr:hover td, .touch .frame .drill-t tr.can:hover td { background: none; }
+.touch .frame .rel-table tbody tr:active:not(:has(td.rel-ed:active)) td, .touch .frame .drill-t tr.can:active td { background: color-mix(in srgb, var(--iface, var(--accent)) 12%, var(--panel)); }
+.touch .frame :is(.rel-table, .drill-t) td.row-go { width: 52px; min-width: 52px; padding: 4px; text-align: center; }
+.touch .frame :is(.rel-table, .drill-t) :is(td, th):last-child:is(.row-go, [aria-label]) { position: sticky; right: 0; background: var(--panel); }
+.touch .frame :is(.rel-table, .drill-t) th[aria-label]:last-child { z-index: 2; background: color-mix(in srgb, var(--ink) 5%, var(--panel)); }
+.touch .frame .row-go button, .touch .frame .row-go button:hover { width: 48px; height: 48px; padding: 0; border: 0; background: none; color: var(--mute); font-size: 26px; line-height: 1; }
+.touch .frame .rel-tick { display: grid; place-items: center; width: 56px; min-height: 52px; margin: 0 auto; }
+.touch .frame .rel-tick input { width: 30px; height: 30px; margin: 0; accent-color: var(--iface, var(--accent)); }
+.touch .frame .rel-go, .touch .frame .rel-go:hover { min-height: 48px; min-width: 64px; width: 100%; padding: 4px 14px; max-width: 280px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; text-align: left; border: 1px solid var(--line); border-radius: 12px; background: var(--panel); color: var(--ink); font-size: 16px; font-weight: 600; }
+.touch .frame .rel-go i { color: var(--mute); font-style: normal; font-weight: 500; }
+.touch .frame .rel-go:is([data-ed=select], [data-ed=date])::after { content: ' ▾'; color: var(--mute); }
+.touch .frame .rel-list .hint { font-size: 15px; margin: 10px 12px; }
+.touch .frame .drill-sheet > .sheet-body { display: flex; }
+.touch .frame .drill-in { flex: 1; min-width: 0; min-height: 0; display: flex; flex-direction: column; gap: 12px; }
+.touch .frame .drill-n { font-size: 16px; }
+.touch .frame .drill-t { overscroll-behavior: contain; flex: 0 1 auto; border-radius: 12px; }
+.touch.upright .frame .drill-sheet { height: min(86vh, 86dvh); }
+
+/* ---- edit history ---- */
+.touch .frame .hist-sheet > .sheet-body { display: flex; padding: 0; }
+.touch .frame .hist-in { flex: 1; min-width: 0; display: flex; }
+.touch .frame .hist-in .rv-hist { flex: 1; border: 0; background: none; }
+.touch .frame .hist-in .rv-hbody > header { display: none; }   /* the panel's own heading says it */
+.touch .frame .hist-in .rv-hlist { padding: 8px 20px 16px; }
+.touch.upright .frame .hist-sheet { height: min(80vh, 80dvh); }
+.touch .frame .rv-hbody > header { font-size: 17px; }
+.touch .frame .rv-hlist { overscroll-behavior: contain; }
+.touch .frame .rv-hday { font-size: 13px; }
+.touch .frame .rv-hwho { font-size: 15px; }
+.touch .frame .rv-hwho time, .touch .frame .rv-hvia { font-size: 13px; }
+.touch .frame .rv-hav { width: 34px; height: 34px; font-size: 13px; }
+.touch .frame .rv-hbub { font-size: 16px; padding: 10px 14px; }
+.touch .frame .rv-hfield { font-size: 14px; }
+.touch .frame :is(.rv-hnote, .rv-hfoot) { font-size: 14px; }
+.touch .frame .rv-holder, .touch .frame .rv-holder:hover { min-height: 48px; padding: 0 22px; font-size: 16px; color: var(--ink); }
+.touch .frame .rv-hclose { width: 48px; height: 48px; font-size: 18px; }
+
+/* ---- record review ---- */
+.touch .frame .rv { border-radius: 14px; }
+.touch:not(.upright) .frame .rv { grid-template-columns: min(var(--rv-list, 320px), 40%) minmax(0, 1fr); grid-template-rows: minmax(0, 1fr); }
+.touch .frame .rv-list { gap: 10px; }
+.touch .frame .rv-scroll, .touch .frame .rv-dmain { overscroll-behavior: contain; }
+.touch .frame .rv-scroll, .touch .frame .rv-group { gap: 8px; }
+.touch .frame .rv-ghead { font-size: 13px; padding: 8px 2px 4px; }
+.touch .frame .rv-card { min-height: 64px; box-sizing: border-box; align-items: center; gap: 12px; padding: 10px 12px; border-radius: 12px; border-left-width: 6px; }
+.touch .frame .rv-card:not(.sel):hover { border-color: var(--line); border-left-color: var(--c, var(--accent)); }
+.touch .frame .rv-card:active { background: color-mix(in srgb, var(--c, var(--accent)) 16%, var(--panel)); }
+.touch .frame .rv-thumb { width: 56px; height: 56px; border-radius: 10px; }
+.touch .frame .rv-title { font-size: 17px; }
+.touch .frame .rv-sub { font-size: 14px; }
+.touch .frame .rv-foot { font-size: 14px; }
+.touch .frame .rv-go { color: var(--mute); font-size: 26px; flex: none; }
+.touch .frame .rv .cal-key { min-height: 48px; padding: 0 12px 0 10px; font-size: 15px; }
+.touch .frame .rv-dhead { gap: 8px; margin-bottom: 14px; flex-wrap: wrap; }
+.touch .frame .rv-chip { font-size: 14px; padding: 6px 14px 6px 10px; }
+.touch .frame .rv-hbtn, .touch .frame .rv-hbtn:hover { min-height: 48px; padding: 0 16px; font-size: 16px; font-weight: 600; border-radius: 12px; }
+.touch .frame .rv-nav { gap: 7px; }
+.touch .frame .rv-nav button { width: 48px; height: 48px; padding: 0; font-size: 24px; line-height: 1; border-radius: 12px; }
+.touch .frame .rv-nav small { font-size: 16px; min-width: 0; white-space: nowrap; }
+.touch .frame .rv-dtitle { font-size: 26px; }
+.touch .frame .rv-blabel { font-size: 14px; }
+.touch .frame .rv-dmain { display: flex; flex-direction: column; padding: 14px 16px 0; }
+.touch .frame .rv-dmain > * { flex: none; }
+.touch .frame .rv-dmain::after { content: ''; flex: none; height: 16px; }
+.touch .frame .rv-dmain:has(> .rec-pinned)::after { content: none; }
+.touch .frame .rv-dmain > .rec-pinned { position: sticky; bottom: 0; z-index: 3; margin: auto -16px 0; padding: 12px 16px 14px; background: var(--panel); border-top: 1px solid var(--line); max-height: none; }
+.touch .frame .rv-dmain > :nth-last-child(2):has(+ .rec-pinned) { margin-bottom: 16px; }
+/* held upright: the list alone, a record opens from the bottom */
+.touch.upright .frame .rv { grid-template-columns: minmax(0, 1fr); grid-template-rows: minmax(0, 1fr); }
+.touch.upright .frame .rv-list { border: 0; }
+.touch.upright .frame .rv-detail { display: none; }
+.touch.upright .frame .rv-card.sel { background: var(--panel); border-color: var(--line); border-left-color: var(--c, var(--accent)); box-shadow: none; }
+.touch.upright .frame .rv-card.sel:active { background: color-mix(in srgb, var(--c, var(--accent)) 16%, var(--panel)); }
+
+/* ---- messages stay clear of the record's buttons, however many rows of them there are ---- */
+.touch .frame:has(:is(.rec-sheet, .rec-pinned) .action-btn) .toasts { top: calc(8px + env(safe-area-inset-top)); bottom: auto; }
+/* the panel fills the right side: beside it */
+.touch:not(.upright) .frame:has(.rec-sheet .action-btn) .toasts { left: 12px; transform: none; align-items: flex-start; max-width: max(200px, calc(100vw - 784px)); }
+
+/* ---- an element that is itself a button (a number that opens a page or its rows) answers the press as a whole ---- */
+.touch .frame .stat.tile.go:hover { background: none; }
+.touch .frame .block:has(.stat.tile.go:active) { background: color-mix(in srgb, var(--iface, var(--accent)) 10%, var(--panel)); }
+
+@media (prefers-reduced-motion: reduce) { .touch .frame .tf.flash > .tf-in { animation: none; } }

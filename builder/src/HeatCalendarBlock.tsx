@@ -1,4 +1,4 @@
-import { useContext, useEffect, useMemo, useState } from 'react'
+import { useContext, useEffect, useMemo, useRef, useState } from 'react'
 import { ConnContext } from './attachments'
 import { scopeSel } from './daterange-core'
 import { DateRangeCtx, useToday } from './daterange-ctx'
@@ -11,7 +11,9 @@ import { heightOf } from './height-core'
 import { startLive } from './live'
 import { getColumns, getRecords, getSignature } from './nocodb'
 import { StackedRecord } from './RelatedRecords'
+import { TapCard } from './TapCard'
 import { addDays, floorP, parseYMD, ymd } from './timechart-core'
+import { useTouch } from './touch'
 import type { Block, ColumnMeta, Filter, HeatConfig, NcRecord } from './types'
 import './css/daterange.css'
 import './css/results.css'
@@ -49,6 +51,8 @@ export function HeatCalendarBlock({ block, editor }: { block: Block; editor?: bo
   const fresh = data?.key === key
   const heat = useMemo(() => (data ? buildHeat(c, data.rows, from, to, now) : undefined), [data, c, from, to, now])
   const [open, setOpen] = useState<HeatDay>()
+  // with a finger: the first tap on a day says what pointing at it says, with a button to its records
+  const touch = useTouch() && !editor, host = useRef<HTMLDivElement>(null), [tapKey, setTap] = useState<string>()
 
   if (!ready) return <div className="empty">Pick the table, its date and the number to show in the settings →</div>
   if (data?.err && fresh) return <div className="empty err">{data.err}</div>
@@ -56,9 +60,10 @@ export function HeatCalendarBlock({ block, editor }: { block: Block; editor?: bo
   for (let t = from; t < to; t = addDays(t, 1)) if (weekends || (new Date(t).getDay() !== 0 && new Date(t).getDay() !== 6)) days.push(t)
   const cols = weekends ? 7 : 5, step = (n: number) => setMonth(new Date(m.getFullYear(), m.getMonth() + n, 1).getTime())
   const pk = data?.cols.find((x) => x.pk)?.title, one = open?.rows.length === 1 && pk ? open.rows[0][pk] : undefined
+  const tapped = touch && tapKey && fresh ? heat?.days.get(tapKey) : undefined, colon = tapped?.say.indexOf(': ') ?? 0
   const scale = c.scale === 'blueOrange' ? 'bo' : 'rg', h = heightOf(block).value
   return (
-    <div className="cal heat" onClick={(e) => { if (!editor) e.stopPropagation() }}>
+    <div className="cal heat" ref={host} onClick={(e) => { if (!editor) e.stopPropagation(); if (touch) setTap(undefined) }}>
       <div className="cal-bar">
         <div className="cal-nav">
           <button type="button" onClick={() => step(-1)} aria-label="Previous month">‹</button>
@@ -72,7 +77,7 @@ export function HeatCalendarBlock({ block, editor }: { block: Block; editor?: bo
         <>
           {cal?.legend !== false && (
             <ul className="heat-legend" aria-label="What the colours mean">
-              {heatLegend(c, heat?.sign).map((l) => <li key={l.step} title={l.detail || undefined}><i className={`${scale}${heatShade(c, l.step)}`} aria-hidden="true">{c.compare === 'fixed' ? '' : HEAT_MARK[l.step]}</i>{l.label}</li>)}
+              {heatLegend(c, heat?.sign).map((l) => <li key={l.step} title={touch ? undefined : l.detail || undefined}><i className={`${scale}${heatShade(c, l.step)}`} aria-hidden="true">{c.compare === 'fixed' ? '' : HEAT_MARK[l.step]}</i>{l.label}{touch && l.detail && <small>{l.detail}</small>}</li>)}
               <li><i className="off" aria-hidden="true" />Today, not finished</li>
             </ul>
           )}
@@ -82,11 +87,20 @@ export function HeatCalendarBlock({ block, editor }: { block: Block; editor?: bo
               const k = ymd(t), d = heat?.days.get(k), other = t < month || t >= endOfMonth, can = !!d?.rows.length && !editor
               const cls = 'heat-day' + (other ? ' other' : '') + (d?.state === 'today' ? ' today' : '') + (d?.step ? ` ${scale}${heatShade(c, d.step)}` : d?.state === 'today' && d.value != null ? ' off' : '')
               const inside = <><span className="heat-n">{new Date(t).getDate()}{d?.step && c.compare !== 'fixed' ? <em aria-hidden="true">{HEAT_MARK[d.step]}</em> : null}</span>{d?.text && <b>{d.text}</b>}{d?.sub && <small>{d.sub}</small>}{d?.state === 'today' && d.value != null && <small>so far</small>}</>
+              if (touch && d) return <button type="button" key={k} data-day={k} className={cls + (tapKey === k ? ' on' : '')} aria-label={d.say} aria-expanded={tapKey === k} onClick={(e) => { e.stopPropagation(); setTap(tapKey === k ? undefined : k) }}>{inside}</button>
               return can ? <button type="button" key={k} className={cls} title={d!.say} aria-label={d!.say} onClick={() => setOpen(d)}>{inside}</button> : <div key={k} className={cls} title={d?.say}>{inside}</div>
             })}
           </div>
           <div className="dr-note">{heatNote(c)}{data?.cut ? ' There are too many rows to read them all, so the oldest days may be missing.' : ''}</div>
         </>
+      )}
+      {tapped && (
+        <TapCard key={tapped.key} host={host} label={tapped.say} onClose={() => setTap(undefined)} at={() => host.current?.querySelector(`[data-day="${tapped.key}"]`)?.getBoundingClientRect()}
+          recordsLabel={tapped.rows.length === 1 && pk ? 'Show record' : 'Show records'} onRecords={tapped.rows.length ? () => { setTap(undefined); setOpen(tapped) } : undefined}>
+          <b className="tapcard-h">{tapped.say.slice(0, colon)}</b>
+          <p>{tapped.say.charAt(colon + 2).toUpperCase() + tapped.say.slice(colon + 3)}</p>
+          {tapped.sub && <p className="mute">{tapped.sub}</p>}
+        </TapCard>
       )}
       {open && (one !== undefined
         ? <ConnContext.Provider value={c.connectionId}><StackedRecord tableId={c.tableId!} recordKey={one} viewId={c.recordViewId} onClose={() => setOpen(undefined)} /></ConnContext.Provider>

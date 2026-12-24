@@ -1,7 +1,10 @@
 import { useEffect, useRef, useState } from 'react'
 import { linkOptions } from './api'
 import type { Block } from './types'
+import { Sheet } from './Sheet'
+import { useKeyboardRoom, useTouch } from './touch'
 import './css/forms.css'
+import './css/touch-forms.css'
 import { linkKey, linkTitle } from './form-core'
 
 interface Option { key: string; title: string }
@@ -9,13 +12,15 @@ interface Option { key: string; title: string }
 /**
  * Chooses the one record a link field points at: a search box, the matching records underneath (newest first, narrowed as you
  * type), and "none". `value` is the record's key (or the raw cell value from NocoDB); `onChange` gets the chosen key or null.
- * In a cell (`cell`) it opens straight away, Enter picks the highlighted record, Esc gives up.
+ * In a cell (`cell`) it opens straight away, Enter picks the highlighted record, Esc gives up. With a finger it is a box that opens
+ * a panel with the same search and big rows.
  */
-export function LinkPicker({ block, field, value, appId, sourceId, onChange, onCancel, cell, disabled, placeholder, id, invalid }: {
+export function LinkPicker({ block, field, value, appId, sourceId, onChange, onCancel, cell, disabled, placeholder, id, invalid, label }: {
   block: Block; field: string; value: unknown; appId?: number; sourceId?: string
   onChange: (key: string | null, title: string) => void
   onCancel?: () => void                  // Esc or clicking away without choosing (cell editors)
   cell?: boolean; disabled?: boolean; placeholder?: string; id?: string; invalid?: boolean
+  label?: string                         // the panel's title on touch (default: the field's name)
 }) {
   const current = linkKey(value)
   const [q, setQ] = useState('')
@@ -26,6 +31,8 @@ export function LinkPicker({ block, field, value, appId, sourceId, onChange, onC
   const [err, setErr] = useState('')
   const [hi, setHi] = useState(0)
   const [shownTitle, setShownTitle] = useState(linkTitle(value))
+  const touch = useTouch()
+  useKeyboardRoom(touch && open)
   const input = useRef<HTMLInputElement>(null)
   const done = useRef(false)
   // a form keeps only the key, so remember the name of the record chosen here to keep showing it
@@ -66,6 +73,22 @@ export function LinkPicker({ block, field, value, appId, sourceId, onChange, onC
     else if (e.key === 'Enter') { e.preventDefault(); if (open && !busy) choose(rows[hi] ?? null); else setOpen(true) }
   }
   const stop = (e: React.SyntheticEvent) => e.stopPropagation()
+
+  if (touch) return (
+    <div className={'lp big' + (cell ? ' celled' : '')} onClick={stop} onDoubleClick={stop}>
+      <button id={id} type="button" className={'pickbox' + (current ? '' : ' empty')} aria-haspopup="dialog" aria-invalid={invalid || undefined} disabled={disabled} onClick={() => setOpen(true)}><span>{shownTitle || placeholder || 'Choose a record…'}</span><b aria-hidden="true">▾</b></button>
+      {current && !disabled && !cell && <button type="button" className="lp-off" aria-label="Clear" onClick={() => choose(null)}>✕</button>}
+      {open && (
+        <Sheet title={label || field} className="flt-sheet tall" onClose={giveUp} footer={current ? <button type="button" onClick={() => choose(null)}>Choose none</button> : undefined}>
+          <input type="search" className="lp-find" value={q} placeholder="Search" aria-label="Search the records" autoCorrect="off" enterKeyHint="search" onChange={(e) => setQ(e.target.value)} onKeyDown={(e) => { if (e.key === 'Enter') e.currentTarget.blur() }} />
+          <div className={'lp-rows' + (busy ? ' busy' : '')} role="listbox" aria-label={label || field} aria-busy={busy}>
+            {opts.map((o) => <button key={o.key} type="button" role="option" aria-selected={o.key === current} className={'lp-row' + (o.key === current ? ' on' : '')} onClick={() => (o.key === current ? giveUp() : choose(o))}><span>{o.title || o.key}</span>{o.key === current && <b aria-hidden="true">✓</b>}</button>)}
+          </div>
+          <p className="lp-note" role="status">{busy ? (opts.length ? '' : 'Looking…') : err || (!opts.length ? (q ? 'Nothing matches.' : 'No records to choose from.') : more ? 'There are more: search to find the rest.' : '')}</p>
+        </Sheet>
+      )}
+    </div>
+  )
 
   return (
     <div className={'lp' + (cell ? ' celled' : '')} onClick={stop} onDoubleClick={stop}>

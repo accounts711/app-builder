@@ -41,9 +41,10 @@ export function solid(c?: string): Shade | undefined {
  * A soft badge: a light tint of the colour behind text in the colour. Both are mixed with the app's own panel and text colours,
  * so they stay readable in dark mode too (the browser does the mixing).
  */
-export function soft(c?: string): Shade | undefined {
+export function soft(c?: string, /** NocoDB's own colours are pale: as text on their own tint they are too faint to read across a counter */ bold = false): Shade | undefined {
   const rgb = hexToRgb(c)
   if (!rgb) return undefined
   const hex = toHex(rgb)
+  if (bold && luminance(rgb) > 0.4) return { bg: `color-mix(in srgb, ${hex} 55%, var(--panel))`, fg: `color-mix(in srgb, ${hex} 12%, var(--ink))` }
   return { bg: `color-mix(in srgb, ${hex} 18%, var(--panel))`, fg: `color-mix(in srgb, ${hex} 70%, var(--ink))` }
 }

@@ -1,0 +1,129 @@
+/* Lists, galleries and changing one value, with a finger (GridBlock, GalleryBlock, BulkBar, SourceTags, TouchEditor in editing.tsx).
+   .tgrid, .tv, .tap-row and .te-* are only drawn with a finger; the rest starts with .touch .frame, so a mouse sees no change. */
+
+/* ---- a list ---- */
+.touch .frame .tgrid { font-size: 16px; }   /* (a text size set by the owner is on the element itself and wins) */
+.touch.upright .frame .tgrid { --cell-x: 8px; }
+.touch .frame .tgrid .scroll { overscroll-behavior-x: contain; -webkit-overflow-scrolling: touch; }
+.touch .frame .tgrid .grid-search { margin-bottom: 12px; }
+.touch .frame .tgrid .grid th { height: 44px; font-size: .88em; }
+.touch .frame .tgrid .grid td { height: var(--row-h, 72px); vertical-align: middle; }
+.touch .frame .tgrid .grid tr.group-row td { height: 52px; }
+/* the row under the finger lights up, and only while it is held; not when the finger is on something of its own in the row */
+.touch .frame .tap-row { cursor: pointer; -webkit-tap-highlight-color: transparent; }
+.touch .frame .tap-row > td { transition: background-image .16s; }
+.touch .frame .tap-row:active:not(:has(.tv-cell:active, .tick-cell:active, .actions-cell:active, .thumbs:active)) > td { background-image: linear-gradient(color-mix(in srgb, var(--iface, var(--accent)) 16%, transparent), color-mix(in srgb, var(--iface, var(--accent)) 16%, transparent)) !important; }
+.touch .frame .tgrid td.chev-cell, .touch .frame .tgrid th.chev-cell { width: 48px; padding: 0 !important; text-align: center; }
+.touch .frame .tgrid td.chev-cell { position: sticky; right: 0; z-index: 1; }   /* a wide table slides under it */
+.touch .frame .tgrid td.chev-cell::before { content: ''; position: absolute; right: 100%; top: 0; bottom: 0; width: 20px; pointer-events: none; background: linear-gradient(90deg, transparent, var(--panel)); }
+.touch .frame .row-chev { width: 48px; height: 56px; padding: 0; border: 0; background: none; color: var(--mute); font-size: 26px; line-height: 1; }
+
+/* a value that can be changed: a button in the cell; a status is a chip */
+.touch .frame .tv-cell { cursor: pointer; }
+.touch .frame .tgrid .tv, .touch .frame .tgrid .tv:hover { display: flex; align-items: center; gap: 9px; width: 100%; min-width: 64px; min-height: 48px; margin: 0; padding: 4px 12px; border: 0; border-radius: 12px; font: inherit; color: inherit; text-align: left; background: color-mix(in srgb, currentColor 5%, transparent); }
+.touch .frame .tgrid .tv.chip { display: inline-flex; width: auto; min-height: 46px; padding: 0 16px; border-radius: 999px; font-weight: 600; background: color-mix(in srgb, var(--accent) 13%, var(--panel)); color: color-mix(in srgb, var(--accent) 82%, var(--ink)); }
+.touch .frame .tgrid .tv.on { box-shadow: 0 0 0 3px color-mix(in srgb, var(--iface, var(--accent)) 40%, transparent); }
+.touch .frame .tgrid .tv.busy { opacity: .65; }
+.touch .frame .tgrid .tv em { font-style: normal; font-weight: 400; opacity: .6; }
+.tv-in { min-width: 0; }
+.tv-arrow { flex: none; width: 10px; height: 6px; background: currentColor; opacity: .7; -webkit-mask: var(--chev-shape) no-repeat center / 10px 6px; mask: var(--chev-shape) no-repeat center / 10px 6px; }
+.tg-spin { display: inline-block; flex: none; width: 18px; height: 18px; border-radius: 50%; border: 2.5px solid color-mix(in srgb, currentColor 25%, transparent); border-top-color: currentColor; animation: tg-turn .8s linear infinite; vertical-align: -4px; }
+@keyframes tg-turn { to { transform: rotate(1turn) } }
+@media (prefers-reduced-motion: reduce) { .tg-spin { animation-duration: 3s; } .touch .frame .tap-row > td { transition: none; } }
+
+/* tick boxes: 48px to hit, a big box to see */
+.touch .frame .tick-tap { display: grid; place-items: center; min-width: 48px; min-height: 48px; margin: 0; cursor: pointer; border-radius: 12px; }
+.touch .frame .tick-tap:active { background: color-mix(in srgb, var(--iface, var(--accent)) 16%, transparent); }
+.touch .frame .tick-tap input { width: 26px; height: 26px; margin: 0; accent-color: var(--accent); }
+.touch .frame .tgrid :is(th, td).tick-cell { width: 52px; padding: 0 2px !important; }
+.touch .frame .tgrid th .tick-tap { min-height: 44px; }
+
+/* buttons and links in a row */
+.touch .frame .tgrid .actions-cell .action-btn { min-height: 48px; padding: 0 16px; margin: 4px 6px 4px 0; font-size: 15px; font-weight: 600; border-radius: 12px; }
+.touch .frame .tgrid a.filechip { display: inline-flex; align-items: center; min-height: 44px; padding: 0 16px; font-size: 15px; }
+.touch .frame .tgrid .tv .filechip { min-height: 34px; }
+
+/* small pictures grow to what a finger can hit; bigger ones keep the size the owner chose */
+.touch .frame .tgrid .thumbs { flex-wrap: nowrap; }
+.touch .frame .tgrid .thumbs img { box-sizing: border-box; min-width: 48px; min-height: 48px; }
+.touch .frame .tgrid td > .badge { padding: 4px 12px; }
+
+/* pages */
+.touch .frame .tgrid .pager { gap: 14px; padding-top: 14px; font-size: 16px; }
+.touch .frame .tgrid .pager button { width: 64px; min-height: 52px; padding: 0; font-size: 26px; line-height: 1; border-radius: 13px; color: var(--ink); }
+.touch .frame .tgrid .pager button:hover { background: var(--panel); border-color: var(--line); }
+
+/* group headings */
+.touch .frame :is(.tgrid, .gallery-group) .group-head { min-height: 52px; padding: 6px 10px; font-size: 16px; }
+.touch .frame :is(.tgrid, .gallery-group) .group-head:hover { background: none; }
+.touch .frame :is(.tgrid, .gallery-group) .group-head :is(.group-chev, .group-count) { font-size: 17px; }
+
+/* ---- choosing several records ---- */
+.touch .frame .bulk-head { font-size: 16px; padding: 0 0 8px; min-height: 48px; }
+.touch .frame .bulk-head label.check { min-height: 48px; padding-right: 12px; gap: 12px; }
+.touch .frame .bulk-head .linkbtn { min-height: 48px; padding: 0 16px; }
+.touch .frame .card-tick { top: 0; right: 0; display: grid; place-items: center; width: 52px; height: 52px; padding: 0; border: 0; background: none; }
+.touch .frame .card-tick input { width: 30px; height: 30px; margin: 0; accent-color: var(--accent); border-radius: 8px; box-shadow: 0 0 0 4px color-mix(in srgb, var(--panel) 85%, transparent); background: var(--panel); }
+.touch .frame .bulkbar { margin-top: 14px; gap: 10px; padding: 12px 14px; font-size: 16px; border-radius: 16px; }
+.touch .frame .bulkbar .action-btn { min-height: 54px; padding: 0 22px; margin: 0; max-width: 100%; font-size: 16px; font-weight: 600; border-radius: 13px; }
+.touch .frame .bulkbar .linkbtn { min-height: 54px; padding: 0 20px; font-weight: 600; }
+.touch .frame .bulkbar small { font-size: 14px; }
+
+/* ---- picture cards ---- */
+.touch .frame .gallery { grid-template-columns: repeat(auto-fill, minmax(min(210px, 100%), 1fr)); gap: 14px; }
+.touch.upright .frame .gallery { grid-template-columns: repeat(auto-fill, minmax(min(200px, 100%), 1fr)); }
+.touch .frame .card.g { padding: 10px; gap: 5px; border-radius: 14px; font-size: 16px; cursor: pointer; transition: transform .16s cubic-bezier(.2, 1.4, .4, 1), background-color .16s, border-color .16s; }
+.touch .frame .card.g small { font-size: 14px; }
+.touch .frame .card.g small .badge { font-size: 13px; padding: 3px 10px; }
+.touch .frame .card.g:active:not(:has(button:active, .card-tick:active, .card-actions:active, .thumbs:active)) { transform: scale(.985); transition-duration: 0s; border-color: var(--iface, var(--accent)); background: color-mix(in srgb, var(--iface, var(--accent)) 14%, var(--panel)); }
+.touch .frame .card.g .card-actions { gap: 8px; margin-top: auto; padding-top: 8px; }
+.touch .frame .card.g .card-actions .action-btn { flex: 1 1 130px; min-height: 48px; max-width: none; margin: 0; padding: 4px 10px; white-space: normal; line-height: 1.25; font-size: 15px; font-weight: 600; border-radius: 12px; }
+@media (prefers-reduced-motion: reduce) { .touch .frame .card.g:active { transform: none !important; } }
+
+.touch .frame .src-tags li { font-size: 14px; padding: 2px 12px; }
+
+/* ---- the sheets that change one value ---- */
+/* the message of the last change moves to the top: at the bottom it would lie on Cancel and Save */
+.touch .frame:has(.sheet.choose) .toasts { top: calc(16px + env(safe-area-inset-top)); bottom: auto; }
+.touch .frame .sheet.touch-ed { max-height: min(100%, 86vh, 86dvh); }
+.touch:not(.upright) .frame .sheet.touch-ed.panel { max-height: 100%; }
+.touch .frame .sheet.choose.touch-ed { width: min(var(--sheet-w, 560px), 100%); }
+.touch .frame .touch-ed .sheet-body > :is(input, textarea) { width: 100%; font-size: 20px; min-height: 60px; padding: 12px 16px; border-radius: 14px; }
+.touch .frame .touch-ed textarea { font-size: 18px; line-height: 1.45; resize: none; }
+.te-num { display: flex; gap: 12px; align-items: stretch; }
+.touch .frame .te-num input { flex: 1; min-width: 0; min-height: 76px; text-align: center; font-size: 34px; font-weight: 700; border-radius: 16px; -moz-appearance: textfield; appearance: textfield; }
+.te-num input::-webkit-inner-spin-button, .te-num input::-webkit-outer-spin-button { -webkit-appearance: none; margin: 0; }
+.touch .frame .te-step { flex: none; width: 88px; min-height: 76px; padding: 0; font-size: 34px; font-weight: 500; line-height: 1; border-radius: 16px; }
+.te-quick { display: grid; grid-template-columns: repeat(3, 1fr); gap: 10px; margin-bottom: 12px; }
+.touch .frame .te-quick button { min-height: 60px; padding: 0 6px; border-radius: 14px; font-size: 16px; font-weight: 600; }
+.touch .frame .te-quick button.on, .touch .frame .te-row.on { border-color: var(--iface, var(--accent)); background: color-mix(in srgb, var(--iface, var(--accent)) 12%, var(--panel)); }
+.te-date { display: flex; gap: 10px; }
+.touch .frame .te-date input { flex: 1; min-width: 0; min-height: 60px; font-size: 20px; padding: 8px 16px; border-radius: 14px; }
+.touch .frame .te-date button { min-height: 60px; padding: 0 20px; border-radius: 14px; font-size: 16px; font-weight: 600; }
+.te-link { display: inline-flex; align-items: center; min-height: 48px; margin-top: 8px; font-size: 16px; font-weight: 600; color: var(--accent); }
+.touch .frame .te-find { position: sticky; top: 0; z-index: 1; box-shadow: 0 0 0 12px var(--panel); }
+.te-rows { display: flex; flex-direction: column; gap: 8px; margin-top: 16px; }
+.touch .frame .te-row { display: flex; align-items: center; justify-content: space-between; gap: 10px; min-height: 58px; padding: 8px 18px; border-radius: 14px; font-size: 17px; font-weight: 600; text-align: left; overflow-wrap: anywhere; }
+.touch .frame .te-row.none { color: var(--mute); }
+.touch .frame .touch-ed :is(.te-step, .te-quick button:not(.on), .te-date button, .te-row:not(.on), .upl-btns button):hover { background: var(--panel); border-color: var(--line); }
+/* pictures in the sheet */
+.touch .frame .touch-ed .upl { gap: 14px; }
+.touch .frame .touch-ed .upl-list { gap: 12px; }
+.touch .frame .touch-ed .upl-item { width: 128px; height: 128px; border-radius: 14px; }
+.touch .frame .touch-ed .upl-item .upl-file { font-size: 14px; }
+.touch .frame .touch-ed .upl-x { top: 0; right: 0; width: 48px; height: 48px; min-height: 0; border-radius: 0 14px 0 14px; font-size: 18px; line-height: 48px; }
+.touch .frame .touch-ed .upl-x:hover { background: rgba(15, 18, 26, .65); }
+.touch .frame .touch-ed .upl-item.gone .upl-x { background: var(--accent); }
+.touch .frame .touch-ed .upl-btns { gap: 10px; }
+.touch .frame .touch-ed .upl-btns button { min-height: 56px; padding: 0 20px; border-radius: 13px; font-size: 16px; font-weight: 600; }
+.touch .frame .touch-ed :is(.upl-count, .upl-note) { font-size: 14px; }
+
+/* a phone: less air at the sides, so more of the table is seen */
+@media (max-width: 480px) {
+  .touch .frame .tgrid .pager { gap: 8px; }
+  .touch .frame .tgrid .pager button { width: 56px; }
+  .touch .frame .te-step { width: 72px; }
+  .touch.upright .frame .gallery { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; }
+  .touch .frame .card.g { padding: 8px; }
+  .touch .frame .touch-ed .upl-item { width: 104px; height: 104px; }
+}

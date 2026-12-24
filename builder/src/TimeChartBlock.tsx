@@ -18,6 +18,8 @@ import { DateRangeCtx } from './daterange-ctx'
 import { getTableTitle } from './nocodb'
 import { forgetTc, isAbort, loadSource, peekSource, publishTc, sourceSignature, sourceSpec, windowCovers } from './timechart-data'
 import type { TcSourceLoad, TcSourceSpec } from './timechart-data'
+import { TapCard } from './TapCard'
+import { useTouch } from './touch'
 import type { Block, NcRecord } from './types'
 
 export { useTcState } from './timechart-data'
@@ -393,6 +395,8 @@ function Tip({ model, keys, i, hl, dark }: { model: ChartModel; keys: string[]; 
 interface SrcData { key: string; base: string; from?: string; to?: string; rows?: NcRecord[]; truncated: boolean; total?: number; error?: string; loading: boolean; loaded: number; at: number }
 
 interface TipState { panel: string; i: number; gx: number; keys: string[]; hl?: string }
+/** What a finger tapped: the period, and the line it landed on (if it landed on one). */
+interface Tapped extends TipState { key?: string }
 
 /** A "Chart over time" on a page. The field map comes from FieldMapCtx (or the `fieldMap` prop). */
 export function TimeChartBlock({ block, fieldMap: fmProp, editor }: { block: Block; fieldMap?: FieldMap; editor?: boolean }) {
@@ -529,7 +533,8 @@ export function TimeChartBlock({ block, fieldMap: fmProp, editor }: { block: Blo
   // Day / Week / Month picked on the page stays while the dates change, unless it no longer fits them
   const fitted = useMemo(() => (view.period && !periodOptions(rangeOf(cfg, now), cfg.weekStart).find((o) => o.value === view.period)?.ok ? { ...view, period: undefined } : view), [cfg, now, view])
   const model = useMemo(() => buildChart({ cfg, fieldMap: fm, rows, truncated, now, view: fitted, names }), [cfg, fm, rows, truncated, now, fitted, names])
-  useEffect(() => { setTip(null); setRing(null); setHl(null) }, [view, table, cfgKey])   // what the tooltip pointed at may be gone
+  const touch = useTouch() && !editor, [tapped, setTapped] = useState<Tapped | null>(null)
+  useEffect(() => { setTip(null); setRing(null); setHl(null); setTapped(null) }, [view, table, cfgKey])   // what the tooltip pointed at may be gone
 
   // ----- what the inspector shows next to the settings -----
   useEffect(() => {
@@ -594,7 +599,7 @@ export function TimeChartBlock({ block, fieldMap: fmProp, editor }: { block: Blo
   const onMouseOut = (e: ReactMouseEvent) => { if ((e.target as Element).closest?.('[data-hl-kind],svg.tcs [data-sp]')) setHl(null) }
   const onFocus = (e: ReactFocusEvent) => {
     const el = e.target as Element, host = hostRef.current
-    if (!host) return
+    if (!host || (touch && !el.matches(':focus-visible'))) return       // a tap is answered by onTap; this is for a keyboard
     if (el.matches('[data-pt]')) {
       const svg = (el as SVGElement).ownerSVGElement
       if (!svg) return
@@ -653,6 +658,39 @@ export function TimeChartBlock({ block, fieldMap: fmProp, editor }: { block: Blo
     if (pt) openDrill(+(pt.dataset.i ?? 0), pt.dataset.sp)
     else if (svg) { const at = slotAt(svg, e.clientX), ks = keysOf(svg); if (at) openDrill(at.i, ks.length === 1 ? ks[0] : undefined) }
   }
+  // With a finger: a tap anywhere over a period says what pointing at it says, in a card that stays, with a button to the rows. The line
+  // within a fingertip of the tap is the one marked (and the one whose rows are listed, where the chart lists them per line).
+  const onTap = (e: ReactMouseEvent) => {
+    const t = e.target as Element, lg = t.closest('[data-hl-kind]') as HTMLElement | null, svg = t.closest('svg.tcs') as SVGSVGElement | null
+    if (lg) { const h = { sp: null, kind: lg.dataset.hlKind ?? null }; setTapped(null); setHl((o) => (sameHl(o, h) ? null : h)); return }
+    setTip(null); setRing(null); setHl(null)
+    const p = svg && slotAt(svg, e.clientX), el = t.closest('svg.tcs [data-sp]') as SVGElement | null
+    if (!svg || !p) {   // the name at the end of a line focuses that line, as a click does
+      const L = el && model.lines.length > 1 && !model.multiples ? lineOf(model, el.dataset.sp ?? '') : undefined
+      setTapped(null); if (L) setFocus(L.name)
+      return
+    }
+    let key: string | undefined, best = 28
+    for (const m of svg.querySelectorAll<SVGElement>(`[data-pt][data-i="${p.i}"]`)) {
+      const r = m.getBoundingClientRect(), d = Math.hypot(Math.max(0, r.left - e.clientX, e.clientX - r.right), Math.max(0, r.top - e.clientY, e.clientY - r.bottom))
+      if (d < best) { best = d; key = m.dataset.sp }
+    }
+    const panel = svg.dataset.panel ?? 'main', keys = keysOf(svg), k = key ?? (keys.length === 1 ? keys[0] : undefined)
+    setTapped((o) => (o && o.panel === panel && o.i === p.i && o.key === k ? null : { panel, i: p.i, gx: p.x, keys, key: k, hl: k ? lineOf(model, k)?.name : model.view.focus }))
+  }
+  const tapRing = useMemo(() => (tapped?.key ? { key: tapped.key, i: tapped.i } : null), [tapped])
+  const svgOf = (panel: string) => [...(hostRef.current?.querySelectorAll<SVGSVGElement>('svg.tcs') ?? [])].find((s) => s.dataset.panel === panel)
+  const slotX = (svg: SVGSVGElement, i: number) => { const d = svg.dataset, ml = +(d.ml ?? 0), pw = +(d.pw ?? 0), n = +(d.n ?? 1); return d.type === 'line' ? (n === 1 ? ml + pw / 2 : ml + (i * pw) / (n - 1)) : ml + (pw / n) * (i + 0.5) }
+  const stepTap = (n: -1 | 1) => setTapped((o) => { const svg = o && svgOf(o.panel); return o && svg ? { ...o, i: o.i + n, gx: slotX(svg, o.i + n) } : o })
+  /** Where the tapped point is on the screen (or the top of its period, when the tap was not on a line). */
+  const tapRect = (t: Tapped) => {
+    const svg = svgOf(t.panel)
+    if (!svg) return undefined
+    const pt = [...svg.querySelectorAll<SVGElement>(`[data-pt][data-i="${t.i}"]`)].find((p) => p.dataset.sp === t.key)
+    if (pt) return pt.getBoundingClientRect()
+    const r = svg.getBoundingClientRect(), x = r.left + (slotX(svg, t.i) * r.width) / +(svg.dataset.w ?? 1)
+    return new DOMRect(x, r.top + 14, 0, r.height - 40)
+  }
   const refocus = (sel: string) => requestAnimationFrame(() => (hostRef.current?.querySelector(sel) as HTMLElement | null)?.focus())
   const setHidden = (hidden: string[]) => setView((v) => ({ ...v, hidden }))
   const hiddenNow = model.view.hidden
@@ -673,6 +711,8 @@ export function TimeChartBlock({ block, fieldMap: fmProp, editor }: { block: Blo
   })()
 
   const ownScale = !!cfg.measures && model.showAs === 'amount'      // small charts of different numbers: each its own scale
+  const at = tapped ?? tip, guideIn = (panel: string) => (at?.panel === panel && !isNaN(at.gx) ? at.gx : null)
+  const ringIn = (panel: string) => (tapped ? (tapped.panel === panel && tapped.key ? tapRing : null) : ring?.panel === panel ? ring : null)
   let body: ReactNode, state: string = model.state
   if (!cfg.sources.length) { state = 'needs-setup'; body = <div className="tc-msg">Pick the tables for this chart in the settings →</div> }
   else if (model.state === 'needs-setup') body = <div className="tc-msg">{model.message} Use the settings →</div>
@@ -691,7 +731,7 @@ export function TimeChartBlock({ block, fieldMap: fmProp, editor }: { block: Blo
             <figure className="sm" key={s.key}>
               <figcaption><i style={{ background: col(s.color) }} />{s.name}<span>{s.totalText}{s.change && <> · <b className={'chg ' + chg(s.change.dir)}>{s.change.text}</b></>}</span></figcaption>
               <ChartSvg model={model} keys={[s.key]} W={pw} small fixedH={heightPx(block)} view={all} yTop={ownScale ? yMaxFor(model, [s.key]) : model.yMax} yBot={ownScale ? yMinFor(model, [s.key]) : model.yMin} title={block.title} panel={panel} dark={dark} hl={hl}
-                stop={stops[panel] ?? null} ring={ring?.panel === panel ? ring : null} guideX={tip?.panel === panel && !isNaN(tip.gx) ? tip.gx : null} />
+                stop={stops[panel] ?? null} ring={ringIn(panel)} guideX={guideIn(panel)} />
             </figure>
           )
         })}
@@ -699,7 +739,7 @@ export function TimeChartBlock({ block, fieldMap: fmProp, editor }: { block: Blo
     )
   } else {
     body = <ChartSvg model={model} keys={model.visible} W={innerW} small={false} fixedH={heightPx(block)} view={model.view} yTop={model.yMax} yBot={model.yMin} title={block.title} panel="main" dark={dark} hl={hl}
-      stop={stops.main ?? null} ring={ring?.panel === 'main' ? ring : null} guideX={tip?.panel === 'main' && !isNaN(tip.gx) ? tip.gx : null} />
+      stop={stops.main ?? null} ring={ringIn('main')} guideX={guideIn('main')} />
   }
   const drawn = state === 'ready' && model.visible.length > 0 && !firstLoad
 
@@ -754,18 +794,19 @@ export function TimeChartBlock({ block, fieldMap: fmProp, editor }: { block: Blo
   )
 
   // legend in words
+  const words = (s: string) => (touch ? s.replace(/\bClick\b/g, 'Tap').replace(/\bclick\b/g, 'tap') : s)
   const lgd = model.legend, bars = model.type !== 'line'
   const keyItems = lgd && lgd.key.length ? lgd.key.map((x) => (
     x.kind === 'cur' || x.kind === 'prev' || x.kind === 'lastYear'
-      ? <span key={x.kind} className="lg" tabIndex={0} data-hl-kind={x.kind}><Sample style={x.style} color={col(x.color)} bars={bars} />{x.text}</span>
-      : <span key={x.kind} className="lg mute"><Sample style={x.style} color={col(x.color)} bars={bars} />{x.text}</span>
+      ? <span key={x.kind} className={'lg' + (touch && hl?.kind === x.kind ? ' on' : '')} tabIndex={0} data-hl-kind={x.kind} {...(touch ? { role: 'button', 'aria-pressed': hl?.kind === x.kind } : {})}><Sample style={x.style} color={col(x.color)} bars={bars} />{words(x.text)}</span>
+      : <span key={x.kind} className="lg mute"><Sample style={x.style} color={col(x.color)} bars={bars} />{words(x.text)}</span>
   )) : null
   let legend: ReactNode = null
   if (lgd && !showTable && drawn) {
     if (lgd.multi) {
       legend = (
         <div className="tc-legend multi" data-chart-legend="">
-          <p className="lg-cap">{lgd.caption}</p>
+          <p className="lg-cap">{words(lgd.caption)}</p>
           <div className="lgrows">
             {lgd.rows.map((r) => {
               const inner = <><i className={'sw' + (r.isTotal ? ' tot' : '')} style={{ background: col(r.color) }} /><span className="nm">{r.name}</span> <span className="tv">{r.totalText}</span>
@@ -795,7 +836,7 @@ export function TimeChartBlock({ block, fieldMap: fmProp, editor }: { block: Blo
   const fs = model.focusState
   const focusState = lgd?.multi && !showTable && drawn && fs && (
     <p className="tc-state" data-chart-focus-state="" aria-live="polite">
-      {fs.text && <span>{fs.text}</span>}
+      {fs.text && <span>{words(fs.text)}</span>}
       {fs.showAll && <button type="button" className="mini" data-chart-action="show-all" onClick={() => { setView((v) => ({ ...v, hidden: [], focus: '' })); refocus('[data-chart-focus]') }}>Show all</button>}
     </p>
   )
@@ -811,8 +852,8 @@ export function TimeChartBlock({ block, fieldMap: fmProp, editor }: { block: Blo
 
   return (
     <div className={'tc' + (dark ? ' dk' : '') + (canDrill ? ' can-drill' : '')} ref={hostRef} data-chart-card={block.id} data-ms={model.ms.toFixed(1)}
-      onMouseMove={onMouseMove} onMouseLeave={onMouseLeave} onMouseOver={onMouseOver} onMouseOut={onMouseOut}
-      onFocus={onFocus} onBlur={onBlur} onKeyDown={onKeyDown} onClick={onClick}>
+      {...(touch ? { onClick: onTap } : { onMouseMove, onMouseLeave, onMouseOver, onMouseOut, onClick })}
+      onFocus={onFocus} onBlur={onBlur} onKeyDown={onKeyDown}>
       {(model.sentence || kpi || sel) && !setup && (
         <header className="tc-head">
           <div>{model.sentence && <p className="tc-sum">{model.sentence}</p>}{sel && <p className="tc-dates" data-chart-dates="">{windowOf(sel, now).label}</p>}</div>
@@ -826,7 +867,7 @@ export function TimeChartBlock({ block, fieldMap: fmProp, editor }: { block: Blo
       {pending}
       {focusState}
       <div className="tc-body" data-chart-state={state}>{body}</div>
-      {canDrill && drawn && !showTable && <p className="tc-note">Click a point to see the rows behind it (by the date in “{drillCfg!.dateField}”).</p>}
+      {canDrill && drawn && !showTable && <p className="tc-note">{touch ? 'Tap a point, then “Show records”,' : 'Click a point'} to see the rows behind it (by the date in “{drillCfg!.dateField}”).</p>}
       {notes.map((t, i) => <p className="tc-note" key={i}>{t}</p>)}
       {(listed.length > 0 || errNotes.length > 0) && (
         <ul className="tc-notes" data-chart-leftout="">
@@ -842,6 +883,14 @@ export function TimeChartBlock({ block, fieldMap: fmProp, editor }: { block: Blo
         <div className="tc-tip" aria-hidden="true" ref={tipRef}>
           <Tip model={model} keys={tip.keys} i={tip.i} hl={tip.hl} dark={dark} />
         </div>
+      )}
+      {tapped && drawn && !showTable && tapped.i < model.slots.length && tapped.keys.some((k) => lineOf(model, k)) && (
+        <TapCard host={hostRef} className={'tc' + (dark ? ' dk' : '')} label={tooltipOf(model, [], tapped.i).head} at={() => tapRect(tapped)} onClose={() => setTapped(null)}
+          onStep={model.slots.length > 1 ? stepTap : undefined} first={tapped.i <= 0} last={tapped.i >= model.slots.length - 1}
+          recordsLabel={drillCfg?.match && lineOf(model, tapped.key ?? '')?.drill !== undefined ? `Show records: ${lineOf(model, tapped.key ?? '')?.name}` : undefined}
+          onRecords={canDrill && !model.slots[tapped.i].future ? () => { setTapped(null); openDrill(tapped.i, tapped.key) } : undefined}>
+          <Tip model={model} keys={tapped.keys} i={tapped.i} hl={tapped.hl} dark={dark} />
+        </TapCard>
       )}
       {drill && drillReady(drillCfg) && <DrillPanel drill={drillCfg} at={drill} onClose={() => setDrill(undefined)} />}
     </div>

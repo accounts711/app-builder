@@ -33,6 +33,7 @@ export function tidyAccess(layout) {
   if (!layout || typeof layout !== 'object') return layout
   if ('access' in layout) { const a = cleanList(layout.access); if (a) layout.access = a; else delete layout.access }
   for (const p of Array.isArray(layout.pages) ? layout.pages : []) {
+    if (p && typeof p === 'object') { delete p.locked; for (const b of Array.isArray(p.blocks) ? p.blocks : []) if (b && typeof b === 'object') delete b.locked } // only ever set while sending (visits.mjs)
     if (p && typeof p === 'object' && 'roles' in p) { const r = cleanList(p.roles); if (r) p.roles = r; else delete p.roles }
   }
   return layout

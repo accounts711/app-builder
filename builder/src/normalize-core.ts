@@ -1,6 +1,7 @@
 // Settings an element can't be drawn without, filled in or repaired when it is drawn. What is saved is never changed: an
 // element with nothing wrong is handed back as the very same object. (A design written by hand or by another tool often
 // leaves such parts out: a calendar table with no `border` used to blank the whole page.)
+import { sectionKey } from './sensitive-core.ts'
 import type { AppLayout, Block, BlockConfig } from './types'
 
 const isObj = (x: unknown): x is Record<string, unknown> => !!x && typeof x === 'object' && !Array.isArray(x)
@@ -109,6 +110,7 @@ export function repairLayout(layout: AppLayout): { layout: AppLayout; fixed: num
   const pages = list.filter(isObj).map((p, pi) => {
     const fix: Record<string, unknown> = {}
     if (!text(p.id)) fix.id = free(undefined, `page${pi + 1}`, pageIds)
+    if (p.sensitive != null && typeof p.sensitive !== 'boolean') fix.sensitive = true   // read as “ask for the PIN”, as the server does
     if (p.dateRange != null) {
       if (!isObj(p.dateRange)) fix.dateRange = undefined
       else {
@@ -123,7 +125,8 @@ export function repairLayout(layout: AppLayout): { layout: AppLayout; fixed: num
       const was = p.blocks as unknown[], ids = new Set<string>()
       const blocks = was.filter(isObj).map((b, i) => {
         const id = free(b.id, `el${i + 1}`, ids), type = text(b.type) ? b.type : 'unknown', config = isObj(b.config) ? rightKinds(b.config) : {}
-        const out = normalizeBlock((id === b.id && type === b.type && config === b.config ? b : { ...b, id, type, config }) as unknown as Block)
+        const odd = b.sensitive != null && typeof b.sensitive !== 'boolean'
+        const out = normalizeBlock((id === b.id && type === b.type && config === b.config && !odd ? b : { ...b, id, type, config, ...(odd ? { sensitive: true } : {}) }) as unknown as Block)
         if (out !== (b as unknown)) fixed++
         return out
       })
@@ -134,5 +137,12 @@ export function repairLayout(layout: AppLayout): { layout: AppLayout; fixed: num
     return keys.length ? { ...p, ...fix } : p
   })
   if (pages.length !== list.length) fixed++
-  return fixed ? { layout: { ...layout, pages } as unknown as AppLayout, fixed } : { layout, fixed: 0 }
+  // sections that ask for the PIN: one name written as text, or something else altogether (then every section asks)
+  const secs = layout.sensitiveSections as unknown, more: Record<string, unknown> = {}
+  if (secs != null && !(Array.isArray(secs) && secs.every((s) => typeof s === 'string'))) {
+    fixed++
+    more.sensitiveSections = secs === false ? undefined : typeof secs === 'string' ? [secs] : Array.isArray(secs) ? secs.filter((s) => typeof s === 'string' || typeof s === 'number').map(String)
+      : [...new Set(pages.map((p) => sectionKey(text(p.group) ? p.group as string : '')).filter(Boolean))]
+  }
+  return fixed ? { layout: { ...layout, pages, ...more } as unknown as AppLayout, fixed } : { layout, fixed: 0 }
 }

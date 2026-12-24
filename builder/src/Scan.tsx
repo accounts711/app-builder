@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from 'react'
 import './css/forms.css'
+import './css/touch-forms.css'
 
 // The browser's own barcode reader (Chrome, Edge, Safari 17+ on phones). TypeScript's DOM types do not know it yet.
 interface Detected { rawValue: string }

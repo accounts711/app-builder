@@ -1,20 +1,28 @@
 import { useLayoutEffect, useMemo, useRef, useState } from 'react'
-import { heightPx } from './height-core'
+import { heightOf, heightPx } from './height-core'
 import { ActionBtn } from './Actions'
 import { isAttachmentValue, linkAtt, Thumbs } from './attachments'
 import { BulkBar, useSelection } from './BulkBar'
 import { cellText, formatCell, groupRows, resolveColumns, ruleMatches } from './data'
-import { CellEditor, editKind, editTip, isTicked } from './editing'
+import { CellEditor, editKind, editTip, isTicked, TouchEditor } from './editing'
 import type { EditApi } from './editing'
 import { Chip, GroupLabel } from './KanbanBlock'
 import { sectionOrder, toggled } from './kanban-core'
 import { LINKABLE_TYPES, linksIn } from './link-core'
 import { notify } from './n8n'
+import { soft } from './select-colors'
+import { oneTap, SAME } from './one-tap'
+import { useTouch } from './touch'
 import type { Block, ColumnMeta, NcRecord } from './types'
 import './css/boards.css'
+import './css/touch-grid.css'
 
+const ROW = { compact: 60, normal: 72, comfortable: 72 }   // how tall a row is for a finger
 const PAD = { compact: '3px 8px', normal: '7px 10px', comfortable: '12px 14px' }
 type Lead = 'actions' | 'tick' | 'open' | 'num'   // the small columns that can sit before the data columns
+
+/** With a finger a tick box sits in a 48px area that takes the tap. */
+const TickBox = ({ touch, children }: { touch: boolean; children: React.ReactNode }) => (touch ? <label className="tick-tap">{children}</label> : <>{children}</>)
 
 export function GridBlock({ block, rows, columns, onOpen, editing }: {
   block: Block; rows: NcRecord[]; columns: ColumnMeta[]; onOpen: (r: NcRecord) => void; editing?: EditApi
@@ -26,15 +34,18 @@ export function GridBlock({ block, rows, columns, onOpen, editing }: {
   const first = gridActions.length > 0 && c.actionsPos === 'first'
   const last = gridActions.length > 0 && !first
   const [q, setQ] = useState('')
+  // With a finger one tap on a value that can be changed opens a big sheet for it (TouchEditor), and a tap anywhere else on the
+  // row opens the record at once. With a mouse nothing of this applies.
+  const touch = useTouch()
   // Inline editing: double-click a value (a single click still opens the record, after a short wait so a double-click can
   // win), or with one-click editing a click on an editable value edits it and the row's ⤢ button opens the record.
   const keyField = columns.find((x) => x.pk)?.title
-  const [ed, setEd] = useState<{ key: unknown; field: string }>()
+  const [ed, setEd] = useState<{ key: unknown; field: string; row?: NcRecord }>()
   const [flash, setFlash] = useState<string>()
   const timer = useRef<number | undefined>(undefined)
-  // tick boxes being saved: a second click (a double-click) waits for the first save instead of saving again
+  // tick boxes (and, with a finger, any value) being saved: a second click waits for the first save instead of saving again
   const [ticking, setTicking] = useState<ReadonlySet<string>>(new Set())
-  const tick = async (r: NcRecord, field: string, cid: string, v: boolean) => {
+  const tick = async (r: NcRecord, field: string, cid: string, v: unknown) => {
     if (ticking.has(cid)) return
     setTicking((t) => new Set(t).add(cid))
     try { await commit(r, field, v) } finally { setTicking((t) => { const n = new Set(t); n.delete(cid); return n }) }
@@ -62,6 +73,16 @@ export function GridBlock({ block, rows, columns, onOpen, editing }: {
   const pages = size ? Math.max(1, Math.ceil(shown.length / size)) : 1
   const pg = Math.min(page, pages - 1)
   const visible = size ? shown.slice(pg * size, pg * size + size) : shown.slice(0, c.limit ?? 200)
+  // The value being changed with a finger. Its row is kept: a live reload that drops it must not close what someone is typing in.
+  const edRow = (ed && (rows.find((r) => r[keyField!] === ed.key) ?? ed.row)) || {}
+  const edCol = ed && columns.find((x) => x.title === ed.field)
+  const turn = (to: number) => {
+    setPage(to)
+    if (!touch) return
+    // the next page starts at its first row, also when the arrows were reached by scrolling down
+    scrollRef.current?.scrollTo({ top: 0 })
+    if ((scrollRef.current?.getBoundingClientRect().top ?? 0) < 0) scrollRef.current?.scrollIntoView({ block: 'start' })
+  }
   const picked = bulk ? visible.filter((r) => sel.has(r[keyField!])).length : 0
 
   // Grouping: the rows on this page, in sections by the group-by field (a dropdown's choices keep their order).
@@ -77,7 +98,8 @@ export function GridBlock({ block, rows, columns, onOpen, editing }: {
   // offsets are measured from the table itself, so column widths (set or automatic) are always right.
   // One-click editing takes the click on a value, so each row gets a small "open" button for its record.
   const oneClick = editing?.click === 'single'
-  const openBtn = oneClick && s.rowClick !== 'none'
+  const openBtn = oneClick && s.rowClick !== 'none' && !touch
+  const chev = touch && s.rowClick !== 'none'   // for a finger: a › at the end of every row, always in view to open it by
   const lead: Lead[] = [...(first ? ['actions' as const] : []), ...(bulk ? ['tick' as const] : []), ...(openBtn ? ['open' as const] : []), ...(s.showRowNumbers ? ['num' as const] : [])]
   const frozenN = s.freezeFirst && cols.length ? lead.length + 1 : 0
   const [lefts, setLefts] = useState<number[]>([])
@@ -154,7 +176,7 @@ export function GridBlock({ block, rows, columns, onOpen, editing }: {
 
   const border = s.borders === 'none' ? 'none' : '1px solid var(--line)'
   const cell = (extra: React.CSSProperties = {}): React.CSSProperties => ({
-    padding: PAD[s.density ?? 'normal'],
+    padding: touch ? '6px var(--cell-x, 12px)' : PAD[s.density ?? 'normal'],
     borderBottom: border,
     borderRight: s.borders === 'all' ? border : undefined,
     ...extra,
@@ -165,7 +187,7 @@ export function GridBlock({ block, rows, columns, onOpen, editing }: {
       {gridActions.map((a) => <ActionBtn key={a.id} button={a} block={block} row={r} />)}
     </td>
   )
-  const colCount = lead.length + cols.length + (last ? 1 : 0)
+  const colCount = lead.length + cols.length + (last ? 1 : 0) + (chev ? 1 : 0)
 
   const row = (r: NcRecord) => {
     const i = index.get(r) ?? 0
@@ -174,16 +196,16 @@ export function GridBlock({ block, rows, columns, onOpen, editing }: {
     const base = rowRule?.bg ?? (s.striped && i % 2 ? s.stripeBg || 'rgba(127,127,127,.08)' : s.rowBg)
     const key = keyField ? r[keyField] : undefined
     return (
-      <tr key={keyField ? String(key) : i} className={(s.rowClick === 'none' ? '' : 'clickable') + (bulk && sel.has(key) ? ' picked' : '')} style={{ background: base, color: rowRule?.fg }}
+      <tr key={keyField ? String(key) : i} className={(s.rowClick === 'none' ? '' : touch ? 'tap-row' : 'clickable') + (bulk && sel.has(key) ? ' picked' : '')} style={{ background: base, color: rowRule?.fg }}
         onClick={(e) => {
           if (s.rowClick === 'none') return
           e.stopPropagation()
-          if (editing) { window.clearTimeout(timer.current); timer.current = window.setTimeout(() => onOpen(r), 250) } else onOpen(r)
+          if (editing && !touch) { window.clearTimeout(timer.current); timer.current = window.setTimeout(() => onOpen(r), 250) } else onOpen(r)
         }}>
         {lead.map((l, j) => l === 'actions' ? actionCell(r, j, base)
           : l === 'tick' ? (
             <td key="tick" className={'tick-cell' + frozen(j)} style={cell(frz(j, base))} onClick={(e) => e.stopPropagation()} onDoubleClick={(e) => e.stopPropagation()}>
-              <input type="checkbox" checked={sel.has(key)} onChange={() => sel.toggle(key)} aria-label="Select this row" />
+              <TickBox touch={touch}><input type="checkbox" checked={sel.has(key)} onChange={() => sel.toggle(key)} aria-label="Select this row" /></TickBox>
             </td>
           ) : l === 'open' ? (
             <td key="open" className={'open-cell' + frozen(j)} style={cell(frz(j, base))} onDoubleClick={(e) => e.stopPropagation()}>
@@ -206,6 +228,34 @@ export function GridBlock({ block, rows, columns, onOpen, editing }: {
           const isEd = canEd && !!ed && ed.key === r[keyField!] && ed.field === k.field
           const kind = canEd ? editKind(col) : undefined
           const startEd = (e: React.MouseEvent) => { e.stopPropagation(); window.clearTimeout(timer.current); setEd({ key: r[keyField!], field: k.field }) }
+          if (touch && canEd && col) {
+            const busy = ticking.has(cid), name = k.label || k.field, cls = 'tv-cell' + (flash === cid ? ' flash' : '') + frozen(j)
+            const look = cell({ background: cellRule?.bg, color: cellRule?.fg, fontWeight: k.bold ? 700 : undefined, ...frz(j, cellRule?.bg ?? base) })
+            if (kind === 'check') {
+              const on = isTicked(raw)
+              return (
+                <td key={k.field} className={cls} style={look} onClick={(e) => e.stopPropagation()}>
+                  <label className={'tick-tap' + (busy ? ' busy' : '')}>
+                    {busy ? <i className="tg-spin" role="status" aria-label="Saving" /> : <input type="checkbox" checked={on} aria-label={name} onChange={() => { oneTap(undefined, SAME); void tick(r, k.field, cid, !on) }} />}
+                  </label>
+                </td>
+              )
+            }
+            const shown = kind === 'select' ? cellText(raw) : text
+            const color = kind === 'select' ? soft(col.colors?.[shown], true) : undefined
+            return (
+              <td key={k.field} className={cls} style={look} onClick={(e) => { e.stopPropagation(); if (!busy) setEd({ key: r[keyField!], field: k.field, row: r }) }}>
+                <button type="button" className={'tv' + (kind === 'select' ? ' chip' : '') + (busy ? ' busy' : '') + (isEd ? ' on' : '')} aria-haspopup="dialog" aria-busy={busy || undefined}
+                  aria-label={`Change ${name}${shown ? `, now ${shown}` : ''}`} style={{ justifyContent: k.align === 'right' ? 'flex-end' : k.align, ...(color ? { background: color.bg, color: color.fg } : {}) }}>
+                  {/* inert: pictures and links in a value that can be changed do not open by themselves, the tap changes the value */}
+                  <span className="tv-in" inert>
+                    {pics ? <Thumbs value={raw} size={k.imgSize} /> : links.length ? <Thumbs items={links} size={k.imgSize} /> : shown || <em>{kind === 'select' ? 'Choose' : kind === 'files' ? 'Add' : 'Empty'}</em>}
+                  </span>
+                  {busy ? <i className="tg-spin" role="status" aria-label="Saving" /> : kind === 'select' && <i className="tv-arrow" aria-hidden="true" />}
+                </button>
+              </td>
+            )
+          }
           // A tick box that can be changed is a real tick box: one click ticks it and saves, in either editing mode.
           if (kind === 'check' && !isEd) {
             const on = isTicked(raw)
@@ -213,7 +263,7 @@ export function GridBlock({ block, rows, columns, onOpen, editing }: {
               <td key={k.field} className={'ed-cell ed-check-cell ' + (flash === cid && cid ? 'flash' : '') + frozen(j)} data-ed="check"
                 onClick={(e) => e.stopPropagation()} onDoubleClick={(e) => e.stopPropagation()}
                 style={cell({ textAlign: k.align ?? 'center', background: cellRule?.bg, color: cellRule?.fg, verticalAlign: 'middle', ...frz(j, cellRule?.bg ?? base) })}>
-                <input type="checkbox" checked={on} disabled={ticking.has(cid)} aria-label={k.label || k.field} onChange={() => { void tick(r, k.field, cid, !on) }} />
+                <input type="checkbox" checked={on} disabled={ticking.has(cid)} aria-label={k.label || k.field} onChange={() => { oneTap(undefined, SAME); void tick(r, k.field, cid, !on) }} />
               </td>
             )
           }
@@ -233,14 +283,15 @@ export function GridBlock({ block, rows, columns, onOpen, editing }: {
           )
         })}
         {last && actionCell(r, colCount - 1, base)}
+        {chev && <td className="chev-cell" style={cell({ background: base ? `linear-gradient(${base}, ${base}) var(--panel)` : 'var(--panel)' })}><button type="button" className="row-chev" aria-label="Open this record" onClick={(e) => { e.stopPropagation(); onOpen(r) }}>›</button></td>}
       </tr>
     )
   }
 
   return (
-    <div style={{ fontSize: s.fontSize, color: s.textColor, borderRadius: s.radius, overflow: 'hidden' }}>
+    <div className={touch ? 'tgrid' : undefined} style={{ ...(touch ? { ['--row-h' as string]: `${ROW[s.density ?? 'normal']}px` } : {}), fontSize: s.fontSize, color: s.textColor, borderRadius: s.radius, overflow: touch ? 'clip' : 'hidden' /* clip: the bar for ticked rows can stick to the bottom of the screen */ }}>
       {s.search && <input className="grid-search" placeholder="Search…" value={q} onChange={(e) => { setQ(e.target.value); setPage(0) }} />}
-      <div className="scroll" ref={scrollRef} style={s.fillHeight ? { height: fillH, maxHeight: fillH } : { maxHeight: heightPx(block) }}>
+      <div className="scroll" ref={scrollRef} style={s.fillHeight ? { height: fillH, maxHeight: fillH } : { maxHeight: touch && !heightOf(block).value ? (size ? 'none' : '75vh') : heightPx(block) }}>
         <table ref={tableRef} className="grid" style={{ width: '100%' }}>
           {s.showHeader !== false && (
             <thead>
@@ -248,18 +299,19 @@ export function GridBlock({ block, rows, columns, onOpen, editing }: {
                 {lead.map((l, j) => l === 'actions' ? <th key="actions" className={frozen(j).trim()} style={head({ width: 1, ...frz(j, s.headerBg, true) })}>Actions</th>
                   : l === 'tick' ? (
                     <th key="tick" className={'tick-cell' + frozen(j)} style={head({ width: 34, ...frz(j, s.headerBg, true) })} onClick={(e) => e.stopPropagation()}>
-                      <input type="checkbox" checked={visible.length > 0 && picked >= visible.length} ref={(el) => { if (el) el.indeterminate = picked > 0 && picked < visible.length }}
+                      <TickBox touch={touch}><input type="checkbox" checked={visible.length > 0 && picked >= visible.length} ref={(el) => { if (el) el.indeterminate = picked > 0 && picked < visible.length }}
                         title={picked >= visible.length && visible.length ? 'Select none' : 'Select all shown'} aria-label="Select all shown"
-                        onChange={(e) => (e.target.checked ? sel.setAll(visible.map((r) => r[keyField!])) : sel.clear())} />
+                        onChange={(e) => (e.target.checked ? sel.setAll(visible.map((r) => r[keyField!])) : sel.clear())} /></TickBox>
                     </th>
                   ) : l === 'open' ? <th key="open" className={'open-cell' + frozen(j)} style={head({ width: 30, ...frz(j, s.headerBg, true) })} aria-label="Open" />
                   : <th key="num" className={frozen(j).trim()} style={head({ width: 36, ...frz(j, s.headerBg, true) })}>#</th>)}
                 {cols.map((k, n) => (
                   <th key={k.field} className={frozen(lead.length + n).trim()} style={head({ width: k.width, textAlign: k.align, ...frz(lead.length + n, s.headerBg, true) })}>
-                    {k.label || k.field}{editing?.can(k.field) && <span className="edit-flag" title={`You can edit this column: ${editing.click === 'single' ? 'click' : 'double-click'} a value`}>✎</span>}
+                    {k.label || k.field}{editing?.can(k.field) && <span className="edit-flag" title={touch ? undefined : `You can edit this column: ${editing.click === 'single' ? 'click' : 'double-click'} a value`}>✎</span>}
                   </th>
                 ))}
                 {last && <th style={head({ width: 1 })}>Actions</th>}
+                {chev && <th className="chev-cell" style={head({ width: 48, right: 0, zIndex: 3 })} aria-label="Open" />}
               </tr>
             </thead>
           )}
@@ -282,11 +334,13 @@ export function GridBlock({ block, rows, columns, onOpen, editing }: {
       </div>
       {size > 0 && (
         <div className="pager">
-          <button disabled={pg === 0} onClick={(e) => { e.stopPropagation(); setPage(pg - 1) }}>‹</button>
-          <span>{pg + 1} / {pages} · {shown.length} rows</span>
-          <button disabled={pg >= pages - 1} onClick={(e) => { e.stopPropagation(); setPage(pg + 1) }}>›</button>
+          <button disabled={pg === 0} aria-label={touch ? 'Page before' : undefined} onClick={(e) => { e.stopPropagation(); turn(pg - 1) }}>‹</button>
+          <span>{touch ? `Page ${pg + 1} of ${pages}` : `${pg + 1} / ${pages}`} · {shown.length} rows</span>
+          <button disabled={pg >= pages - 1} aria-label={touch ? 'Next page' : undefined} onClick={(e) => { e.stopPropagation(); turn(pg + 1) }}>›</button>
         </div>
       )}
+      {touch && ed && edCol && <TouchEditor key={`${String(ed.key)}|${ed.field}`} col={edCol} title={cols.find((x) => x.field === ed.field)?.label} value={edRow[ed.field]} block={block}
+        onClose={() => setEd(undefined)} onCommit={(v) => { void tick(edRow, ed.field, `${String(ed.key)}|${ed.field}`, v) }} />}
       {bulk && <BulkBar block={block} rows={shown} selected={sel.set} keyField={keyField!} onClear={sel.clear} />}
     </div>
   )

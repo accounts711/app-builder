@@ -1,0 +1,108 @@
+/* Boards, buttons, questions and the day picker for a finger. Only .touch rules: nothing here applies to a mouse. */
+
+/* ---- buttons on rows, cards and records, and page buttons ---- */
+.touch .frame .action-btn { position: relative; min-height: 48px; min-width: 112px; max-width: 280px; padding: 8px 18px; font-size: 16px; font-weight: 600; border-radius: var(--radius-s, 12px); }
+.touch .frame .action-btn:hover { background: var(--accent); border-color: var(--accent); }
+.touch .frame .action-btn.page-btn { min-height: 56px; max-width: 100%; padding: 10px 26px; font-size: 17px; border-radius: var(--radius-s, 14px); white-space: normal; }
+/* the word (or the tick) lies over the hidden label, so the button keeps its size */
+.touch .frame .action-btn:is(.is-busy, .is-done) .btn-label { visibility: hidden; }
+.btn-now { position: absolute; inset: 0; display: flex; align-items: center; justify-content: center; gap: 8px; white-space: nowrap; }
+.btn-spin { flex: none; width: 18px; height: 18px; border-radius: 50%; border: 2.5px solid color-mix(in srgb, currentColor 35%, transparent); border-top-color: currentColor; animation: btn-turn .7s linear infinite; }
+.btn-tick { font-style: normal; font-weight: 700; animation: btn-pop .22s cubic-bezier(.2, 1.6, .4, 1); }
+.touch .frame .action-btn.is-busy { opacity: .82; }
+.touch .frame .action-btn.is-done, .touch .frame .action-btn.is-done:hover { opacity: 1; background: #2b8a3e !important; border-color: #2b8a3e !important; color: #fff !important; }   /* over the button's own colour */
+@keyframes btn-turn { to { transform: rotate(1turn) } }
+@keyframes btn-pop { from { transform: scale(.4) } }
+
+/* ---- cards: their buttons (boards and galleries) ---- */
+.touch .frame .card-actions { gap: 8px; margin-top: 10px; }
+.touch .frame .card-actions .action-btn { flex: 1 1 auto; margin: 0; max-width: 100%; white-space: normal; line-height: 1.2; overflow-wrap: anywhere; }
+.touch .frame .card-tick { min-width: 48px; min-height: 48px; display: grid; place-items: center; border-radius: 12px; }
+
+/* ---- the board ---- */
+.touch .frame .kanban { gap: 14px; scroll-snap-type: x proximity; overscroll-behavior-x: contain; -webkit-overflow-scrolling: touch; padding-bottom: 4px; }
+.touch .frame .lane { flex: 1 0 min(300px, 84vw); width: min(300px, 84vw); min-width: 0; max-width: 380px; padding: 0 12px 12px; gap: 12px; border-radius: calc(var(--radius, 20px) * .8); scroll-snap-align: start; }
+.touch .frame .lane-h { font-size: 16px; font-weight: 700; padding: 12px 4px 0; }
+.touch .frame .lane-h.tinted { margin-top: 10px; padding: 8px 12px; border-radius: 10px; }
+.touch .frame .lane-h .lane-count { font-size: 14px; line-height: 24px; padding: 0 10px; }
+.touch .frame .lane-empty { font-size: 15px; padding: 28px 8px; border-radius: 12px; }
+.touch .frame .lane > .card { flex: none; padding: 12px; gap: 3px; border-radius: calc(var(--radius, 17.5px) * .8); box-shadow: 0 1px 3px rgba(16, 24, 40, .08); cursor: pointer; -webkit-touch-callout: none; user-select: none; -webkit-user-select: none; -webkit-tap-highlight-color: transparent; }
+.touch .frame .lane > .card :is(a, img) { -webkit-touch-callout: none; }
+.touch .frame .lane > .card > b { font-size: 17px; line-height: 1.3; overflow-wrap: anywhere; }
+.touch .frame .lane > .card:has(> .card-tick):not(:has(> img.cover)) > b { padding-right: 52px; }   /* clear of the tick box */
+.touch .frame .lane > .card > small { font-size: 15px; line-height: 1.4; overflow-wrap: anywhere; }
+.touch .frame .lane > .card small .badge { font-size: 14px; padding: 3px 10px; }
+.touch .frame .lane > .card > img.cover { aspect-ratio: 2 / 1; border-radius: 10px; margin-bottom: 8px; }
+/* no transform or filter here: a question opened from the card is drawn inside it, and either would move it out of place */
+.touch .frame .lane > .card:active:not(:has(:is(button, a, label, .dialog):active)) { background: color-mix(in srgb, var(--iface, var(--accent)) 10%, var(--panel)); border-color: var(--iface, var(--accent)); }
+.touch .frame .card-move, .touch .frame .card-move:hover { background: var(--panel); border-color: var(--line); }
+.touch .frame .card-move { width: 100%; min-height: 48px; margin-top: 8px; padding: 8px 14px; font-size: 16px; font-weight: 600; border-radius: var(--radius-s, 12px); display: flex; align-items: center; justify-content: center; gap: 8px; }
+/* "Undo" from the last move stays up while the next card is moved: at the top then, or it would cover the choices */
+.touch .frame:has(.sheet-bg.choose) .toasts { top: calc(16px + env(safe-area-inset-top)); bottom: auto; }
+/* ...and above the bar for ticked records, which sits at the bottom too */
+.touch .frame:has(.bulkbar):not(:has(.sheet-bg.choose)) .toasts { bottom: calc(112px + env(safe-area-inset-bottom)); }
+.touch.upright .frame:has(.bulkbar):not(:has(.sheet-bg.choose)) .toasts { bottom: calc(184px + env(safe-area-inset-bottom)); }
+/* a fixed height: the board fills it and every lane scrolls by itself, its name staying on top */
+.touch .frame .kanban.fixed-h { overflow-x: auto; overflow-y: hidden; align-items: stretch; }
+.touch .frame .kanban.fixed-h > .lane { min-height: 0; height: 100%; overflow-y: auto; -webkit-overflow-scrolling: touch; }
+.touch .frame .kanban.fixed-h > .lane > .lane-h { position: sticky; top: 0; z-index: 2; flex: none; margin: 0 -12px; padding: 12px 16px 8px; background: var(--bg); }
+.touch .frame .kanban.fixed-h > .lane > .lane-h.tinted { border-radius: 0; padding: 12px 16px; }
+
+/* ---- questions (drawn beside the app, so .frame is not in these) ---- */
+.touch:where(:has(.frame)) .dialog { width: min(480px, 100%); max-height: calc(100vh - 32px); max-height: calc(100dvh - 32px); overflow: auto; overscroll-behavior: contain; gap: 14px; }
+.touch:where(:has(.frame)) .dialog h3 { font-size: 20px; overflow-wrap: anywhere; }
+.touch:where(:has(.frame)) .dialog p { font-size: 16px; }
+.touch:where(:has(.frame)) .dialog.pick { width: min(620px, 100%); }
+.touch:where(:has(.frame)) .dialog-bg:not(.dup-bg):has(.dialog input:not([type=checkbox], [type=radio], [type=file])) { place-items: start center; padding-top: max(16px, 9vh); }   /* clear of the keyboard */
+.touch:where(:has(.frame)) .dialog.dialog > input:not([type=checkbox], [type=radio]) { width: 100%; min-height: 56px; font-size: 18px; }
+.touch:where(:has(.frame)) .dialog-btns { gap: 10px; }
+.touch:where(:has(.frame)) .dialog-btns button { flex: 1 1 130px; }
+.touch:where(:has(.frame)) .dialog button:not(.primary, .danger):hover { background: var(--panel); border-color: var(--line); }
+.touch:where(:has(.frame)) .dialog button.primary:hover { background: var(--accent); border-color: var(--accent); }
+.touch:where(:has(.frame)) .dialog button.danger:hover { background: #e03131; border-color: #e03131; }
+.touch:where(:has(.frame)) .dialog .dialog-tiles { display: grid; grid-template-columns: repeat(auto-fit, minmax(130px, 1fr)); gap: 10px; }
+.touch:where(:has(.frame)) .dialog .dialog-tiles button { min-height: 64px; padding: 8px 14px; border-width: 1.5px; border-radius: 14px; font-size: 17px; font-weight: 600; display: flex; align-items: center; justify-content: center; gap: 9px; overflow-wrap: anywhere; }
+.touch:where(:has(.frame)) .dialog .dialog-tiles button.on, .touch:where(:has(.frame)) .dialog .dialog-tiles button.on:hover { border-color: var(--accent); background: color-mix(in srgb, var(--accent) 12%, var(--panel)); }
+/* picking a linked record */
+.touch:where(:has(.frame)) .dialog.linkpick { width: min(520px, 100%); }
+.touch:where(:has(.frame)) .linkpick-list { max-height: 44vh; overscroll-behavior: contain; border-radius: 12px; }
+.touch:where(:has(.frame)) .linkpick-list button { min-height: 52px; padding: 10px 14px; font-size: 16px; border-radius: 9px; flex: none; }
+.touch:where(:has(.frame)) .dialog .linkpick-list button:hover { background: none; }
+.touch:where(:has(.frame)) .dialog .linkpick-list button:active { background: color-mix(in srgb, var(--accent) 14%, var(--panel)); }
+.touch:where(:has(.frame)) .linkpick-list small { font-size: 15px; padding: 14px; }
+
+/* ---- "Duplicate" and "Add days": the day picker ---- */
+.touch:where(:has(.frame)) .dialog-bg.dup-bg { padding: 16px; place-items: center; }
+.touch:where(:has(.frame)) .dialog.dialog.dup { width: min(620px, 100%); max-height: calc(100vh - 32px); max-height: calc(100dvh - 32px); gap: 10px; }
+.touch .dup :is(.dup-warn, .dup-links, .dup-link, .dup-row, .dup-error) { font-size: 15px; }
+.touch .dup :is(small, legend) { font-size: 14px; }
+.touch .dup .dup-nav b { font-size: 18px; }
+.touch .dup .dup-nav button { width: 52px; height: 52px; font-size: 24px; line-height: 1; border-radius: 12px; }
+.touch .dup .dup-grid { gap: 6px; }
+.touch .dup .dup-wd { font-size: 14px; }
+.touch .dup button.dup-day { min-height: 48px; padding: 0; font-size: 17px; font-weight: 600; border-radius: 12px; }
+.touch .dup button.dup-day.on, .touch .dup button.dup-day.on:hover { background: var(--accent); border-color: var(--accent); color: #fff; }
+.touch .dup .dup-list { max-height: none; overflow: visible; gap: 10px; }
+.touch .dup .dup-row { grid-template-columns: 140px minmax(0, 1fr) 48px; gap: 10px; }
+.touch .dup .dup-row button { min-height: 48px; padding: 0; font-size: 18px; border-radius: 12px; }
+.touch:where(:has(.frame)) .dialog.dup .dup-money { flex-direction: column; gap: 0; }
+.touch:where(:has(.frame)) .dialog.dup .dup-money label.check { min-height: 48px; gap: 12px; font-size: 16px; }
+.touch .dup .dup-money input { width: 24px; height: 24px; }
+.touch .dup .dup-link { min-height: 40px; }
+@media (max-width: 480px) {
+  .touch:where(:has(.frame)) .dialog-bg.dup-bg { padding: 8px; }
+  .touch:where(:has(.frame)) .dialog.dialog.dup { padding: 16px 12px; max-height: calc(100vh - 16px); max-height: calc(100dvh - 16px); }
+  .touch .dup .dup-grid { gap: 2px; }
+  .touch .dup button.dup-day { border-radius: 9px; }
+  .touch .dup .dup-row { grid-template-columns: minmax(0, 1fr) 48px; }
+  .touch .dup .dup-row > span { grid-column: 1 / -1; font-weight: 600; margin-bottom: -6px; }
+}
+@media (prefers-reduced-motion: reduce) { .btn-spin { animation-duration: 2.4s; } .btn-tick { animation: none; } }
+/* a phone held sideways: with the keyboard up about 190px are left, and the box and its buttons must both fit in them */
+@media (max-height: 480px) {
+  .touch:where(:has(.frame)) .dialog-bg:not(.dup-bg):has(.dialog input:not([type=checkbox], [type=radio], [type=file])) { padding-top: 4px; }
+  .touch:where(:has(.frame)) .dialog:not(.dup, .pick):has(input) { padding: 8px 12px; gap: 5px; }
+  .touch:where(:has(.frame)) .dialog:not(.dup, .pick):has(input) :is(h3, p) { margin: 0; font-size: 15px; line-height: 1.25; }
+  .touch:where(:has(.frame)) .dialog.dialog:not(.dup, .pick) > input:not([type=checkbox], [type=radio]) { min-height: 44px; }
+  .touch:where(:has(.frame)) .dialog:not(.dup, .pick):has(input) .dialog-btns button { min-height: 44px; }
+}

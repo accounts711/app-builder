@@ -1,10 +1,10 @@
-import { Fragment, useCallback, useContext, useEffect, useMemo, useState } from 'react'
+import { Fragment, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react'
 import type { ContextType, CSSProperties, MouseEvent as ReactMouseEvent } from 'react'
 import { ActionBtn } from './Actions'
 import { getLinked, updateRecord } from './api'
 import type { LinkedData } from './api'
 import { ConnContext } from './attachments'
-import { addDays, buildEntries, CAL_PALETTE, cleanColor, dayKey, groupByDay, startOfDay, timeLabel } from './calendar'
+import { addDays, buildEntries, CAL_PALETTE, cleanColor, dayKey, groupByDay, parseWhen, startOfDay, timeLabel, titleOf } from './calendar'
 import type { Entry } from './calendar'
 import { canHide, displayName, perDay, startsHidden } from './calendar-core'
 import { scopeSel } from './daterange-core'
@@ -16,10 +16,14 @@ import { cellText, showText } from './data'
 import { ActionCtx, canEditBlock, EditCtx, makeEditApi, sourceAsBlock } from './editing'
 import { startLive } from './live'
 import { getColumns, getRecords, getSignature } from './nocodb'
-import { RecordView, resolveRecord } from './RecordView'
+import { RecordSheet, RecordView, resolveRecord, saidValue } from './RecordView'
 import { RelatedEditCtx } from './RelatedRecords'
 import { readDateValue } from './timechart-core'
+import { useTouch } from './touch'
+import { dotsFor, openDay, whenText } from './touch-calendar-core'
+import './css/touch-calendar.css'
 import type { Block, CalSource, ColumnMeta, NcRecord, PopupView } from './types'
+import { saved, savedText } from './undo'
 
 type View = 'month' | 'week' | 'agenda'
 interface Loaded { rows: NcRecord[]; cols: ColumnMeta[]; err?: string }
@@ -32,7 +36,7 @@ type Main = LinkedData & { err?: string }
 function RecordModal({ entry, block, views, main, missing, scope, onClose }: {
   entry: Entry; block: Block; views: PopupView[]; main: [string, string][]; missing: boolean; scope: ContextType<typeof ActionCtx>; onClose: () => void
 }) {
-  const ctx = useContext(EditCtx)
+  const ctx = useContext(EditCtx), touch = useTouch()
   const s = entry.src
   const pseudo: Block = { id: `cal-${s.id}`, type: 'grid', title: s.label, span: 12, tableId: s.tableId, connectionId: s.connectionId, config: { recordViewId: s.recordViewId, actions: s.actions } }
   const r = resolveRecord(pseudo, views)
@@ -47,24 +51,34 @@ function RecordModal({ entry, block, views, main, missing, scope, onClose }: {
     const key = row[pk]
     const res = await updateRecord(ctx.appId, block, key, { [field]: value }, 'popup', { id: s.id, tableId: s.tableId })
     scope.applyRow?.(key, res.row) // the entry on the calendar and in this popup show the new value at once
+    if (touch) saved(savedText(field, saidValue(entry.cols.find((c) => c.title === field), value)), res.undo, (old) => scope.applyRow?.(key, old))
   }
   const editing = ctx.appId != null && canEditBlock(sb, ctx.role, ctx.user) ? makeEditApi(sb, entry.cols, save, 'popup') : undefined
+  const related = { blockId: block.id, sourceId: s.id, allowed: ctx.appId != null && canEditBlock(sb, ctx.role, ctx.user) }
+  const linked = (main.length > 0 || missing) && (
+    <div className="dup-linked">
+      <h4>From the main record</h4>
+      {missing ? <small>The main record could not be found.</small> : <dl>{main.map(([f, v]) => <Fragment key={f}><dt>{f}</dt><dd>{v || '—'}</dd></Fragment>)}</dl>}
+    </div>
+  )
+  const buttons = unplaced.length > 0 && <div className="rec-actions">{unplaced.map((a) => <ActionBtn key={a.id} button={a} block={r.block} row={entry.row} />)}</div>
+  if (touch) return (   // for a finger: the same panel at the side as every other record
+    <ConnContext.Provider value={s.connectionId}><ActionCtx.Provider value={scope}><RelatedEditCtx.Provider value={related}>
+      <RecordSheet row={entry.row} name={titleOf(s, entry.row, entry.cols)} cols={entry.cols} layout={r.layout} block={r.block} editing={editing} sourceId={s.id} onClose={onClose}
+        above={(linked || buttons) && <>{linked}{buttons}</>} />
+    </RelatedEditCtx.Provider></ActionCtx.Provider></ConnContext.Provider>
+  )
   return (
     <div className="modal-bg" onClick={(e) => { e.stopPropagation(); onClose() }}>
       <div className="modal" onClick={(e) => e.stopPropagation()}>
         <ConnContext.Provider value={s.connectionId}>
           <ActionCtx.Provider value={scope}>
-            <RelatedEditCtx.Provider value={{ blockId: block.id, sourceId: s.id, allowed: ctx.appId != null && canEditBlock(sb, ctx.role, ctx.user) }}>
+            <RelatedEditCtx.Provider value={related}>
               <RecordView row={entry.row} cols={entry.cols} layout={r.layout} block={r.block} editing={editing} onClose={onClose} sourceId={s.id} />
             </RelatedEditCtx.Provider>
             {editing && <p className="cal-edit-hint">{editing.click === 'single' ? 'Click a value to change it.' : 'Double-click a value to change it.'}</p>}
-            {(main.length > 0 || missing) && (
-              <div className="dup-linked">
-                <h4>From the main record</h4>
-                {missing ? <small>The main record could not be found.</small> : <dl>{main.map(([f, v]) => <Fragment key={f}><dt>{f}</dt><dd>{v || '—'}</dd></Fragment>)}</dl>}
-              </div>
-            )}
-            {unplaced.length > 0 && <div className="rec-actions">{unplaced.map((a) => <ActionBtn key={a.id} button={a} block={r.block} row={entry.row} />)}</div>}
+            {linked}
+            {buttons}
           </ActionCtx.Provider>
         </ConnContext.Provider>
       </div>
@@ -96,6 +110,7 @@ export function CalendarBlock({ block, popupViews }: { block: Block; popupViews:
   const [open, setOpen] = useState<Entry>()
   const [moreDay, setMoreDay] = useState<string>()
   const [synced, setSynced] = useState<Date>()
+  const touch = useTouch(), [tappedDay, setTappedDay] = useState<Date>()   // with a finger: the month shows dots, and the day tapped is listed beside it
   const sec = block.config.refreshSec
   const weekStart = cfg?.weekStart ?? 1
   const weekends = cfg?.showWeekends ?? true
@@ -103,6 +118,9 @@ export function CalendarBlock({ block, popupViews }: { block: Block; popupViews:
   const showTime = cfg?.showTime ?? true
 
   useEffect(() => { setView(cfg?.view ?? 'month') }, [cfg?.view])
+  // the day's list is under the month on an upright screen: its first entry comes into view when a day is tapped
+  const dayList = useRef<HTMLElement>(null)
+  useEffect(() => { if (tappedDay) dayList.current?.children[1]?.scrollIntoView({ block: 'nearest', behavior: matchMedia('(prefers-reduced-motion: reduce)').matches ? 'auto' : 'smooth' }) }, [tappedDay])
 
   // What identifies each source's query, so a changed setting reloads only what it must.
   const keys = sources.map((s) => JSON.stringify([s.id, s.connectionId, s.tableId, s.viewId, s.filters, s.startField, s.limit]))
@@ -213,7 +231,8 @@ export function CalendarBlock({ block, popupViews }: { block: Block; popupViews:
   })), [selKey, sources, data, hidden, range, cfg])
   const byDay = useMemo(() => groupByDay(entries, range.from, range.to), [entries, range])
 
-  const step = (n: number) => setCursor((c) => view === 'week' ? addDays(c, 7 * n) : new Date(c.getFullYear(), c.getMonth() + n, 1))
+  const step = (n: number) => { setTappedDay(undefined); setCursor((c) => view === 'week' ? addDays(c, 7 * n) : new Date(c.getFullYear(), c.getMonth() + n, 1)) }
+  const goToday = () => { setTappedDay(undefined); setCursor(startOfDay(new Date())) }
   const today = startOfDay(new Date())
   const title = view === 'week'
     ? `${range.from.toLocaleDateString(undefined, { month: 'short', day: 'numeric' })} – ${range.to.toLocaleDateString(undefined, { month: 'short', day: 'numeric', year: 'numeric' })}`
@@ -275,6 +294,43 @@ export function CalendarBlock({ block, popupViews }: { block: Block; popupViews:
     )
   }
 
+  /** For fingers: one entry as a tall row with everything the chips and their tooltips say, in full. */
+  const entryRow = (e: Entry) => {
+    const end = e.src.endField ? parseWhen(e.row[e.src.endField]) : undefined
+    const when = whenText({ start: e.start, startTime: e.hasTime, end: end?.date, endTime: end?.hasTime }, showTime)
+    const more = [sources.length > 1 ? e.src.label : '', ...(e.src.detailFields ?? []).map((f) => showText(e.row[f], e.cols.find((c) => c.title === f))), ...mainOf(e).filter(([, v]) => v).map(([f, v]) => `${f}: ${v}`)].filter(Boolean).join(' · ')
+    return (
+      <button key={e.key} type="button" className="tcal-row" style={{ ['--c' as string]: e.accent }} onClick={() => setOpen(e)}>
+        <span><b>{e.title}</b>{(when || more) && <small>{when && <em>{when}</em>}{when && more ? ' · ' : ''}{more}</small>}</span>
+        <i aria-hidden="true">›</i>
+      </button>
+    )
+  }
+  const touchMonth = () => {
+    const sel = openDay(days, monthStart, today, tappedDay), list = byDay.get(dayKey(sel)) ?? []
+    return (
+      <div className="tcal">
+        <div className="tcal-grid" style={{ gridTemplateColumns: `repeat(${cols}, minmax(0, 1fr))`, ...(heightOf(block).value ? { ['--cal-day-h' as string]: `${heightOf(block).value}px` } : {}) }}>
+          {weekdayNames.map((n, i) => <div key={i} className="tcal-wd" aria-hidden="true">{n}</div>)}
+          {days.map((d) => {
+            const k = dayKey(d), on = +d === +sel, all = byDay.get(k) ?? [], { dots, more } = dotsFor(all)
+            return (
+              <button key={k} type="button" className={'tcal-day' + (d.getMonth() !== monthStart.getMonth() ? ' other' : '') + (+d === +today ? ' today' : '') + (on ? ' on' : '')} aria-pressed={on} aria-current={+d === +today ? 'date' : undefined}
+                aria-label={`${d.toLocaleDateString(undefined, { weekday: 'long', day: 'numeric', month: 'long' })}, ${all.length === 0 ? 'nothing' : all.length === 1 ? '1 entry' : `${all.length} entries`}`} onClick={() => setTappedDay(d)}>
+                <b>{d.getDate()}</b>
+                {dots.length > 0 && <span className="tcal-dots">{dots.map((e) => <i key={e.key} style={{ background: e.accent }} />)}{more > 0 && <small>+{more}</small>}</span>}
+              </button>
+            )
+          })}
+        </div>
+        <section ref={dayList} className="tcal-list" aria-live="polite" aria-label="The day's entries">
+          <h3>{sel.toLocaleDateString(undefined, { weekday: 'long', day: 'numeric', month: 'long' })}</h3>
+          {list.length ? list.map(entryRow) : <p>Nothing on this day.</p>}
+        </section>
+      </div>
+    )
+  }
+
   const agendaDays = [...byDay.keys()].sort()
 
   return (
@@ -282,14 +338,15 @@ export function CalendarBlock({ block, popupViews }: { block: Block; popupViews:
       <div className="cal-bar">
         <div className="cal-nav">
           <button onClick={() => step(-1)} aria-label="Previous">‹</button>
-          <button onClick={() => setCursor(startOfDay(new Date()))}>Today</button>
+          {touch ? <b className="cal-title">{title}</b> : <button onClick={goToday}>Today</button>}
           <button onClick={() => step(1)} aria-label="Next">›</button>
+          {touch && <button onClick={goToday}>Today</button>}
         </div>
-        <b className="cal-title">{title}</b>
+        {!touch && <b className="cal-title">{title}</b>}
         {sec !== 0 && errors.length === 0 && <span className="live" title={`Live: ${sec === undefined ? 'updates as soon as the database changes' : `checks every ${sec}s`}${synced ? ` · last loaded ${synced.toLocaleTimeString()}` : ''}`}>●</span>}
         <div className="cal-views">
           {(['month', 'week', 'agenda'] as View[]).map((v) => (
-            <button key={v} className={view === v ? 'on' : ''} onClick={() => setView(v)}>{v[0].toUpperCase() + v.slice(1)}</button>
+            <button key={v} className={view === v ? 'on' : ''} aria-pressed={touch ? view === v : undefined} onClick={() => setView(v)}>{v[0].toUpperCase() + v.slice(1)}</button>
           ))}
         </div>
       </div>
@@ -303,7 +360,7 @@ export function CalendarBlock({ block, popupViews }: { block: Block; popupViews:
             const allowed = canHide(cfg, s)                 // the builder decides, per calendar
             const off = allowed && hidden.has(s.id)
             return (
-              <button key={s.id} className={'cal-key' + (off ? ' off' : '')} disabled={!allowed}
+              <button key={s.id} className={'cal-key' + (off ? ' off' : '')} disabled={!allowed} aria-pressed={touch && allowed ? !off : undefined}
                 onClick={() => setHidden((h) => { const n = new Set(h); if (n.has(s.id)) n.delete(s.id); else n.add(s.id); return n })}
                 title={allowed ? (off ? 'Show on the calendar' : 'Hide from the calendar') : undefined}>
                 <span className="cal-sw" style={swatch} />{s.label}<small>{counts[s.id] ?? 0}</small>
@@ -324,7 +381,7 @@ export function CalendarBlock({ block, popupViews }: { block: Block; popupViews:
               <div key={k} className={'cal-arow' + (+d === +today ? ' today' : '')}>
                 <div className="cal-adate"><b>{d.getDate()}</b><small>{d.toLocaleDateString(undefined, { weekday: 'short' })}</small></div>
                 <div className="cal-alist">
-                  {byDay.get(k)!.map((e) => (
+                  {touch ? byDay.get(k)!.map(entryRow) : byDay.get(k)!.map((e) => (
                     <button key={e.key} className="cal-aitem" onClick={() => setOpen(e)}>
                       <span className="cal-bar-mark" style={{ background: e.accent, ...(e.style.border ? { outline: String(e.style.border) } : {}) }} />
                       <span className="cal-atext">
@@ -338,7 +395,7 @@ export function CalendarBlock({ block, popupViews }: { block: Block; popupViews:
             )
           })}
         </div>
-      ) : (
+      ) : touch && view === 'month' ? touchMonth() : (
         <div className="cal-grid" style={{ gridTemplateColumns: `repeat(${cols}, minmax(0, 1fr))`, ...(heightOf(block).value ? { ['--cal-day-h' as string]: `${heightOf(block).value}px` } : {}) }}>
           {weekdayNames.map((n, i) => <div key={i} className="cal-wd">{n}</div>)}
           {days.map(dayCell)}

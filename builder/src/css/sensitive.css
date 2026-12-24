@@ -1,0 +1,37 @@
+/* Sensitive pages and elements: the PIN card, the closed element, and the builder's switches (Sensitive.tsx). */
+.sens-page { flex: 1; display: grid; place-items: center; padding: 16px; }
+.sens-card { width: min(360px, 100%); margin: 0 auto; display: flex; flex-direction: column; align-items: center; gap: 8px; text-align: center; }
+.sens-card h2 { margin: 6px 0 0; font-size: 22px; font-weight: 700; text-transform: none; letter-spacing: 0; color: var(--ink); }
+.sens-card p { margin: 0; color: var(--mute); line-height: 1.5; }
+.sens-lock { position: relative; width: 64px; height: 64px; border-radius: 50%; display: grid; place-items: center; font-size: 26px; font-weight: 700; background: color-mix(in srgb, var(--iface, var(--accent)) 16%, var(--panel)); color: var(--iface, var(--accent)); }
+.sens-lock i { position: absolute; right: -6px; bottom: -4px; width: 28px; height: 28px; border-radius: 50%; display: grid; place-items: center; font-size: 14px; font-style: normal; background: var(--panel); box-shadow: 0 1px 4px rgba(16, 24, 40, .25); }
+.sens-block { display: flex; padding: 0; }
+.sens-open { flex: 1; min-height: 140px; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 4px; border: 1.5px dashed var(--line); border-radius: inherit; background: transparent; color: var(--ink); font-size: 16px; }
+.sens-open:hover { border-color: var(--iface, var(--accent)); }
+.sens-open > span { font-size: 24px; }
+.sens-open small { color: var(--mute); }
+.nav-pin { font-size: 11px; opacity: .65; margin-left: auto; }
+.accessbtn.sens-on { color: var(--ink); background: color-mix(in srgb, #f59e0b 16%, transparent); }
+.sens-warn { margin: 4px 8px 8px; padding: 8px 10px; border-radius: 8px; font-size: 12.5px; line-height: 1.45; background: color-mix(in srgb, #f59e0b 13%, var(--panel)); }
+.sens-warn p { margin: 0; }
+.sens-warn p + p { margin-top: 6px; }
+.sens-field { display: flex; flex-direction: column; gap: 3px; }
+.sens-field .sens-warn { margin: 4px 0; }
+.navgroup-head .navlock { flex: none; }
+/* the builder's page header has more buttons now: they go to a second line instead of squeezing the page's name */
+.page-head:has(> .pagetitle) { flex-wrap: wrap; row-gap: 6px; }
+.page-head > .pagetitle { flex: 1 1 200px; min-width: 160px; }
+
+/* a phone held sideways: the keys come first */
+@media (max-height: 500px) {
+  .touch .sens-page { place-items: start center; padding: 8px; }
+  .touch .sens-lock, .touch .sens-card p small { display: none; }
+  .touch .sens-card { gap: 4px; }
+  .touch .sens-card h2 { margin: 0; font-size: 18px; }
+  .touch .sens-card .lk-key { width: 60px; height: 46px; border-radius: 23px; }
+  .touch .sens-card .lk-pad { gap: 6px 18px; }
+}
+/* its pop-ups hang from the whole header, so none of them opens behind the side menu when the buttons wrap */
+.page-head:has(> .pagetitle) { position: relative; }
+.page-head:has(> .pagetitle) > .rel { position: static; }
+.page-head:has(> .pagetitle) > .rel > .popover.right { right: 24px; left: auto; }

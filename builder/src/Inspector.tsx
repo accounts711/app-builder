@@ -1,4 +1,5 @@
 import { useEffect, useState } from 'react'
+import type { ReactNode } from 'react'
 import { ActionsInspector, ButtonInspector } from './Actions'
 import { CalendarInspector } from './CalendarInspector'
 import { DrillInspector, EmptyStateControl } from './DrillInspector'
@@ -34,6 +35,8 @@ import type { Agg, Block, BlockConfig, ColumnMeta, NcRecord, PopupView, TableMet
 
 interface Props {
   block: Block
+  /** The "Ask for PIN" switch (the builder draws it: it needs the page and the app). */
+  sensitive?: ReactNode
   tables: TableMeta[]
   columns: ColumnMeta[]
   views: ViewMeta[]
@@ -65,7 +68,7 @@ export function Inspector(props: Props) {
   return <SettingsBoundary block={props.block}><KnownInspector {...props} block={normalizeBlock(props.block)} /></SettingsBoundary>
 }
 
-function KnownInspector({ block, tables, columns, views, siblings, pages, popupViews, onViewsChange, onChange, fieldMap, onFieldMapChange, pageHasRange = false, onTake }: Props) {
+function KnownInspector({ block, tables, columns, views, siblings, pages, popupViews, onViewsChange, onChange, fieldMap, onFieldMapChange, pageHasRange = false, onTake, sensitive }: Props) {
   const c = block.config
   const [sample, setSample] = useState<NcRecord>()
   const [conns, setConns] = useState<ConnInfo[]>([])
@@ -110,6 +113,7 @@ function KnownInspector({ block, tables, columns, views, siblings, pages, popupV
         <input type="range" min={2} max={12} value={block.span} onChange={(e) => set({ span: +e.target.value })} />
       </label>
       <HeightControl block={block} onChange={onChange} />
+      {sensitive}
       {(block.type === 'calendar' || block.type === 'timechart') && <DateScopeControl block={block} columns={[]} onChange={onChange} pageHasRange={pageHasRange} />}
 
       {block.type === 'divider' ? (

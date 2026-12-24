@@ -1,6 +1,7 @@
-import { useEffect, useRef } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { DEMO } from './demo'
 import type { Page } from './types'
+import { visitToken } from './visit'
 
 /**
  * A portal page: the HTML runs in a sandboxed frame (no cookies, no way into the app). Its calls to n8n arrive here as
@@ -41,12 +42,15 @@ export function PortalFrame({ appId, page, draft, reloadKey, onBlocked }: {
     return () => window.removeEventListener('message', onMsg)
   }, [appId, page.id, draft])
 
+  // the frame can't send headers, so a sensitive page's visit goes in its address (it only works with this sign-in, while the visit lasts)
+  const [visit] = useState(visitToken)
+  const src = `/portal${draft ? '-draft' : ''}/${appId}/${page.id}${visit ? `?visit=${visit}` : ''}`
   if (DEMO) return <div className="empty big">Portal pages need the app server, so they are not available in the offline demo.</div>
   if (appId == null) return <div className="empty big">Save the app first (Save draft), then the page will appear here.</div>
   return (
     <iframe
       key={`${page.id}:${reloadKey ?? 0}`} ref={ref} className="portal-frame" title={page.name}
-      src={`/portal${draft ? '-draft' : ''}/${appId}/${page.id}`}
+      src={src}
       // No `sandbox` attribute on purpose: the server sends a `Content-Security-Policy: sandbox ...` header with every portal
       // page, which isolates it the same way (no cookies, no access to the app) and also covers pages opened inside the page.
       // Putting the same rules on the iframe as well made some embedded browsers refuse to load it.

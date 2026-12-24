@@ -1,4 +1,5 @@
 import { DEMO, demoColumns, demoRows, demoTables } from './demo'
+import { dropVisit, visitToken } from './visit'
 import { migrateLayout, stampVersion } from './portable'
 import { buildShowcase } from './showcase'
 import type { HistoryEntry, NocoState } from './history-core'
@@ -73,11 +74,14 @@ export function watchFetch() {
   if (DEMO || typeof window === 'undefined' || (window.fetch as { watched?: boolean }).watched) return
   const plain = window.fetch.bind(window)
   const watched = async (input: RequestInfo | URL, init?: RequestInit) => {
+    let url: URL
+    try { url = new URL(typeof input === 'string' ? input : input instanceof URL ? input.href : input.url, location.href) } catch { return plain(input, init) }
+    if (url.origin !== location.origin) return plain(input, init)
+    const visit = visitToken()   // on a sensitive page: every request says which visit it belongs to
+    if (visit) { const headers = new Headers(init?.headers ?? (input instanceof Request ? input.headers : undefined)); headers.set('x-visit', visit); init = { ...init, headers } }
     const r = await plain(input, init)
     if (r.status !== 423 && r.status !== 403) return r
-    let url: URL
-    try { url = new URL(typeof input === 'string' ? input : input instanceof URL ? input.href : input.url, location.href) } catch { return r }
-    if (url.origin !== location.origin) return r
+    if (visit && r.headers.get('x-visit-over')) { dropVisit(visit); window.dispatchEvent(new CustomEvent('app-visit-over', { detail: visit })) }
     if (r.status === 423) r.clone().json().then((j: { locked?: boolean }) => { if (j?.locked) window.dispatchEvent(new Event('app-locked')) }).catch(() => {})
     else r.clone().json().then((j: { code?: string }) => { if (j?.code === 'network') window.dispatchEvent(new Event('app-blocked')) }).catch(() => {})
     return r
@@ -294,6 +298,21 @@ export async function createRecord(appId: number, block: Block, values: Record<s
   return call<{ row: NcRecord }>('/api/records', { method: 'POST', body: JSON.stringify({ appId, blockId: block.id, values }) })
 }
 
+/** A changed record. `undo` is there when the change can be taken back for a short while (ordinary values; not pictures, links, or anything a workflow has already acted on). */
+export interface Changed { row: NcRecord; undo?: string }
+const demoUndos = new Map<string, () => NcRecord>()
+const demoUndo = (r: NcRecord, diff: Record<string, { from: unknown }>): string | undefined => {
+  if (!Object.keys(diff).length) return undefined
+  const id = 'demo' + Math.random()
+  demoUndos.set(id, () => { for (const [f, d] of Object.entries(diff)) r[f] = d.from; return { ...r } })
+  return id
+}
+/** Takes back one change (the `undo` it came with). Fails when it is too late, or when someone has changed the record again since. */
+export async function undoChange(undo: string): Promise<{ row: NcRecord }> {
+  if (DEMO) { const f = demoUndos.get(undo); demoUndos.delete(undo); if (!f) throw new Error('It is too late to undo that.'); return { row: f() } }
+  return call<{ row: NcRecord }>('/api/records/undo', { method: 'POST', body: JSON.stringify({ undo }) })
+}
+
 /** Saves one or more fields of a record. The server checks permissions again and records the change in its audit log. */
 /** Demo mode keeps the edits made in this tab, so the history panel has something to show. */
 const demoHistory: Record<string, HistoryEntry[]> = {}
@@ -303,7 +322,7 @@ export async function getRecordHistory(appId: number, block: Block, key: unknown
   return call<{ entries: HistoryEntry[]; since?: string; nocodb?: NocoState; older?: boolean; windowStart?: string }>('/api/records/history?' + q)
 }
 
-export async function updateRecord(appId: number, block: Block, key: unknown, changes: Record<string, unknown>, where: 'grid' | 'popup' = 'grid', source?: { id: string; tableId?: string }): Promise<{ row: NcRecord }> {
+export async function updateRecord(appId: number, block: Block, key: unknown, changes: Record<string, unknown>, where: 'grid' | 'popup' = 'grid', source?: { id: string; tableId?: string }): Promise<Changed> {
   if (DEMO) {
     const rows = demoRows[source?.tableId ?? block.tableId ?? ''] ?? []
     const r = rows.find((x) => x.Id === key)
@@ -312,9 +331,9 @@ export async function updateRecord(appId: number, block: Block, key: unknown, ch
     for (const [f, v] of Object.entries(changes)) { const was = r[f]; r[f] = typeof r[f] === 'number' && v !== null && v !== '' ? Number(v) : v; diff[f] = { from: was ?? null, to: r[f] ?? null } }
     const hk = `${source?.tableId ?? block.tableId ?? ''}|${String(key)}`
     ;(demoHistory[hk] ??= []).push({ at: new Date().toISOString(), who: 'you', action: 'edit', changes: diff })
-    return { row: { ...r } }
+    return { row: { ...r }, undo: demoUndo(r, diff) }
   }
-  return call<{ row: NcRecord }>('/api/records', { method: 'PATCH', body: JSON.stringify({ appId, blockId: block.id, key, changes, where, ...(source ? { sourceId: source.id } : {}) }) })
+  return call<Changed>('/api/records', { method: 'PATCH', body: JSON.stringify({ appId, blockId: block.id, key, changes, where, ...(source ? { sourceId: source.id } : {}) }) })
 }
 
 /**
@@ -322,21 +341,21 @@ export async function updateRecord(appId: number, block: Block, key: unknown, ch
  * may edit in this popup, that the field is one the list allows, and that the record really belongs to the open one (`parentKey`)
  * through the list's links.
  */
-export async function updateRelatedRecord(appId: number, at: { blockId: string; sourceId?: string }, related: { itemId: string; parentKey: unknown; tableId: string }, key: unknown, changes: Record<string, unknown>): Promise<{ row: NcRecord }> {
+export async function updateRelatedRecord(appId: number, at: { blockId: string; sourceId?: string }, related: { itemId: string; parentKey: unknown; tableId: string }, key: unknown, changes: Record<string, unknown>): Promise<Changed> {
   if (DEMO) {
     const r = (demoRows[related.tableId] ?? []).find((x) => x.Id === key)
     if (!r) throw new Error('That record no longer exists.')
     for (const [f, v] of Object.entries(changes)) r[f] = typeof r[f] === 'number' && v !== null && v !== '' ? Number(v) : v
     return { row: { ...r } }
   }
-  return call<{ row: NcRecord }>('/api/records', { method: 'PATCH', body: JSON.stringify({ appId, blockId: at.blockId, key, changes, where: 'popup', ...(at.sourceId ? { sourceId: at.sourceId } : {}), related }) })
+  return call<Changed>('/api/records', { method: 'PATCH', body: JSON.stringify({ appId, blockId: at.blockId, key, changes, where: 'popup', ...(at.sourceId ? { sourceId: at.sourceId } : {}), related }) })
 }
 
 /**
  * Presses an "update" button: the server applies the button's own saved changes to the record (the page only names button and
  * record). `input` is the value the person typed when the button asks for one (written to the button's `prompt.field`).
  */
-export async function runRecordAction(appId: number, blockId: string, button: ActionButton, key: unknown, tableId?: string, source?: { id: string }, input?: string): Promise<{ row: NcRecord; changed: boolean }> {
+export async function runRecordAction(appId: number, blockId: string, button: ActionButton, key: unknown, tableId?: string, source?: { id: string }, input?: string): Promise<Changed & { changed: boolean }> {
   if (DEMO) {
     const rows = demoRows[tableId ?? ''] ?? []
     const r = rows.find((x) => x.Id === key)
@@ -355,9 +374,9 @@ export async function runRecordAction(appId: number, blockId: string, button: Ac
       if (String(was ?? '') !== String(v ?? '')) { r[s.field] = v; diff[s.field] = { from: was ?? null, to: v ?? null } }
     }
     if (Object.keys(diff).length) (demoHistory[`${tableId ?? ''}|${String(key)}`] ??= []).push({ at: new Date().toISOString(), who: 'you', action: 'edit', changes: diff })
-    return { row: { ...r }, changed: Object.keys(diff).length > 0 }
+    return { row: { ...r }, changed: Object.keys(diff).length > 0, undo: demoUndo(r, diff) }
   }
-  return call<{ row: NcRecord; changed: boolean }>('/api/records/action', { method: 'POST', body: JSON.stringify({ appId, blockId, buttonId: button.id, key, ...(source ? { sourceId: source.id } : {}), ...(input !== undefined ? { input } : {}) }) })
+  return call<Changed & { changed: boolean }>('/api/records/action', { method: 'POST', body: JSON.stringify({ appId, blockId, buttonId: button.id, key, ...(source ? { sourceId: source.id } : {}), ...(input !== undefined ? { input } : {}) }) })
 }
 
 /** Presses a "copy" button: the server makes one new record from the chosen fields of this one, then applies the button's set values. */

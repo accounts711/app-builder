@@ -1,16 +1,25 @@
-import { useState } from 'react'
+import { useContext, useEffect, useState } from 'react'
 import { Popover } from './chrome'
 import { uid } from './data'
-import { DateValueInput, WithinInput } from './DateInputs'
+import { DateValueInput, DayTiles, PeriodTiles, WithinInput } from './DateInputs'
+import { DATE_MODES, dateMode, filterMatches } from './filter-core'
 import { barPeriod, choices, defaultOp, isActive, kindOf, matches, opDef, OPS, startOp } from './filters'
 import type { Cond, FieldKind } from './filters'
+import { NavCtx } from './navctx'
+import { getTableTitle } from './nocodb'
+import { ChoiceSheet, Sheet } from './Sheet'
+import { useTouch } from './touch'
+import { chipText, offeredOps, opWords, pickedOf, sameOp, showWords, spanConds, switchOp, tapChoice } from './touch-forms-core'
+import { Segment, Stepper, Tiles } from './TouchInputs'
 import type { BarFilter, Block, BlockConfig, CondOp, ColumnMeta, NcRecord } from './types'
 
 /**
  * What the person using the app has changed. Presets keep the designer's defaults until touched; `match` is their choice of
  * all / any (unset = the designer's default). Kept only while the page is open: leaving the page starts again from the defaults.
+ * `off` (touch): the filter is set to "Any", for the ones with nothing to empty, such as a tick box.
  */
-export interface BarState { preset: Record<string, Partial<Cond>>; adhoc: (Cond & { id: string })[]; match?: 'all' | 'any' }
+type Change = Partial<Cond> & { off?: boolean }
+export interface BarState { preset: Record<string, Change>; adhoc: (Cond & { id: string })[]; match?: 'all' | 'any' }
 export const emptyBar: BarState = { preset: {}, adhoc: [] }
 const pkey = (b: BarFilter) => b.id ?? b.field
 
@@ -18,7 +27,7 @@ const colOf = (columns: ColumnMeta[], field: string) => columns.find((c) => c.ti
 
 /** The filter as it currently stands: the designer's setup plus whatever the person changed (including the field, if allowed). */
 function effective(b: BarFilter, columns: ColumnMeta[], st: BarState): [Cond, FieldKind] {
-  const p = st.preset[pkey(b)] ?? {}
+  const { off: _off, ...p } = st.preset[pkey(b)] ?? {}
   const field = b.changeField && p.field ? p.field : b.field
   const kind = kindOf(colOf(columns, field)?.uidt)
   const base: Cond = field === b.field ? { field, op: startOp(b, kind), value: b.value, values: b.values } : { field, op: defaultOp(kind) }
@@ -33,18 +42,23 @@ const fieldOptions = (b: BarFilter, columns: ColumnMeta[]) => {
   return pick.includes(b.field) ? pick : [b.field, ...pick]
 }
 
+/** One filter as the conditions it stands for: one, or two for a period between two dates picked by hand. */
+const partsOf = (c: Cond): Cond[] => (c.op === 'within' ? spanConds(c.field, c.value) : undefined) ?? [c]
+const counts = (c: Cond, k: FieldKind) => partsOf(c).some((p) => isActive(p, k))
+
 export function applyBar(rows: NcRecord[], cfg: BlockConfig, st: BarState, columns: ColumnMeta[]): NcRecord[] {
   const conds: [Cond, FieldKind][] = []
   for (const b of cfg.filterBar ?? []) {
-    if (!b.field) continue
+    if (!b.field || st.preset[pkey(b)]?.off) continue
     conds.push(effective(b, columns, st))
   }
   for (const a of st.adhoc) conds.push([a, kindOf(colOf(columns, a.field)?.uidt)])
-  const live = conds.filter(([c, k]) => c.field && isActive(c, k))
+  const live = conds.filter(([c, k]) => c.field && counts(c, k))
   if (!live.length) return rows
   // AND (every filter) unless this person, or the designer's default, chose OR (any one filter)
   const any = (cfg.filterMatchLocked ? cfg.filterMatch : st.match ?? cfg.filterMatch) === 'any'
-  return rows.filter((r) => any ? live.some(([c, k]) => matches(r, c, k)) : live.every(([c, k]) => matches(r, c, k)))
+  const fits = (r: NcRecord, [c, k]: [Cond, FieldKind]) => partsOf(c).every((p) => matches(r, p, k))
+  return rows.filter((r) => any ? live.some((l) => fits(r, l)) : live.every((l) => fits(r, l)))
 }
 
 // ---------- value control (used by the viewer bar and the designer's "starting value") ----------
@@ -127,10 +141,11 @@ function Chip({ label, kind, cond, options, lockOp, fields, kindFor, onPatch, on
   )
 }
 
-/** Filter controls above a block, for the person using the app. */
-export function FilterBar({ block, columns, rows, state, onChange }: {
-  block: Block; columns: ColumnMeta[]; rows: NcRecord[]; state: BarState; onChange: (s: BarState) => void
-}) {
+interface BarProps { block: Block; columns: ColumnMeta[]; rows: NcRecord[]; state: BarState; onChange: (s: BarState) => void }
+/** Filter controls above a block, for the person using the app: a row of small ones, or one big button and a panel with a finger. */
+export function FilterBar(p: BarProps) { return useTouch() ? <TouchFilters {...p} /> : <SmallBar {...p} /> }
+
+function SmallBar({ block, columns, rows, state, onChange }: BarProps) {
   const c = block.config
   const allowed = (c.allowFilterFields?.length ? c.allowFilterFields : columns.filter((x) => !x.pk).map((x) => x.title))
   const dirty = state.adhoc.length > 0 || Object.keys(state.preset).length > 0 || state.match !== undefined
@@ -179,6 +194,154 @@ export function FilterBar({ block, columns, rows, state, onChange }: {
       )}
       {dirty && <button className="linkbtn" onClick={() => onChange(emptyBar)}>Reset</button>}
     </div>
+  )
+}
+
+// ---------------------------------------- with a finger ----------------------------------------
+
+/** One filter in the panel: how it stands now, and what may be done with it. */
+interface Item {
+  key: string; label: string; cond: Cond; kind: FieldKind; col?: ColumnMeta; on: boolean
+  locked?: boolean                // the operator may not be changed
+  fixed?: boolean                 // nothing about it may be changed (a locked "is checked")
+  fields?: string[]               // the fields it may be switched to
+  patch: (p: Change) => void
+  clear?: () => void; remove?: () => void
+}
+/** Panels start date filters on a period and choice filters on "any of": the ones with tiles. */
+const easyOp = (kind: FieldKind): CondOp => (kind === 'date' ? 'within' : kind === 'select' ? 'anyof' : defaultOp(kind))
+const yesNo = (kind: FieldKind) => kind === 'checkbox' || kind === 'attachment'
+/** What turns a filter off: its value emptied; "Any" for yes / no ones; "is empty" goes back to one that needs a value. */
+const offPatch = (kind: FieldKind, op: CondOp): Change => ({ value: undefined, values: undefined, ...(opDef(kind, op).input !== 'none' ? {} : yesNo(kind) ? { off: true } : { op: easyOp(kind) }) })
+
+function itemsOf({ block, columns, state, onChange }: BarProps, allowed: string[]): Item[] {
+  const out: Item[] = []
+  for (const b of block.config.filterBar ?? []) {
+    if (!b.field) continue
+    const k = pkey(b), mine = state.preset[k], [now, kind] = effective(b, columns, state)
+    const none = opDef(kind, now.op).input === 'none', fixed = !!b.lockOp && none
+    const on = !mine?.off && counts(now, kind)
+    // an untouched date filter without a value: show periods, not "is" with one day
+    const cond = kind === 'date' && !on && !b.lockOp && !b.op && !mine?.op ? { ...now, op: 'within' as const, value: undefined } : now
+    const patch = (p: Change) => onChange({ ...state, preset: { ...state.preset, [k]: { ...mine, off: undefined, ...(cond.op !== now.op ? { op: cond.op } : {}), ...p } } })
+    out.push({
+      key: k, label: b.label || now.field, cond, kind, col: colOf(columns, now.field), on, locked: b.lockOp, fixed, fields: b.changeField ? fieldOptions(b, columns) : undefined, patch,
+      clear: fixed ? undefined : () => patch(offPatch(kind, cond.op)),
+    })
+  }
+  for (const a of state.adhoc) {
+    const col = colOf(columns, a.field), kind = kindOf(col?.uidt), remove = () => onChange({ ...state, adhoc: state.adhoc.filter((x) => x.id !== a.id) })
+    out.push({ key: a.id, label: a.field, cond: a, kind, col, on: counts(a, kind), fields: allowed, remove, clear: remove, patch: ({ off: _, ...p }) => onChange({ ...state, adhoc: state.adhoc.map((x) => (x.id === a.id ? { ...x, ...p } : x)) }) })
+  }
+  return out
+}
+const dayText = (v?: string) => { const { mode, days, date } = dateMode(v); return mode === 'days_ago' ? `${days} days ago` : mode === 'days_from_now' ? `${days} days from now` : DATE_MODES.find((m) => m.id === mode && !m.exact)?.label ?? date ?? '' }
+/** The chip names the field a switched filter works on now, not the label it was given ("Search in"); "Ordered (within…)" is "Ordered". */
+const chipOf = (i: Item) => chipText(i.fields ? i.cond.field : i.kind === 'date' ? i.label.replace(/\s*\([^)]*\)$/, '') || i.label : i.label, i.kind, i.cond, dayText)
+
+/** The control under a filter's name: tiles, Any / Yes / No, periods, minus and plus, or a text box. */
+function BigValue({ item: i, rows }: { item: Item; rows: NcRecord[] }) {
+  const { cond, kind, patch } = i, input = opDef(kind, cond.op).input
+  if (yesNo(kind)) {
+    const yes: CondOp = kind === 'checkbox' ? 'checked' : 'nempty', no: CondOp = kind === 'checkbox' ? 'unchecked' : 'empty'
+    if (i.fixed) return <p className="flt-fixed">{cond.op === yes ? 'Yes' : 'No'} <small>(always on)</small></p>
+    return <Segment label={i.label} value={!i.on ? 'any' : cond.op === yes ? 'yes' : 'no'} options={[...(i.remove ? [] : [{ value: 'any', label: 'Any' }]), { value: 'yes', label: 'Yes' }, { value: 'no', label: 'No' }]}
+      onPick={(v) => (v === 'any' ? i.clear?.() : patch({ op: v === 'yes' ? yes : no }))} />
+  }
+  if (input === 'none') return null
+  if (input === 'preset') return <PeriodTiles value={barPeriod(cond.value)} hide={['next_week']} onChange={(v) => patch({ value: v })} />
+  if (input === 'date') return <DayTiles value={cond.value ?? ''} onChange={(v) => patch({ value: v })} />
+  if (input === 'number') return <Stepper value={cond.value ?? ''} name={i.label} placeholder="Any" aria-label={`${i.label} ${opWords(cond.op, kind)}`} onChange={(v) => patch({ value: v })} />
+  if (input === 'one' || input === 'many') {
+    const options = choices(i.col, cond.field, rows), picked = pickedOf(cond, input)
+    // a choice that is on but no longer offered can still be tapped off
+    if (options.length) return <Tiles options={[...options, ...picked.filter((x) => !options.includes(x))]} picked={picked} colors={i.col?.colors} onTap={(o) => patch(tapChoice(cond, input, o, i.locked))} />
+    if (input === 'many') return <CondValue kind={kind} op={cond.op} values={cond.values} options={[]} onChange={patch} />
+  }
+  return <input type="text" autoCapitalize="off" autoCorrect="off" enterKeyHint="done" placeholder="Any" aria-label={i.label} value={cond.value ?? ''} onChange={(e) => patch({ value: e.target.value })} onKeyDown={(e) => { if (e.key === 'Enter') e.currentTarget.blur() }} />
+}
+
+function TouchFilters(props: BarProps) {
+  const { block, columns, rows, state, onChange } = props, c = block.config
+  const [open, setOpen] = useState(false)
+  const allowed = c.allowFilterFields?.length ? c.allowFilterFields : columns.filter((x) => !x.pk).map((x) => x.title)
+  const items = itemsOf(props, allowed), on = items.filter((i) => i.on)
+  const any = (c.filterMatchLocked ? c.filterMatch : state.match ?? c.filterMatch) === 'any'
+  if (!columns.length) return <div className="flt-bar" />   // the filters depend on the kind of each field, known in a moment
+  return (
+    <div className="flt-bar" onClick={(e) => e.stopPropagation()}>
+      <button type="button" className={'flt-btn' + (on.length ? ' primary' : '')} aria-haspopup="dialog" onClick={() => setOpen(true)}>
+        <svg viewBox="0 0 20 20" width="18" height="18" aria-hidden="true"><path d="M3 5h14M6 10h8M8.5 15h3" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" /></svg>
+        Filters{on.length > 0 && ` · ${on.length}`}
+      </button>
+      {on.length > 1 && any && <span className="flt-any">Any of:</span>}
+      {on.map((i) => (
+        <span key={i.key} className={'flt-chip' + (i.clear ? '' : ' fixed')}>
+          <button type="button" className="flt-text" onClick={() => setOpen(true)}>{chipOf(i)}</button>
+          {i.clear && <button type="button" className="flt-x" aria-label={`Remove filter: ${chipOf(i)}`} onClick={i.clear}>✕</button>}
+        </span>
+      ))}
+      {open && <FilterPanel {...props} items={items} allowed={allowed} count={applyBar(rows, c, state, columns)} onClose={() => setOpen(false)} />}
+    </div>
+  )
+}
+
+function FilterPanel({ block, columns, rows, state, onChange, items, allowed, count, onClose }: BarProps & { items: Item[]; allowed: string[]; count: NcRecord[]; onClose: () => void }) {
+  const c = block.config
+  const [ask, setAsk] = useState<{ what: 'field' | 'op'; key?: string }>()
+  const [table, setTable] = useState('')
+  useEffect(() => { let live = true; if (block.tableId) getTableTitle(block.tableId, block.connectionId).then((t) => { if (live) setTable(t) }).catch(() => {}); return () => { live = false } }, [block.tableId, block.connectionId])
+  // a filter handed over by a tile on another page is applied to the list as well (LiveBlock), so it counts here too
+  const { incoming } = useContext(NavCtx), n = incoming && columns.some((x) => x.title === incoming.field) ? count.filter((r) => filterMatches(r, incoming)).length : count.length
+  const canTwo = items.length >= 2 || (!!c.allowFilters && items.length >= 1)
+  const match = (c.filterMatchLocked ? c.filterMatch : state.match ?? c.filterMatch) ?? 'all'
+  const start = itemsOf({ block, columns, rows, state: emptyBar, onChange }, allowed)
+  const changed = state.adhoc.length > 0 || Object.keys(state.preset).length > 0 || state.match !== undefined
+  // everything off, also what the designer switched on to start with (going back to that is a button at the end)
+  const clearAll = () => onChange({ adhoc: [], match: undefined, preset: Object.fromEntries((c.filterBar ?? []).filter((b) => b.field).flatMap((b) => {
+    const i = start.find((x) => x.key === pkey(b))
+    return i?.on && !i.fixed ? [[pkey(b), offPatch(i.kind, i.cond.op)]] : []
+  })) })
+  const it = items.find((i) => i.key === ask?.key), kindFor = (f: string) => kindOf(colOf(columns, f)?.uidt)
+  const pickField = (field: string) => {
+    const p = { field, op: easyOp(kindFor(field)), value: undefined, values: undefined }
+    if (it) { if (field !== it.cond.field) it.patch(it.locked ? { ...p, op: defaultOp(kindFor(field)) } : p) } else onChange({ ...state, adhoc: [...state.adhoc, { id: uid(), ...p }] })
+    setAsk(undefined)
+  }
+  return (
+    <Sheet title="Filters" className="flt-sheet" onClose={onClose}
+      head={<button type="button" className="flt-clear" disabled={!items.some((i) => i.on && !i.fixed) && !state.adhoc.length} onClick={clearAll}>Clear all</button>}
+      footer={<button type="button" className="primary" onClick={onClose}>{showWords(n, table)}</button>}>
+      {items.map((i) => {
+        const words = opWords(i.cond.op, i.kind), plain = yesNo(i.kind)
+        return (
+          <section key={i.key} className="flt-item" aria-label={i.label}>
+            <div className="flt-head">
+              {i.fields
+                ? <button type="button" className="flt-pick name" aria-label={`Field: ${i.cond.field}. Change it`} onClick={() => setAsk({ what: 'field', key: i.key })}>{i.label !== i.cond.field && !i.remove && <small>{i.label}</small>}<span>{i.cond.field}</span><b aria-hidden="true">▾</b></button>
+                : <h3>{i.label}</h3>}
+              {!plain && (i.locked
+                ? !['is', 'anyof', 'hasany', 'within', 'contains'].includes(i.cond.op) && <span className="flt-op">{words}</span>
+                : <button type="button" className="flt-pick" aria-label={`${i.label}: ${words}. Change it`} onClick={() => setAsk({ what: 'op', key: i.key })}><span>{words}</span><b aria-hidden="true">▾</b></button>)}
+              {i.remove && <button type="button" className="flt-del" aria-label={`Remove filter on ${i.label}`} onClick={i.remove}>✕</button>}
+            </div>
+            <BigValue item={i} rows={rows} />
+          </section>
+        )
+      })}
+      {c.allowFilters && allowed.length > 0 && <button type="button" className="flt-add" onClick={() => setAsk({ what: 'field' })}>+ Add a filter</button>}
+      {canTwo && !c.filterMatchLocked && (
+        <section className="flt-item"><div className="flt-head"><h3>Show what matches</h3></div>
+          <Segment label="Show what matches" value={match} options={[{ value: 'all', label: 'All filters' }, { value: 'any', label: 'Any one filter' }]} onPick={(v) => onChange({ ...state, match: v as 'all' | 'any' })} />
+        </section>
+      )}
+      {changed && start.some((i) => i.on && !i.fixed) && <button type="button" className="flt-add" onClick={() => onChange(emptyBar)}>Back to how it was at the start</button>}
+      {ask?.what === 'field' && <ChoiceSheet title={it ? 'Filter on which field?' : 'Add a filter on'} options={(it?.fields ?? allowed).map((f) => ({ value: f, label: f }))} value={it?.cond.field} onPick={pickField} onClose={() => setAsk(undefined)} />}
+      {ask?.what === 'op' && it && (
+        <ChoiceSheet title={it.cond.field} options={offeredOps(OPS[it.kind].map((o) => o.op), it.kind).map((o) => ({ value: o, label: opWords(o, it.kind) }))} value={sameOp(it.cond.op, it.kind)}
+          onPick={(o) => { it.patch(switchOp(it.cond, opDef(it.kind, it.cond.op).input, o as CondOp, opDef(it.kind, o as CondOp).input)); setAsk(undefined) }} onClose={() => setAsk(undefined)} />
+      )}
+    </Sheet>
   )
 }
 

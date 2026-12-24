@@ -1,9 +1,11 @@
-import { useMemo, useState } from 'react'
+import { useLayoutEffect, useMemo, useRef, useState } from 'react'
 import type { CSSProperties } from 'react'
 import { buildEntries, dayKey, isWeekend, layoutRows, rangeLabel, startOfDay, textOn, tooltipOf, weekdayName, windowFor } from './timeline-core'
 import { heightPx } from './height-core'
+import { useTouch } from './touch'
 import type { Block, ColumnMeta, NcRecord } from './types'
 import './css/timeline.css'
+import './css/touch-calendar.css'
 
 /**
  * A timeline: the block's records as bars over a run of days (a week, a fortnight or a month at a time), one row per group
@@ -22,13 +24,20 @@ export function TimelineBlock({ block, rows, columns, onOpen }: { block: Block; 
   const grouped = !!cfg?.groupField
   const timelineRows = useMemo(() => layoutRows(entries, win, grouped), [entries, win, grouped])
 
+  // with a finger the days keep a width a finger can hit and the strip scrolls sideways: it opens at today when that is off to the right
+  const touch = useTouch(), body = useRef<HTMLDivElement>(null)
+  useLayoutEffect(() => {
+    const el = touch ? body.current : null, day = el?.querySelector<HTMLElement>('.tl-head .tl-d.today'), first = el?.querySelector<HTMLElement>('.tl-head .tl-d')
+    if (el) el.scrollLeft = day && first ? Math.max(0, day.offsetLeft - first.offsetLeft - day.offsetWidth) : 0
+  }, [touch, offset, n, todayKey, cfg?.startField])
+
   if (!cfg?.startField) return <div className="empty">Choose the start date field →</div>
 
   const dayClass = (d: Date) => 'tl-d' + (dayKey(d) === todayKey ? ' today' : '') + (isWeekend(d) ? ' wkend' : '')
   const footnote = skipped > 0 ? `${skipped} record${skipped === 1 ? '' : 's'} with no start date ${skipped === 1 ? 'is' : 'are'} not shown.` : ''
 
   return (
-    <div className="tl" style={{ '--tl-days': n } as CSSProperties} onClick={(e) => e.stopPropagation()}>
+    <div className="tl" style={{ '--tl-days': n, ...(touch && n > 7 ? { '--tl-day': '80px' } : {}) } as CSSProperties} onClick={(e) => e.stopPropagation()}>
       <div className="tl-bar">
         <div className="cal-nav">
           <button onClick={() => setOffset((o) => o - n)} aria-label="Previous">‹</button>
@@ -39,7 +48,7 @@ export function TimelineBlock({ block, rows, columns, onOpen }: { block: Block; 
         <small className="tl-count">{entries.length} record{entries.length === 1 ? '' : 's'}</small>
       </div>
 
-      <div className={'tl-body' + (grouped ? ' grouped' : '') + (heightPx(block) ? ' fixed-h' : '')} style={heightPx(block) ? { height: heightPx(block) } : undefined}>
+      <div ref={body} className={'tl-body' + (grouped ? ' grouped' : '') + (heightPx(block) ? ' fixed-h' : '')} style={heightPx(block) ? { height: heightPx(block) } : undefined}>
         <div className="tl-head">
           {grouped && <div className="tl-corner">{cfg.groupField}</div>}
           <div className="tl-days">

@@ -1,0 +1,175 @@
+/* Filters, the page's dates, forms, the record picker, pictures and the scanner, used with a finger. Every class here is only drawn
+   on touch, or the rule starts with .touch, so a mouse never meets it. --kb is the height the on-screen keyboard covers (TouchInputs). */
+.touch .frame { --pick: var(--iface, var(--accent)); --pick-bg: color-mix(in srgb, var(--pick) 12%, var(--panel)); --pick-ink: color-mix(in srgb, var(--pick) 78%, var(--ink)); --box-line: color-mix(in srgb, var(--ink) 20%, var(--panel)); }
+
+/* ---- shared: boxes and tiles ---- */
+.touch .frame :is(.flt-sheet, .fm) :is(input:not([type=checkbox], [type=radio], [type=file]), select, textarea), .touch .frame .pickbox { width: 100%; box-sizing: border-box; min-width: 0; min-height: 56px; padding: 10px 16px; font-size: 17px; border: 1.5px solid var(--box-line); border-radius: 13px; background: var(--panel); color: var(--ink); }
+.touch .frame :is(.flt-sheet, .fm) :is(input:not([type=checkbox]), textarea):focus { outline: none; border-color: var(--pick); box-shadow: 0 0 0 4px color-mix(in srgb, var(--pick) 20%, transparent); }
+/* Safari draws date boxes narrower and centred: make them boxes like the others */
+@supports (-webkit-touch-callout: none) {
+  .touch .frame :is(.flt-sheet, .fm) input:is([type=date], [type=datetime-local]) { -webkit-appearance: none; appearance: none; display: flex; align-items: center; }
+  .touch .frame :is(.flt-sheet, .fm) input::-webkit-date-and-time-value { text-align: left; margin: 0; }
+}
+.touch .frame .ptile-wrap { display: flex; flex-direction: column; gap: 10px; min-width: 0; }
+.touch .frame .ptile-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(150px, 100%), 1fr)); gap: 10px; }
+.touch .frame .ptile, .touch .frame .ptile:hover { min-height: 54px; min-width: 0; padding: 6px 12px; display: flex; align-items: center; justify-content: center; gap: 8px; border: 1.5px solid var(--line); border-radius: 13px; background: var(--panel); color: var(--ink); font-size: 16px; font-weight: 600; line-height: 1.2; }
+.touch .frame .ptile > span { min-width: 0; overflow-wrap: anywhere; }
+.touch .frame .ptile > i, .touch .frame .pickbox > i { width: 12px; height: 12px; border-radius: 50%; flex: none; }
+.touch .frame .ptile.on, .touch .frame .ptile.on:hover { border-color: var(--pick); background: var(--pick-bg); color: var(--pick-ink); }
+.touch .frame .ptile-more, .touch .frame .ptile-more:hover { min-height: 48px; align-self: flex-start; margin: 0 0 0 -12px; padding: 0 12px; border: 0; background: none; color: var(--pick-ink); font-size: 15px; font-weight: 600; }
+.touch .frame .ptile-none { color: var(--mute); font-size: 14px; }
+.touch .frame .ptile-wrap[data-invalid] .ptile { border-color: #dc2626; }
+.touch .frame .seg-row { display: grid; grid-auto-flow: column; grid-auto-columns: minmax(0, 1fr); gap: 6px; padding: 5px; border-radius: 15px; background: color-mix(in srgb, var(--ink) 7%, var(--panel)); }
+.touch .frame .seg-row button, .touch .frame .seg-row button:hover { min-height: 48px; padding: 0 8px; border: 0; border-radius: 11px; background: none; color: var(--mute); font-size: 16px; font-weight: 600; }
+.touch .frame .seg-row button.on, .touch .frame .seg-row button.on:hover { background: var(--panel); color: var(--pick-ink); box-shadow: 0 1px 4px rgba(16, 24, 40, .2); }
+.touch .frame .stepper { display: grid; grid-template-columns: minmax(48px, 64px) minmax(84px, 1fr) minmax(48px, 64px); gap: 10px; }
+.touch .frame .stepper button, .touch .frame .stepper button:hover { min-height: 56px; padding: 0; border: 1.5px solid var(--line); border-radius: 13px; background: var(--panel); color: var(--ink); font-size: 26px; font-weight: 500; line-height: 1; }
+.touch .frame .stepper input { text-align: center; font-weight: 600; appearance: textfield; -moz-appearance: textfield; }
+.touch .frame .stepper input::placeholder { font-weight: 400; }
+.touch .frame .stepper input::-webkit-inner-spin-button, .touch .frame .stepper input::-webkit-outer-spin-button { -webkit-appearance: none; margin: 0; }
+.touch .frame .count-row { display: grid; grid-template-columns: minmax(0, 260px) auto; gap: 12px; align-items: center; color: var(--mute); font-size: 16px; }
+.touch .frame .two-dates { display: grid; grid-template-columns: repeat(auto-fit, minmax(170px, 1fr)); gap: 12px; }
+.touch .frame :is(.two-dates label, .one-date) { display: flex; flex-direction: column; gap: 6px; font-size: 15px; font-weight: 600; color: var(--mute); min-width: 0; }
+.touch .frame :is(.two-dates, .one-date) input { font-weight: 400; }
+.touch .frame .pickbox, .touch .frame .pickbox:hover { display: flex; align-items: center; gap: 10px; text-align: left; font-weight: 400; background: var(--panel); }
+.touch .frame .pickbox > span { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.touch .frame .pickbox > b { color: var(--mute); font-size: 13px; }
+.touch .frame .pickbox.empty > span { color: var(--mute); }
+.touch .frame .pickbox[aria-invalid] { border-color: #dc2626; }
+
+/* ---- filters: the button and the chips above an element ---- */
+.touch .frame .flt-bar { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; min-height: 48px; margin-bottom: 12px; }
+.touch .frame .flt-btn { min-height: 48px; padding: 0 18px; display: inline-flex; align-items: center; gap: 9px; border-radius: 13px; font-size: 16px; font-weight: 600; }
+.touch .frame .flt-btn:not(.primary):hover { background: var(--panel); border-color: var(--line); }
+.touch .frame .flt-btn.primary:hover { background: var(--accent); }
+.touch .frame .flt-any { color: var(--mute); font-size: 15px; font-weight: 600; }
+.touch .frame .flt-chip { display: inline-flex; align-items: stretch; min-height: 48px; max-width: 100%; border-radius: 24px; background: color-mix(in srgb, var(--pick) 14%, var(--panel)); color: var(--pick-ink); overflow: hidden; }
+.touch .frame .flt-chip button, .touch .frame .flt-chip button:hover { min-height: 48px; border: 0; border-radius: 0; background: none; color: inherit; font-size: 16px; font-weight: 600; }
+.touch .frame .flt-text { min-width: 0; padding: 0 0 0 18px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.touch .frame .flt-chip.fixed .flt-text { padding-right: 18px; }
+.touch .frame .flt-chip .flt-x { flex: none; width: 48px; padding: 0 4px 0 0; font-size: 16px; }
+
+/* ---- the filter panel ---- */
+.touch .frame .flt-sheet .sheet-body { display: flex; flex-direction: column; gap: 22px; }
+.touch .frame .flt-sheet .sheet-body > * { flex: none; }
+.touch .frame .flt-clear, .touch .frame .flt-clear:hover { min-height: 48px; padding: 0 16px; border-radius: 12px; font-size: 16px; font-weight: 600; background: var(--panel); border-color: var(--line); }
+.touch .frame .flt-clear:disabled { opacity: .45; }
+.touch .frame .flt-item { display: flex; flex-direction: column; gap: 8px; min-width: 0; }
+.touch .frame .flt-head { display: flex; align-items: center; gap: 4px; min-height: 32px; }
+.touch .frame .flt-head:has(button) { min-height: 48px; margin-bottom: -4px; }
+.touch .frame .flt-head h3 { margin: 0; font-size: 16px; font-weight: 600; color: var(--ink); font-family: inherit; overflow-wrap: anywhere; }
+.touch .frame .flt-op { color: var(--mute); font-size: 16px; }
+.touch .frame .flt-pick, .touch .frame .flt-pick:hover { min-height: 48px; min-width: 0; padding: 0 10px; display: inline-flex; align-items: center; gap: 7px; border: 0; background: none; color: var(--mute); font-size: 16px; font-weight: 500; }
+.touch .frame .flt-pick.name { margin-left: -10px; color: var(--ink); font-weight: 600; }
+.touch .frame .flt-pick.name small { color: var(--mute); font-size: 15px; font-weight: 500; }
+.touch .frame .flt-pick b { font-size: 12px; font-weight: 400; color: var(--mute); }
+.touch .frame .flt-del, .touch .frame .flt-del:hover { margin-left: auto; width: 48px; min-height: 48px; padding: 0; border: 0; background: none; color: var(--mute); font-size: 17px; }
+.touch .frame .flt-fixed { margin: 0; font-size: 16px; }
+.touch .frame .flt-fixed small { color: var(--mute); font-size: 14px; }
+.touch .frame .flt-add, .touch .frame .flt-add:hover { min-height: 56px; border: 1.5px dashed var(--box-line); border-radius: 13px; background: none; color: var(--ink); font-size: 16px; font-weight: 600; }
+.touch .frame .flt-sheet .sheet-foot .primary { min-height: 56px; font-size: 17px; }
+.touch .frame .flt-sheet .sheet-foot .primary:hover { background: var(--accent); }
+/* the keyboard covers the bottom of the screen: the whole panel stands on top of it */
+.touch.upright .frame .sheet.panel.flt-sheet { max-height: min(90dvh, 100%); }
+.touch.upright .frame .sheet.panel.flt-sheet.tall { height: 82dvh; }
+
+/* ---- the page's dates ---- */
+.touch .frame .dr-chips { display: flex; flex-wrap: wrap; gap: 8px; }
+.touch .frame .dr-chips button, .touch .frame .dr-chips button:hover { min-height: 48px; padding: 0 18px; border: 1.5px solid var(--line); border-radius: 24px; background: var(--panel); color: var(--ink); font-size: 16px; font-weight: 500; white-space: nowrap; }
+.touch .frame .dr-chips button.on, .touch .frame .dr-chips button.on:hover { border-color: var(--pick); background: var(--pick-bg); color: var(--pick-ink); font-weight: 600; }
+/* a phone: one row to slide along, running to the edges of the screen */
+@media (max-width: 600px) {
+  .touch .frame .dr-chips { flex: 1 0 100%; flex-wrap: nowrap; margin: 0 -12px; padding: 0 12px; overflow-x: auto; overscroll-behavior-x: contain; scrollbar-width: none; }
+  .touch .frame .dr-chips button { flex: none; }
+}
+.touch .frame .dr-span { font-size: 15px; }
+.touch .frame .dr-rules { font-size: 14px; }
+.touch .frame .flt-sheet .dr-problem { margin: 0; font-size: 15px; }
+
+/* ---- forms ---- */
+.touch .frame .fm { max-width: none; gap: 18px; font-size: 16px; }
+.touch .frame .fm-grid { gap: 20px 18px; }
+.touch .frame .fm-field { gap: 8px; scroll-margin: 60px 0 calc(100px + max(0px, var(--kb, 0px) - var(--bottom-bar, 0px))); }
+.touch .frame .fm-label { display: flex; flex-wrap: wrap; align-items: baseline; gap: 0 4px; font-size: 15px; color: color-mix(in srgb, var(--ink) 80%, var(--panel)); }
+.touch .frame .fm-label small { margin-left: auto; font-size: 14px; font-weight: 500; white-space: nowrap; color: var(--mute); }
+.touch .frame .fm-help { font-size: 14px; }
+.touch .frame .fm-err { font-size: 15px; font-weight: 600; }
+.touch .frame .fm-field.bad :is(input:not([type=checkbox]), textarea) { border-color: #dc2626; }
+.touch .frame .fm textarea { min-height: 120px; }
+.touch .frame .fm-switch { min-height: 56px; box-sizing: border-box; padding: 6px 14px 6px 16px; display: flex; align-items: center; justify-content: space-between; gap: 12px; border: 1.5px solid var(--box-line); border-radius: 13px; background: var(--panel); font-size: 17px; }
+.touch .frame .fm-switch:active { filter: brightness(.95); }
+.touch .frame .fm-field.bad .fm-switch { border-color: #dc2626; }
+.touch .frame .fm-switch input[type=checkbox] { -webkit-appearance: none; appearance: none; flex: none; width: 58px; height: 34px; margin: 0; border: 0; border-radius: 17px; background: color-mix(in srgb, var(--ink) 26%, var(--panel)); position: relative; transition: background-color .16s; }
+.touch .frame .fm-switch input[type=checkbox]::after { content: ''; position: absolute; top: 3px; left: 3px; width: 28px; height: 28px; border-radius: 50%; background: #fff; box-shadow: 0 1px 3px rgba(0, 0, 0, .3); transition: transform .18s cubic-bezier(.2, .9, .3, 1); }
+.touch .frame .fm-switch input[type=checkbox]:checked { background: var(--pick); }
+.touch .frame .fm-switch input[type=checkbox]:checked::after { transform: translateX(24px); }
+.touch .frame .quick-box { container-type: inline-size; }
+.touch .frame .quick { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
+@container (min-width: 330px) { .touch .frame .quick { grid-template-columns: repeat(4, auto); } }
+.touch .frame .quick button, .touch .frame .quick button:hover { min-height: 48px; padding: 0 6px; border: 1.5px solid var(--line); border-radius: 12px; background: var(--panel); color: var(--ink); font-size: 15px; font-weight: 600; white-space: nowrap; }
+@container (max-width: 379px) and (min-width: 330px) { .touch .frame .quick button { font-size: 14px; } }
+.touch .frame .quick button.on, .touch .frame .quick button.on:hover { border-color: var(--pick); background: var(--pick-bg); color: var(--pick-ink); }
+
+/* room to scroll the last fields above the keyboard */
+.touch .frame .fm:focus-within { padding-bottom: max(0px, calc(var(--kb, 0px) - var(--bottom-bar, 0px))); }
+/* the Add button stays in view while any of the form is. The page bar of an upright screen is below what scrolls (touch.css), so
+   only the keyboard has to be cleared, less the height of that bar. */
+.touch .frame .fm-actions { position: sticky; bottom: max(0px, calc(var(--kb, 0px) - var(--bottom-bar, 0px))); z-index: 3; gap: 10px; margin: 0 -14px -14px; padding: 12px 14px calc(12px + env(safe-area-inset-bottom)); border-top: 1px solid var(--line); border-radius: 0 0 var(--radius, 10px) var(--radius, 10px); background: var(--panel); }
+.touch .frame .box-h .fm-actions { bottom: 0; margin: 0; }   /* a form with a set height scrolls inside itself */
+/* ...but not while the keyboard is up: there would be nothing left of it. And upright a set height is not used at all. */
+.touch.kb .frame .block.box-h:has(> .fm:focus-within) { height: auto !important; }
+.touch.kb .frame .block.box-h > .fm:focus-within { overflow: visible; padding-bottom: max(3px, calc(var(--kb, 0px) - var(--bottom-bar, 0px))); }
+.touch.kb .frame .box-h > .fm:focus-within .fm-actions, .touch.upright .frame .box-h .fm-actions { bottom: max(0px, calc(var(--kb, 0px) - var(--bottom-bar, 0px))); }
+@media (max-width: 800px) { .touch .frame:not(.nostack) .block.box-h > .fm { overflow: visible; } }   /* (styles.css drops the height there) */
+/* ---- messages stay above the Add button ---- */
+html.touch .frame:has(.fm-actions):not(:has(.sheet)) .toasts { bottom: calc(100px + var(--bottom-bar, 0px) + env(safe-area-inset-bottom)); }
+.touch .frame .fm-actions button { min-height: 56px; border-radius: 13px; font-size: 17px; font-weight: 600; }
+.touch .frame .fm-actions .fm-add { flex: 1 1 200px; display: inline-flex; align-items: center; justify-content: center; gap: 10px; }
+.touch .frame .fm-actions .fm-add:hover { background: var(--accent); }
+.touch .frame .fm-actions .fm-add.done, .touch .frame .fm-actions .fm-add.done:hover { background: #15803d; border-color: #15803d; color: #fff; }
+.touch .frame .fm-actions .fm-clear, .touch .frame .fm-actions .fm-clear:hover { flex: 0 0 auto; min-width: 110px; background: var(--panel); border-color: var(--line); }
+.touch .frame .fm-actions .fm-msg { flex: 1 0 100%; box-sizing: border-box; padding: 12px 16px; border-radius: 12px; font-size: 16px; }
+.touch .frame .fm-actions .hint { flex-basis: 100%; font-size: 14px; }
+.touch .frame .spin { width: 20px; height: 20px; border-radius: 50%; border: 3px solid color-mix(in srgb, currentColor 35%, transparent); border-top-color: currentColor; animation: fm-spin .8s linear infinite; }
+@keyframes fm-spin { to { transform: rotate(1turn) } }
+
+/* ---- picking a record ---- */
+.touch .frame .lp.big { position: relative; }
+.touch .frame .lp.big .pickbox:has(+ .lp-off) { padding-right: 60px; }
+.touch .frame .lp.big .pickbox:has(+ .lp-off) > b { display: none; }
+.touch .frame .lp-off, .touch .frame .lp-off:hover { position: absolute; right: 4px; top: 4px; width: 48px; min-height: 48px; padding: 0; border: 0; background: none; color: var(--mute); font-size: 16px; }
+.touch .frame .flt-sheet .lp-find { position: sticky; top: 0; z-index: 1; }
+.touch .frame .flt-sheet.tall .sheet-body { gap: 12px; }
+.touch .frame .lp-rows { display: flex; flex-direction: column; }
+.touch .frame .lp-rows.busy { opacity: .55; }
+.touch .frame .lp-row, .touch .frame .lp-row:hover { min-height: 56px; padding: 8px 12px; display: flex; align-items: center; justify-content: space-between; gap: 12px; text-align: left; border: 0; border-bottom: 1px solid var(--line); border-radius: 0; background: none; color: var(--ink); font-size: 17px; font-weight: 500; }
+.touch .frame .lp-row > span { min-width: 0; overflow-wrap: anywhere; }
+.touch .frame .lp-row.on, .touch .frame .lp-row.on:hover { background: var(--pick-bg); color: var(--pick-ink); font-weight: 600; }
+.touch .frame .lp-note { margin: 0; color: var(--mute); font-size: 15px; }
+.touch .frame .lp-note:empty { display: none; }
+
+/* ---- pictures and files ---- */
+.touch .frame .upl { gap: 12px; }
+.touch .frame .upl-list { gap: 10px; }
+.touch .frame .upl-item { width: 108px; height: 108px; border-radius: 13px; }
+.touch .frame .upl-item .upl-file { font-size: 13px; }
+/* the cross is a 48px target with a smaller round one drawn in it */
+.touch .frame .upl-x, .touch .frame .upl-x:hover { top: 0; right: 0; width: 48px; height: 48px; min-height: 48px; border-radius: 0; background: radial-gradient(circle, rgba(15, 18, 26, .72) 15px, transparent 16px); display: grid; place-items: center; padding: 0; font-size: 14px; line-height: 1; }
+.touch .frame .upl-item.gone .upl-x { background: radial-gradient(circle, var(--accent) 15px, transparent 16px); }
+.touch .frame .upl-btns { gap: 10px; position: relative; }
+.touch .frame .upl-btns input[type=file] { left: 0; bottom: 0; min-height: 0; padding: 0; border: 0; }
+.touch .frame .upl-btns .upl-big, .touch .frame .upl-btns .upl-big:hover { flex: 1 1 160px; min-height: 56px; padding: 0 16px; border: 1.5px solid var(--box-line); border-radius: 13px; background: var(--panel); color: var(--ink); font-size: 17px; font-weight: 600; }
+.touch .frame .upl-count { flex-basis: 100%; }
+.touch .frame :is(.upl-count, .upl-note) { font-size: 14px; }
+
+/* ---- the scanner ---- */
+.touch .frame .scan-row { gap: 10px; }
+.touch .frame .scan-row > button { min-height: 56px; padding: 0 18px; border-radius: 13px; font-size: 16px; font-weight: 600; }
+.touch .frame .scan { width: min(560px, 100%); max-height: 100%; box-sizing: border-box; overflow: auto; padding: 18px; gap: 14px; border-radius: 20px; }
+.touch .frame .scan header b { font-size: 19px; }
+.touch .frame .scan header button { border-radius: 12px; width: 48px; min-height: 48px; padding: 0; font-size: 18px; }
+.touch .frame .scan :is(.scan-msg, .scan-err) { font-size: 16px; }
+.touch .frame .scan :is(.scan-msg, footer) button { width: 100%; min-height: 56px; border-radius: 13px; font-size: 17px; font-weight: 600; }
+.touch .frame .scan video { max-height: 55vh; }
+
+@media (prefers-reduced-motion: reduce) { .touch .frame .spin { animation-duration: 2.4s; } .touch .frame .fm-switch input[type=checkbox], .touch .frame .fm-switch input[type=checkbox]::after { transition: none; } }
