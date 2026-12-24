@@ -15,6 +15,17 @@ const SPLIT = {
   by: [(v) => typeof v === 'string', 'the name of a column'], items: [(v) => Array.isArray(v) && v.every((x) => isObj(x) || typeof x === 'string'), 'a list such as [{ "value": "…", "label": "…" }]'],
   show: [(v) => Array.isArray(v) && v.every((x) => SPLIT_SHOW.includes(x)), `a list of ${SPLIT_SHOW.join(', ')}`], rest: KINDS.text, linkPage: KINDS.group,
 }
+/** What some settings of a chart over time must look like. (The same tests as CHART in normalize-core.ts.) */
+const whole = (lo, hi) => [(v) => Number.isInteger(v) && v >= lo && v <= hi, `a whole number from ${lo} to ${hi}`], oneOf = (list) => [(v) => list.includes(v), `one of ${list.join(', ')}`]
+const names = (v) => isObj(v) && Object.values(v).every((x) => typeof x === 'string'), yesNo = [(v) => typeof v === 'boolean', 'true or false']
+const CHART = {
+  showAs: oneOf(['amount', 'share', 'index', 'difference', 'differencePct']),
+  gapFill: [(v) => isObj(v) && typeof v.a === 'string' && typeof v.b === 'string' && (v.good === undefined || v.good === null || ['aAbove', 'bAbove'].includes(v.good)), 'a group such as { "a": "sales", "b": "costs", "good": "aAbove" }'],
+  maxGroups: whole(2, 15), startShown: whole(1, 15), legendOrder: oneOf(['size', 'az', 'fixed']), autoSummary: yesNo, viewerDates: yesNo,
+  splitExclude: [(v) => Array.isArray(v) && v.every((x) => typeof x === 'string'), 'a list of names'], labels: [names, 'a group such as { "The long name": "Short" }'],
+  linkPage: [(v) => typeof v === 'string' || names(v), 'the id of a page, or a group with a page for each value'],
+}
+const HEX = /^#[0-9a-f]{6}$/i
 const RANGES = ['today', 'last7', 'last28', 'last30', 'thisWeek', 'lastWeek', 'last12w', 'thisMonth', 'lastMonth', 'last3m', 'thisYear', 'ytd', 'last12m', 'custom']
 const STEPS = ['week', 'month', 'auto']
 
@@ -27,6 +38,8 @@ export function layoutIssues(layout) {
   if (!isObj(layout) || !Array.isArray(layout.pages)) return [{ key: 'pages', text: 'The design has no list of pages.' }]
   const idOf = (x, i) => (typeof x?.id === 'string' && x.id ? x.id : `#${i + 1}`)
   if (layout.sensitiveSections !== undefined && layout.sensitiveSections !== null && !(Array.isArray(layout.sensitiveSections) && layout.sensitiveSections.every((s) => typeof s === 'string'))) out.push({ key: 'sensitiveSections', text: '"sensitiveSections" must be a list of section names.' })
+  const colours = layout.departmentColours
+  if (colours !== undefined && colours !== null && !(isObj(colours) && Object.values(colours).every((v) => typeof v === 'string' && HEX.test(v)))) out.push({ key: 'departmentColours', text: '"departmentColours" must be a group such as { "Classes": "#166ee1" }.' })
   layout.pages.forEach((p, pi) => {
     const pk = idOf(p, pi), add = (key, text) => out.push({ key: `${pk}|${key}`, text })
     if (!isObj(p)) { add('page', `Page ${pi + 1} is not a page.`); return }
@@ -70,6 +83,8 @@ export function layoutIssues(layout) {
       }
       const split = isObj(c.supersum) && isObj(c.supersum.breakdown) ? c.supersum.breakdown : {}
       for (const [k, [ok, what]] of Object.entries(SPLIT)) if (split[k] !== undefined && split[k] !== null && !ok(split[k])) bad(`supersum.breakdown.${k}`, what)
+      const chart = isObj(c.timechart) ? c.timechart : {}
+      for (const [k, [ok, what]] of Object.entries(CHART)) if (chart[k] !== undefined && chart[k] !== null && !ok(chart[k])) bad(`timechart.${k}`, what)
       const heat = isObj(c.calendar) && isObj(c.calendar.heat) ? c.calendar.heat : undefined
       if (heat && heat.filters !== undefined && heat.filters !== null && !(Array.isArray(heat.filters) && heat.filters.every(isObj))) bad('calendar.heat.filters', 'a list of filters')
       for (const [g, k] of INNER) {

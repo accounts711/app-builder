@@ -1,5 +1,5 @@
 import { PopupViewsCtx } from './RelatedRecords'
-import { FieldMapCtx } from './timechart-ctx'
+import { ChartsCtx, FieldMapCtx } from './timechart-ctx'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { Toasts } from './Actions'
 import { loadApps, saveApp } from './api'
@@ -231,10 +231,12 @@ export function Builder({ appId }: { appId: number | 'new' }) {
   const state = !meta.published ? 'unpublished' : dirty || meta.hasDraft ? 'changes' : 'live'
   const stateLabel = { unpublished: 'Not published', changes: 'Unpublished changes', live: 'Published' }[state]
   const color = app.layout.color || DEFAULT_COLOR
+  const canvas = app.layout.pages.find((p) => p.id === page?.id)
+  const charts = useMemo(() => ({ colours: app.layout.departmentColours, blocks: canvas?.blocks, pageId: canvas?.id }), [app.layout.departmentColours, canvas])
   const themed = useAppTheme(app.layout)   // the Edit canvas follows the app's theme too, so colours and fonts are seen while designing
 
   return (
-    <PopupViewsCtx.Provider value={app.layout.popupViews ?? []}><FieldMapCtx.Provider value={app.layout.fieldMap}><div className="designer-wrap">
+    <PopupViewsCtx.Provider value={app.layout.popupViews ?? []}><FieldMapCtx.Provider value={app.layout.fieldMap}><ChartsCtx.Provider value={charts}><div className="designer-wrap">
       <header className="designbar">
         <Link to="/" className="backlink" onNavigate={leave}>← Apps</Link>
         <strong className="dname">{app.layout.name}</strong>
@@ -414,7 +416,7 @@ export function Builder({ appId }: { appId: number | 'new' }) {
               : sel
               ? <Inspector block={sel} sensitive={<SensitiveField layout={app.layout} page={page} block={sel} tables={tables} onChange={(nb) => editBlocks((bs) => bs.map((b) => (b.id === nb.id ? nb : b)))} />} pageHasRange={hasDates} onTake={(how) => void sharePart(app.layout, page.id, how, sel.id)} tables={tables} columns={selCols} views={selViews} siblings={page.blocks} pages={app.layout.pages.map((p) => ({ id: p.id, name: p.name }))}
                   popupViews={popupViews} onViewsChange={setViews}
-                  fieldMap={app.layout.fieldMap} onFieldMapChange={(fieldMap) => editLayout({ fieldMap })}
+                  fieldMap={app.layout.fieldMap} onFieldMapChange={(fieldMap) => editLayout({ fieldMap })} colours={app.layout.departmentColours} onColours={(departmentColours) => editLayout({ departmentColours })}
                   onChange={(nb) => { editBlocks((bs) => bs.map((b) => (b.id === nb.id ? nb : b))); syncViewButtons(sel, nb) }} />
               : (
                 <div className="props-empty">
@@ -431,7 +433,7 @@ export function Builder({ appId }: { appId: number | 'new' }) {
       {partDialog === 'add' && <AddPartDialog pageName={page.name} portal={!!page.portal} onClose={() => setPartDialog(undefined)}
         onAdd={(part) => { const r = putPart(app.layout, part, page.id); editLayout(r.layout); setPageId(r.pageId); setSelId(r.blockId); setPartDialog(undefined) }} />}
       <Toasts />
-    </div></FieldMapCtx.Provider></PopupViewsCtx.Provider>
+    </div></ChartsCtx.Provider></FieldMapCtx.Provider></PopupViewsCtx.Provider>
   )
 }
 

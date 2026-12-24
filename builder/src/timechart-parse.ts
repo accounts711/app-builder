@@ -178,6 +178,7 @@ const AFTER_SPLIT: TcPhrase[] = [
   { group: 'Add a total line', phrases: ['with a total line', 'with a total', 'plus the total', 'plus a total', 'and the total', 'a total line', 'total line'], set: { totalLine: true }, show: 'On' },
   { group: 'Show as', phrases: ['share of the total', 'share of total', 'share', 'shares', 'percentage of the total', 'percentage of total', 'percent of total', 'as a percentage', 'percentage of', '% of'], set: { showAs: 'share' }, show: 'Share of the total (%)' },
   { group: 'Show as', phrases: ['growth', 'index', 'indexed', 'compared to where they started', 'compared with where they started', 'grew', 'grown', 'growing', 'grew most', 'grew the most', 'fastest growing', 'growing fastest'], set: { showAs: 'index' }, show: 'Index (first full period = 100)' },
+  { group: 'Show as', phrases: ['difference only', 'only the difference', 'as a difference', 'as the difference', 'the difference', 'difference'], set: { showAs: 'difference' }, show: 'Difference from the comparison (with “The period before” when no comparison is named)' },
   { group: 'Compare with', phrases: ['{vs} {last} year', 'year on year', 'yoy', '{vs?} same time last year', '{vs?} same weeks last year', '{vs?} same week last year',
     '{vs?} same days last year', '{vs?} same day last year', '{vs?} same month last year', '{vs?} same months last year', '{vs?} same period last year', '{vs?} year before',
     'with {last} year', 'to {last} year', "with {last} year's", 'with the same time {last} year'], set: { compare: 'lastYear' }, show: 'The same time last year' },
@@ -349,6 +350,7 @@ export function parseDescription(text: string, ctx: TcParseContext): TcParseResu
     const u = free && used.find((x) => x.group === 'Time range' && /^(?:last|past|previous)\b/.test(x.said))
     if (u) checks.push(chk('compare', 'warn', `You wrote “compare”, but not what with: “${u.said}” was read as the time range. If you meant “compared with ${u.said}”, set “Compare with” (or write “vs ${u.said}”).`))
   }
+  if (set.showAs === 'difference' && !('compare' in set)) set.compare = 'prev'   // a difference needs something to take it from
   const stackWhy = set.compare && set.compare !== 'none' ? 'a comparison' : set.showAs === 'index' ? 'an index' : set.measure === 'avg:money' || String(set.measure ?? '').startsWith('avg:') ? 'an average' : ''
   if (set.chartType === 'stacked' && stackWhy) {   // stacked bars add the lines up: not with a comparison, an index or an average
     delete set.chartType
@@ -406,7 +408,7 @@ export function parseDescription(text: string, ctx: TcParseContext): TcParseResu
   if (Object.keys(departments).length) changes.departments = departments
   if (focus) changes.focus = focus
   // a share that still can't be drawn (an average, or one line) is said, so the status isn't "Understood everything"
-  const why = set.showAs === 'share' ? showAsReason(tcConfig({ sources: [], ...changes })) : ''
+  const why = set.showAs === 'share' || set.showAs === 'difference' ? showAsReason(tcConfig({ sources: [], ...changes })) : ''
   if (why && !checks.some((c) => c.key === 'showAs')) checks.push(chk('showAs', 'warn', `${why} The chart shows the amounts until then.`))
   // leftover words (filler words dropped from the ends of each run)
   const leftovers: string[] = []

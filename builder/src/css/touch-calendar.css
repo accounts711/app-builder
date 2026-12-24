@@ -135,21 +135,21 @@
 .touch .frame .tc-ctrls { gap: 10px 12px; }
 .touch .frame .tc .vq-g { flex-wrap: wrap; max-width: 100%; }
 .touch .frame .tc .vq { border-radius: 12px; max-width: 100%; }
-.touch .frame .tc :is(.vq button, .tblbtn, .fobtn) { min-height: 48px; padding: 0 16px; font-size: 15px; font-weight: 600; }
-.touch .frame .tc :is(.tblbtn, .fobtn) { border-radius: 12px; }
+.touch .frame .tc .vq button { min-height: 48px; padding: 0 16px; font-size: 15px; font-weight: 600; }
 .touch .frame .tc .vq button:not([aria-pressed="true"]):hover { background: transparent; }
 .touch .frame .tc .vq button[aria-pressed="true"]:hover { background: var(--accent); }
 .touch .frame .tc :is(.vq-l, .tc-state) { font-size: 14px; }
 .touch .frame .tc button.mini { min-height: 44px; padding: 0 14px; font-size: 14px; border-radius: 10px; }
-.touch .frame .tc-pick { gap: 12px 16px; padding: 12px; border-radius: 12px; }
 .touch .frame .tc .check { min-height: 44px; align-items: center; gap: 10px; font-size: 15px; }
 .touch .frame .tc .check input { margin: 0; }
-.touch .frame .tc .lgrows { grid-template-columns: repeat(auto-fill, minmax(min(100%, 420px), 1fr)); gap: 6px 14px; }
-.touch .frame .tc .lgrow .fbtn { min-height: 44px; padding: 4px 10px; font-size: 15px; border-radius: 10px; }
-.touch .frame .tc .lgrow button.fbtn { border-color: var(--line); }
-.touch .frame .tc .lgrow button.fbtn[aria-pressed="true"] { border-color: var(--accent); }
+.touch .frame .tc .lgrows { gap: 8px; }
+.touch .frame .tc .lgrow .fbtn { min-height: 48px; padding: 4px 6px 4px 16px; font-size: 15px; }
+.touch .frame .tc .lgrow .only { min-height: 48px; min-width: 48px; padding: 0 16px 0 8px; font-size: 14px; }
+.touch .frame .tc .lgrow > .fbtn:last-child { padding-right: 16px; }
 .touch .frame .tc .lgrow .tv { display: inline; width: auto; min-width: 0; min-height: 0; padding: 0; border-radius: 0; background: none; }
-.touch .frame .tc .lgrow .check { font-size: 14px; padding: 0 4px; }
+.touch .frame .tc .linkbtn { min-height: 48px; padding: 0 8px; font-size: 15px; background: none; }
+.touch .frame .tc .vq-g :is(select, input) { min-height: 48px; padding: 0 12px; font-size: 16px; border-radius: 12px; }
+.touch .frame .tc-change { min-height: 48px; font-size: 15px; border-radius: 12px; }
 .touch .frame .tc :is(.lg-key, .tc-legend) { gap: 6px 10px; font-size: 14px; }
 .touch .frame .tc .lg { min-height: 32px; }
 .touch .frame .tc .lg[data-hl-kind] { min-height: 44px; padding: 0 12px; border: 1px solid var(--line); border-radius: 10px; cursor: pointer; user-select: none; -webkit-user-select: none; }

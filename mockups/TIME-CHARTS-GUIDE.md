@@ -70,12 +70,12 @@ Your tables use different names for the same things: the sale date is “Booked 
   - “No change” means the two are the same.
 - **Line styles.** The key above the legend says what each line style means:
   - A **solid** line is “This period”, followed by its dates. On a chart split by department or channel the colours are named in the legend rows instead, and “Solid: this period” only appears when there is a comparison line to tell it from.
-  - A **dashed**, **dotted** or **faded** line is the comparison, for example “Same weeks last year” or “Last month, same days”. When only one department shows its comparison, the key says “Same weeks last year (Classes only)”, or “(click a department to show it)” when none is focused.
+  - A **dashed**, **dotted** or **faded** line is the comparison, for example “Same weeks last year” or “Last month, same days”. When only one department shows its comparison, the key says “Same weeks last year (Classes only)”, or “(click a line to show it)” when none is focused.
 - **“So far”.** The last point is usually unfinished (this week, today). It is drawn dotted with a hollow circle, and the legend says so, for example “Last point is this week so far (Mon – Fri 3pm)”. It looks low because the period isn't over. The comparison is cut at the same point (same weekday and time), so the % is fair.
   - A **first** point that starts before the range (for example “w/c 29 Dec 2025” when the range starts on 1 Jan) is drawn the same way, and the legend says “The first point covers 1–4 Jan 2026 only”.
   - With “The unfinished period” set to “Leave it out”, the big number, the % and the “Based on” line leave it out too.
 - **Details on a point.** Point at the chart with the mouse or tap it. One box lists **every department** at that period, biggest first, each with its comparison and change, for example under “w/c 30 Nov 2026” and “Last year: w/c 1 Dec 2025”: “Classes €2,525 · last year €3,100 · ▼ 19%”, “Workshops €2,380 · last year €2,065 · ▲ 15%”, and so on. With the keyboard, Tab goes to the latest point of each chart, Left/Right move along a line, Up/Down move between lines, and Home/End jump to the first or last point. Each point reads out, for example, “w/c 30 Nov 2026 · Classes: €2,525 · Same week last year (w/c 1 Dec 2025): €3,100 · ▼ 19%”.
-- **“Show as table”** swaps the chart for a table with one row per period, one column per line (comparisons included, for example “Classes · Same weeks last year”) and a “Total” row at the bottom (“Average” for an average). The period column stays in view when the table scrolls sideways, and the unfinished row says where the comparisons are cut, for example “(so far; both up to Fri 3pm)”. Click it again to get the chart back.
+- **View → Table** swaps the chart for a table with one row per period, one column per line (comparisons included) and a “Total” row at the bottom (“Average” for an average). The period column stays in view when the table scrolls sideways.
 - **Notes under the chart** say when a table is left out and why, for example “Gift vouchers left out: no Tickets / places” or “Open studio passes has dates only, so it's left out of hourly charts”. They also say when a table starts after the range or the comparison begins, which makes the comparison too low, for example “Class bookings starts on 1 Jun 2025; older Classes sales are in “All ticket sales (old system)”, so the comparison before then is missing. Tick “All ticket sales (old system)” in “Tables in this chart” to add them.”, and when some amounts can't be read.
 - **The footer** shows how many sales the chart counts, from how many tables, and from when to when, for example “Based on 2,415 sales from 5 tables, 28 Sep – 18 Dec 2026 · Times in studio time”.
 
@@ -83,24 +83,27 @@ Your tables use different names for the same things: the sale date is “Booked 
 
 Departments are drawn **together, overlapping**, so you can compare them directly. Each department always has the same colour, set once in “Matching fields…”.
 
-- **The legend is a list of departments**: colour, name, total for the range and the change, for example “Classes €27,400 ▲ 10%”. The line above it says what the numbers are: “Total for the last 12 weeks, and the change vs the same weeks last year. Click a department to focus it.”
-- **Focus a department**: click its name in the legend (or press Enter/Space on it), or click its line. Its lines go bold and the others fade but stay visible. The line under the legend says “Focused on Classes.” Click it again, or “Show all”, to unfocus.
-- **Hide and show**: untick “Show” next to a department to hide it. “Only this one” hides all the others. The line under the legend lists what is hidden (“Hidden: Events, Gift vouchers.”), and the big number says “· all departments, including hidden ones”. “Show all” brings everything back. On a phone each legend row is one tap target (focus); hiding is in “Departments: Pick…”.
-- **“Departments: All | Pick…”** above the chart does the same from one list: “Pick…” opens “Show these departments” with a tickbox each, and “Close the list” closes it. “All” shows them all again.
-- **Many lines with a comparison.** Five departments with last year make 10 lines. Then the comparison is shown **for the focused department only** (the one the builder chose in “Department focused at first”, or else the first in the legend, until you click another), and the legend says so: “Same weeks last year (Classes only)” and “Same weeks last year shown for Classes only — click a department to switch.” After “Show all” unfocuses everything, no comparison line is drawn and the legend says “Click a department to show its same weeks last year line.” The button “Show the comparison only for the focused department” turns this off and on for your screen.
-- **End labels.** On a wide line chart each line ends with its name and last value, with “so far” when the last point is unfinished (“Classes €1.1k so far”). On a narrower chart only the first word of the name is used. Labels are pushed apart so they never overlap. With more than 6 lines only the focused one, the total and the 3 biggest get a label.
-- **The total line** (if the builder added it) is thicker, in the text colour, and called “All departments”. It is drawn only on line charts; on bars it is in the legend with “In the table; drawn only as Lines”.
+- **A button for each department**, above the chart: colour, name, total for the range and its change, green or red by what is good news, for example “Classes €27,400 ▲ 10%”. The line above says what the numbers are. The change is against the finished days of the period before (the same as a tile with the same dates), or against last year up to the same point when that is the comparison.
+- **Show and hide**: tap a button. “only” inside it hides all the others. “Show all”, “Hide all” and “Biggest first / A–Z” are above the buttons. On a phone the buttons are one row that scrolls sideways.
+- **“Other”** holds the smallest departments. Tap it to give each its own line; “Fewer” puts them back.
+- **Focus**: click a line on the chart. It goes bold and the others fade. Click it again to undo (“Show all” does it too, except where only one line shows its comparison). Pointing at a button or a line does the same for a moment.
+- **Many lines with a comparison.** Five departments with last year make 10 lines. Then the comparison is shown **for the focused department only** (the one the builder chose in “Department focused at first”, or else the first in the legend, until you press **compare** on another button or click its line), and the legend says so: “Same weeks last year (Classes only)” and “Same weeks last year shown for Classes only — press “compare” on another button to switch.” “Show all” brings hidden lines back; one line keeps its comparison. Clicking the focused line itself takes the comparison away, and the legend then says how to show one. The button “Compare every line” draws them all for your screen, and “Compare one line at a time” goes back.
+- **End labels.** On a wide line chart each line ends with its name and last value, with “so far” when the last point is unfinished (“Classes €1.1k so far”). On a narrower chart only the first word of the name is used. Labels are pushed apart so they never overlap. When there isn't room for all of them, only the focused one, the total and the 3 biggest get a label.
+- **The total line** (if the builder added it) is thicker, in the text colour, and called “All departments”. It is drawn only on line charts; on bars it is in the legend with “Only in the table”.
 - **Share of the total (%)** shows each department as a % of all departments in each period, so departments of different size compare fairly. The legend adds “· 28% of all”. With a comparison, the box on a point gives the change in points (“▲ 2 points”); the legend's change is still the % change of the money. The big number and the “Total” row stay in money.
 - **Index (first full period = 100)** makes every line 100 in the first **full** week or month: 120 means 20% more than then. This shows which department is growing fastest whatever its size. If the first point is cut short (1–6 Sep), it is left out, and the note under the chart says so: “Every line is 100 in w/c 7 Sep (the first full week): 120 means 20% more than then. The first point is left out because it covers 1–6 Sep 2026 only.” A department with nothing in that period has no index line, and the note says why. The box on a point adds the money in brackets.
 - **Small charts.** If the builder chose “One small chart each”, you get one small chart per department instead, all on the same scale, and the page says “One small chart per department, so the lines stay readable. All use the same scale.” Each small chart has its total and change next to its name.
-- These choices (focus, hide, pick, comparison for the focused one) change only your own screen. They are not saved.
+- These choices are kept on that person's own device, for that chart. “Reset” appears once something was changed, and goes back to the builder's design.
 
 ### Switches for staff
 
-If the builder allowed them, each card has:
-- “Day | Week | Month” to change the step. Only the steps that fit the time range are shown. After a change, the card says so, for example “Showing by day (changed on this page)”.
-- “Compare: Off | Period before | Last year” to turn the comparison on or off.
-- These change only your own view. They are not saved.
+Above the chart (on a small phone under it, behind “Change view”), each only when the builder left it on:
+
+- **Show each**: Day, Week or Month.
+- **Compare with**: Nothing, The weeks before, or Same time last year.
+- **View**: Lines, Difference only (with a comparison), or Table.
+- **Dates**: the usual ranges and “Pick dates…”. Not there when the chart follows the page's own dates.
+- **Reset**: only after a change.
 
 ### The five example charts (tab “What staff see”)
 
@@ -152,7 +155,7 @@ The panel opens with the settings of “Departments compared, weekly”. You can
 - “Add a total line (all departments)” (only with a split): an extra “All departments” line. Not with “Share of the total”.
 - “Show as”: “Amounts”, “Share of the total (%)” or “Index (first full period = 100)”. Share needs a split and a total (not an average); when it can't be used it is greyed out and the reason is written under it.
 - “Compare with”: “Nothing”, “The period before”, “The same time last year” or “Both”. The exact dates being compared are written under it. For “This year so far” and “Last 12 months” the period before already is last year, so “Both” is greyed out there, with the reason written under it.
-- “Show the comparison only for the focused department” (only with a split and a comparison). It is on unless you untick it, and it only does something when there are more lines than “Most lines before small charts”; the hint under it says whether it is in use now, for example “On now: 5 departments, each with the same weeks last year, make 10 lines — more than 5. Staff click a department to switch which one shows its comparison.”
+- “Show the comparison only for the focused department” (only with a split and a comparison). It is on unless you untick it, and it only does something when there are more lines than “Most lines before small charts”; the hint under it says whether it is in use now, for example “On now: 5 departments, each with the same weeks last year, make 10 lines — more than 5.” Staff press “compare” on a button, or click a line, to switch.
 - “Department focused at first” (only with a split): “None” or a department. Staff can still click another. With “None”, the first department in the legend is focused at first when the comparison is shown for the focused department only.
 - “Comparison line looks”: Dashed, Dotted or Faded.
 - “Chart type”: “Automatic”, “Lines”, “Bars side by side”, “Stacked bars” or “Table”. Automatic gives bars for days of the week or times of day, and for up to 12 points when there is one line and no comparison. Otherwise (several departments, a comparison or a total line) it gives lines. “Stacked bars” is greyed out with a comparison, an index or an average, because stacked bars add the lines up; the reason is written under it.
@@ -348,8 +351,8 @@ The “Describe your chart” box reads the request with a fixed list of phrases
    - `CARD [data-chart-state]` must be `ready`. `empty` means no sales, no usable table, or custom dates not set (the message says which). `too-many` means more than 90 points: pick a longer step or a shorter range.
    - The “Based on N sales from N tables, …” line (`CARD [data-chart-based]`) must cover the dates and the number of tables you expect. A table with no rows in the range still counts as a table.
    - `CARD [data-chart-leftout] li` lists tables left out of this chart.
-   - Click “Show as table” (`CARD [data-chart-action="table"]`) and read `CARD table[data-chart-data]`. With one line, the first number in the “Total” row equals the big number (`CARD [data-chart-kpi]`). With a split, add up the department or channel columns and skip the “· Same … last year” or “· Last …” comparison columns and the “All departments” column. With “Share” or “Index”, the cells are % or index points, but the “Total” row (“Total (€)”) is still money and adds up the same way. For “Average Money taken per sale” the row is called “Average”, and with a split it can't be checked by adding, so check one row instead. The unit (€, sales, tickets) is in its own span: compare the digits only. Then click “Show as table” again to go back to the chart.
-   - Hidden departments are left out of the table. If someone clicked “Only this one” or unticked “Show”, click “Show all” first.
+   - Click “Table” (`CARD [data-chart-action="table"]`) and read `CARD table[data-chart-data]`. With one line, the first number in the “Total” row equals the big number (`CARD [data-chart-kpi]`). With a split, add up the department or channel columns and skip the “· Same … last year” or “· Last …” comparison columns and the “All departments” column. With “Share” or “Index”, the cells are % or index points, but the “Total” row (“Total (€)”) is still money and adds up the same way. For “Average Money taken per sale” the row is called “Average”, and with a split it can't be checked by adding, so check one row instead. The unit (€, sales, tickets) is in its own span: compare the digits only. Then click “Show as table” again to go back to the chart.
+   - Hidden departments are left out of the table. If a button is off, click “Show all” first.
 10. **Save.** In the builder, click “Save draft” once and wait for “Draft saved”. Then click “Preview” and look at the chart (look only, do not click).
 11. **Report to the owner.** Say what you built: the title, the summary sentence word for word, the tables used and any left out (with the reason), anything you changed or confirmed in “Matching fields”, anything you decided for them (the amber answers), and anything you couldn't do (filters). Do not publish.
 
@@ -362,7 +365,7 @@ The “Describe your chart” box reads the request with a fixed list of phrases
 - [ ] “Date field” is “Sale date (from Matching fields)” unless the owner asked otherwise.
 - [ ] The comparison dates under “Compare with” are the ones the owner meant.
 - [ ] `CARD [data-chart-state]` is `ready` (`CARD` = `[data-chart-card="builder"]` in the mockup, `section.block.sel [data-chart-card]` in the builder), and the “Based on” line (`CARD [data-chart-based]`) has the right dates and number of tables.
-- [ ] A spot check with “Show as table” in the builder card agrees with the big number: the first “Total” cell for one line, or the sum of the department or channel columns without the comparison columns and without “All departments”.
+- [ ] A spot check with “Table” in the builder card agrees with the big number: the first “Total” cell for one line, or the sum of the department or channel columns without the comparison columns and without “All departments”.
 - [ ] Draft saved, not published.
 
 ### Worked examples
@@ -622,7 +625,7 @@ This chart leaves out the old-system table. To add a mixed table (one with a Dep
 - **Week start.** Weeks start on Monday unless “Weeks start on” says Sunday (“sunday weeks” in a request sets it). “w/c” means “week commencing”.
 - **Last year lines up by weekday for days and weeks** (52 weeks back, so Fri 18 Dec 2026 is compared with Fri 19 Dec 2025). For months, quarters and years it lines up **by calendar month**. So “this month vs the same month last year”, shown by day, compares 1–18 Dec 2026 with 2–19 Dec 2025.
 - **“Last 3 months” and “Last 12 months” are calendar months.** They mean this month so far plus the 2 (or 11) before, not 90 or 365 days. “Last 12 weeks” is this week plus the 11 before.
-- **Many overlapping lines with a comparison** show the comparison for the focused department only. That is on purpose: staff click a department to switch. Untick “Show the comparison only for the focused department” to draw every comparison line, or untick “Compare with”, or choose “One small chart each”.
+- **Many overlapping lines with a comparison** show the comparison for the focused department only. That is on purpose: staff press “compare” on a button (or click a line) to switch. Untick “Show the comparison only for the focused department” to draw every comparison line, or untick “Compare with”, or choose “One small chart each”.
 - **Share needs a split and a total.** With no split, or with an average, “Share of the total (%)” is greyed out. A total line can't be added to a share (it is always 100%).
 - **Index starts at the first full period.** If the first point is cut short (“The first point covers 1–6 Sep 2026 only”), it is left out and the next one is the 100, as the note under the chart says. A department with nothing in that period gets no index line, with a note.
 - **A total line is only drawn as Lines.** “Automatic” then picks lines. On bars it is only in the legend and the table.
@@ -641,7 +644,7 @@ This chart leaves out the old-system table. To add a mixed table (one with a Dep
 - **Choice groups are real radios under styled boxes.** Click the radio or its label. Read `.checked` to confirm; the colour alone doesn't tell you.
 - **Apply only on click.** Typing in “Describe your chart” changes nothing until “Apply” (or Ctrl/⌘+Enter). Clicking an example only fills the box.
 - **“Department focused at first” matters with many lines.** With the comparison for the focused department only, that department shows its comparison first; with “None” it is the first in the legend. Set it when the owner cares about one department.
-- **Staff switches are not settings.** “Day | Week | Month”, “Compare:”, “Departments: All | Pick…”, focusing, “Show” and “Only this one” on a card change only that viewer's screen. Set the real choices in the panel.
+- **Staff switches are not settings.** “Show each”, “Compare with”, “View”, “Dates”, focusing and the department buttons on a card change only that viewer's screen. Set the real choices in the panel.
 
 ### Useful selectors
 
@@ -662,8 +665,8 @@ This chart leaves out the old-system table. To add a mixed table (one with a Dep
 | Hints | `[data-chart-compare-note]`, `[data-reasons="period|chartType"]`, `[data-hint="measure|splitBy|lines|totalLine|showAs|compareFocusOnly"]` |
 | More options | `details[data-more]` (starts closed; click `details[data-more] > summary` to open) |
 | The chart cards | mockup: `[data-chart-card="builder|weekly|share|index|month|weekdays"]`; builder: `[data-chart-card="<element id>"]`, the selected one `section.block.sel [data-chart-card]`; each with `[data-chart-state]`, `[data-chart-based]`, `[data-chart-kpi]`, `[data-chart-leftout]`, `[data-chart-action="table"]`, `table[data-chart-data]` and points `[data-pt]` (aria-label = the point's text) |
-| Legend (several lines) | `[data-chart-legend]`, rows with `button[data-chart-focus="<name>"]` (aria-pressed), `input[data-chart-show="<name>"]` (“Show”), `button[data-chart-only="<name>"]` (“Only this one”), state `[data-chart-focus-state]`, `[data-chart-action="show-all|focus-only"]` |
-| Staff switches | `[data-chart-viewer="period|compare|lines"][data-value]` (`lines`: `all` or `pick`), pick list `[data-chart-pick-panel]` with `input[data-chart-pick="<name>"]` and `[data-chart-action="pick-close"]`, and `[data-chart-viewer-note]` after a step change |
+| Department buttons | `[data-chart-legend]`: `button[data-chart-show="<name>"]` (aria-pressed = shown), `button[data-chart-only="<name>"]`, `[data-chart-action="open-other|close-other|show-all|hide-all"]`, order `[data-chart-viewer="order"][data-value="size|az"]`, state `[data-chart-focus-state]` |
+| Staff switches | `[data-chart-viewer="period|compare|view"][data-value]` (`view`: `lines`, `difference`, `table`), `select[data-chart-viewer="dates"]`, `[data-chart-action="reset|change-view"]`; the written sentence `[data-chart-auto]` |
 | Design | `[data-chart-design="out|in"]`, `[data-design-err]`, `[data-design-status]` |
 | AI tab | `[data-chart-try]`, `#try-out`, `[data-phrase-table]`, `[data-token-table]`, `[data-chart-selftest="pass|fail"]` |
 | Console | `parser self-test: 28/28 passed` |
@@ -808,7 +811,7 @@ The real element ports the mockup's core (maths, field map, parser, demo data) t
 
 **Negative amounts (refunds).** The scale goes below 0 when a drawn value is negative, and bars grow down from 0. A % change is worked out from the size of the earlier figure, so less refund (−€3,280 → −€1,640) is “▲ 50%”. Stacked bars don't draw negative amounts and say so under the chart.
 
-**Field map for staff.** The server sends staff only the field map's tables that charts on their visible pages read, the starter common fields, and added common fields that those tables match or those charts measure or split by. Staff with no chart on their pages get no field map.
+**Field map for staff.** The server sends staff only the field map's tables that charts on their visible pages read, the starter common fields, and added common fields that those tables match or those charts measure or split by. Staff with no chart on their pages get no field map. The app's department colours (`departmentColours`, names and colours, no figures) go to everyone who can see a chart that is split into lines, also names their own chart does not show: don't put a name there that they should not know.
 
 **A new chart with no tables** shows only “Pick the tables for this chart in the settings →”: no summary, number or staff switches until it has tables.
 
@@ -912,7 +915,7 @@ Use this when the table is already a results table (one row per day or week) or 
 | `legend` | for lines split by a field: `hideZero` (nothing in these dates) and `hideBlank` (rows with no value), both on unless set to `false`. Rows left out this way still count in the total line and in 100%, with a note under the chart |
 | `pointDelta` | the change at each point, always in the box under the pointer: `against` (`prevPoint`, `samePointLastYear`), `show` (`percent`, `amount`, `both`), `labels` on the chart (`none`, `last`, `all`), `goodWhen` (`up`, `down`). Not used with a running total or with days of the week, and never shown for a period that isn't finished or that the range cuts short |
 
-Not possible, and said so on the chart: several `measures` together with `splitBy`; splitting money in two currencies into lines (split by the currency column, or filter to one currency). Lines split by the currency can't be shown as a share of the total.
+Not possible, and said so on the chart: several drawn `measures` together with `splitBy` (hidden ones that feed one formula are fine); splitting money in two currencies into lines (split by the currency column, or filter to one currency). Lines split by the currency can't be shown as a share of the total.
 
 A tick-box column counts 1 for each ticked row. Charts on a page that read the same table with the same filters **and the same dates** share one request, so let them all follow the page's dates.
 
@@ -941,6 +944,40 @@ A money column can say its currency: `"format": "currency", "currency": "auto"` 
 | `measures[].smooth` | a rolling average over `window` points (2 to 60): drawn solid, with the numbers themselves faint behind it. It counts **points**, so 7 is a week only on a chart by day. It stops at the last finished period. A formula is smoothed from its totals, not by averaging percentages |
 | `measures[].placeholder` | a source that isn't connected yet: greyed in the legend with its note, draws nothing |
 | `targets[]` | up to 6 lines at a value: `value`, `label`, `measure` (missing = the first number drawn), `style` (`dashed`, `dotted`, `solid`), `color`. Shown with “Amounts” |
+
+### The difference, and the space between two lines
+
+- `"showAs": "difference"` (an amount) or `"differencePct"` (a percentage) draws each line as this period minus the one it is compared with, around a solid zero line. It needs `"compare": "prev"` or `"lastYear"`, not `none` or `both`. Points are green or red by `goodWhen`, an unfinished week counts its finished days only, against the same days of the other one (as a tile does), and says “so far”, and the big number is the total difference over the range. It works with `splitBy` and with several `measures`.
+- `"gapFill": { "a": "sales", "b": "costs", "good": "aAbove" }` shades between two drawn numbers: green where `a` is above `b`, red where it is below (`bAbove` the other way round). Both must be lines, on the same scale, with “Amounts”.
+- **A formula split into lines:** one drawn `expr` with its inputs `hidden` can be used with `splitBy`. It is worked out for every department from that department's own totals. Money in two currencies is refused, except when the split is the currency itself.
+
+### A chart with every department on it
+
+All in `config.timechart`, for a chart with `splitBy`. All optional:
+
+```json
+"splitBy": "field:Department",
+"maxGroups": 8,
+"splitExclude": ["Shared costs", ""],
+"labels": { "Wheel classes for beginners": "Wheel" },
+"legendOrder": "size",
+"startShown": 4,
+"autoSummary": true,
+"linkPage": { "Hand building": "PAGE_ID" }
+```
+
+| Key | What it does |
+|---|---|
+| `maxGroups` | lines before the rest go into “Other” (2 to 15, missing = 6). People can open “Other” |
+| `splitExclude` | values that are not a department. Together they are one dotted grey line, “Shared / untagged”, still counted in the total and named under the title. `""` = rows with nothing in the column |
+| `labels` | value → a short name. Missing: the names a Super sum on the same page gives (`breakdown.items`), when it splits the same table by the same column |
+| `legendOrder` | the buttons' order: `size`, `az` or `fixed` (missing) |
+| `startShown` | start with only the biggest 1 to 15 shown. Missing = all |
+| `autoSummary` | `true`: a sentence written from the numbers under the title, in place of “Showing …”. Your own `subtitle` stays. Left out when a “Summary in words” is right before or after the chart |
+| `viewerDates` | whether people can pick other dates. Missing = as `viewerPeriod` |
+| `linkPage` | the page “See the rows” opens, on the dates tapped: one id for every line, or value → id. The rows are for the tapped line when its name is a column of the table; otherwise the page shows all of them. Missing = the element's `drill` |
+
+**One colour per department for the whole app** is not in the element but in the layout, beside `pages`: `"departmentColours": { "Hand building": "#e8590c" }`. Every split chart uses it. Capitals don't matter.
 
 ### More on a tile (Super sum)
 

@@ -307,3 +307,220 @@ test('with two currencies the notes about the table are still there, once', () =
 test('the bottom row is named after the numbers that are shown', () => {
   assert.match(chart({ measures: [M.orders, { id: 'pr', field: 'Sales', agg: 'avg' }] }, ROWS, { view: { hidden: ['Orders made'] } }).table.foot.label, /^Average/)
 })
+
+// ======================================== the difference from the comparison, formulas split into lines, the space between two lines ========================================
+const SALES = M.sales
+// this week (n = 0, a Tuesday) runs Monday 21 to Tuesday 22 December; the weeks before it are whole
+const grow = Array.from({ length: 420 }, (_, n) => day(n, { Sales: n < 9 ? 200 : n < 84 ? 150 : 100 }))
+test('difference: each point is this period minus the same point of the one before, the unfinished week like for like', () => {
+  const m = chart({ measures: [SALES], compare: 'prev', showAs: 'difference' }, grow)
+  assert.equal(m.showAs, 'difference'); const L = m.lines[0]
+  // one finished day so far (200) against the same day of the week it is compared with, as a tile does: never a whole week, never half a day
+  const last = m.slots.length - 1, w = m.cmps[0].wins[last]
+  assert.ok(m.slots[last].partial); assert.equal(w.b - w.a, 86400000)
+  L.cur.forEach((v, i) => assert.equal(v, L.rawCur[i] - L.rawCmp[0][i]))
+  assert.equal(L.rawCur[last], 200); assert.equal(L.rawCmp[0][last], 100)
+  assert.equal(C.drawnCmps(m).length, 0); assert.ok(m.series.every((s) => s.kind !== 'comparison'))
+  assert.match(m.kpi.label, /^Sales · Total difference over the last 12 weeks$/); assert.equal(m.kpi.value, L.cur.reduce((a, v) => a + v, 0)); assert.match(m.kpi.text, /^\+€/)
+  const t = C.tooltipOf(m, ['0'], 5).rows[0]
+  assert.match(t.value, /^€1,050$/); assert.match(t.delta.text, /^\+€350 \(\+50%\)$/); assert.match(t.delta.vs, /^w\/c /); assert.equal(t.delta.tone, 'good')
+  assert.deepEqual(C.tooltipOf(m, ['0'], last).tags, ['(so far)']); assert.match(C.pointLabel(m, '0', 5), /€1,050, up €350 \(\+50%\) on w\/c/)
+  assert.match(m.sentence, /as the difference from the 12 weeks before/); noNaN(m)
+})
+test('difference: last year, in %, and good when it falls', () => {
+  const m = chart({ measures: [{ ...SALES, goodWhen: 'down' }], compare: 'lastYear', showAs: 'differencePct' }, grow)
+  assert.equal(m.cmps[0].kind, 'lastYear'); assert.equal(Math.round(m.lines[0].cur[5]), 50); assert.equal(m.lines[0].diff.tone[5], 'bad')
+  assert.equal(m.axis(50), '+50%'); assert.equal(m.axis(-50), '−50%'); assert.equal(m.axis(0), '0%'); assert.match(m.kpi.text, /^\+\d+%$/); assert.equal(m.kpi.changes[0].dir, -1); noNaN(m)
+  const p = chart({ measures: [{ ...SALES, hidden: true }, { ...M.ads, hidden: true }, { id: 'r', label: 'Ads share', expr: 'pct(ads, sales)', format: 'percent' }], compare: 'lastYear', showAs: 'difference' }, grow)
+  assert.match(C.tooltipOf(p, ['0'], 5).rows[0].delta.text, /^−\d+ points$/, 'a percentage changes by points')
+})
+test('difference: nothing to compare with is a gap, not 0, and is not in the total', () => {
+  const rows = grow.slice(0, 120)      // begins part way through the 12 weeks before
+  for (const measures of [[SALES], [{ ...SALES, hidden: true }, { id: 'f', label: 'Doubled', expr: 'coalesce(sales, 0) * 2', format: 'currency', currency: 'EUR' }]]) {
+    const m = chart({ measures, compare: 'prev', showAs: 'difference' }, rows), L = m.lines[0], x = measures.length
+    assert.equal(L.cur[0], null); assert.ok(L.rawCur[0] > 0); assert.ok(L.cur[10] != null)
+    assert.ok(Math.abs(L.diff.total - L.cur.reduce((a, v) => a + (v ?? 0), 0)) < 1e-6 && L.diff.total !== 0, String(x))
+    assert.match(C.tooltipOf(m, ['0'], 0).rows[0].raw, /nothing to compare with/); assert.ok(m.notes.some((n) => /left as gaps/.test(n))); noNaN(m)
+  }
+  const none = chart({ measures: [SALES], compare: 'lastYear', showAs: 'difference' }, rows)
+  assert.ok(none.lines[0].cur.every((v) => v == null)); assert.equal(none.kpi.text, '–'); assert.ok(none.notes.some((n) => /no line to draw/.test(n))); noNaN(none)
+  const run = chart({ measures: [SALES], compare: 'prev', showAs: 'difference', cumulative: true }, rows), R = run.lines[0]
+  assert.equal(R.cur.at(-1), R.diff.total, 'a running total starts where both can be read')
+})
+test('difference: needs exactly one comparison, and staff can switch it', () => {
+  for (const compare of ['none', 'both']) { const m = chart({ measures: [SALES], compare, showAs: 'difference' }, grow); assert.equal(m.showAs, 'amount'); assert.match(m.showAsNote, /^A difference/) }
+  const v = (cfg, view) => chart({ measures: [SALES], viewerCompare: true, ...cfg }, grow, { view })
+  assert.equal(v({ compare: 'none' }).controls.diff, null); assert.deepEqual(v({ compare: 'prev' }).controls.diff, { on: false })
+  assert.equal(v({ compare: 'prev' }, { diff: true }).showAs, 'difference'); assert.equal(v({ compare: 'prev', showAs: 'differencePct' }, { diff: false }).showAs, 'amount')
+  const off = v({ compare: 'prev', showAs: 'difference' }, { compare: 'none' }); assert.equal(off.showAs, 'amount'); assert.equal(off.showAsNote, '')
+  assert.equal(v({ compare: 'prev', showAs: 'share', splitBy: 'field:Shop' }, { diff: false }).showAs, 'share')
+})
+const two = (more = () => ({})) => grow.flatMap((r, n) => [{ ...r, Wages: 40, ...more(n, 'North') }, { ...r, Shop: 'South', Sales: 50, Wages: 60, ...more(n, 'South') }])
+test('difference: one line for each value it is split by, and one for each number', () => {
+  const m = chart({ measures: [SALES], splitBy: 'field:Shop', compare: 'prev', showAs: 'difference', totalLine: true }, two())
+  assert.deepEqual(m.lines.map((L) => L.name), ['North', 'South', 'All']); assert.equal(m.lines[1].cur[5], 0); assert.equal(m.lines[1].diff.tone[5], 'neutral')
+  m.lines[2].cur.forEach((v, i) => assert.equal(v, m.lines[0].cur[i] + m.lines[1].cur[i])); assert.equal(m.manyLines, false); assert.equal(m.lineCount, 2)
+  assert.match(m.legend.rows[0].totalText, /^\+€/); assert.match(m.legend.caption, /^Total difference over/); assert.ok(m.yMin <= 0); noNaN(m)
+  const n = chart({ measures: [SALES, M.orders], compare: 'prev', showAs: 'difference' }, two()); assert.equal(n.lines.length, 2); assert.ok(n.axes, 'euros and orders keep a scale each'); noNaN(n)
+  assert.equal(chart({ measures: [SALES, M.orders], compare: 'prev', showAs: 'differencePct' }, two()).axes, null)
+  for (const more of [{ chartType: 'table' }, { chartType: 'bars' }, { period: 'weekday' }, { range: 'thisMonth' }, { partial: 'hide' }, { lines: 'small' }, { cumulative: true }, { pointDelta: { against: 'prevPoint' }, targets: [{ value: 1 }] }]) for (const compare of ['prev', 'lastYear']) noNaN(chart({ measures: [SALES], splitBy: 'field:Shop', compare, showAs: 'difference', ...more }, two()))
+})
+const LEFT = [{ ...SALES, hidden: true }, { id: 'wages', label: 'Wages', field: 'Wages', format: 'currency', currency: 'auto', hidden: true }, { id: 'left', label: 'Left', expr: 'sales - wages', format: 'currency' }]
+test('a formula split into lines: worked out for each line, and they add up to the whole', () => {
+  const m = chart({ measures: LEFT, splitBy: 'field:Shop', totalLine: true }, two()), one = chart({ measures: LEFT }, two())
+  assert.equal(m.state, 'ready'); assert.deepEqual(m.lines.map((L) => L.name), ['North', 'South', 'All']); assert.equal(m.type, 'line')
+  assert.equal(m.lines[1].cur[5], (50 - 60) * 7); assert.ok(m.yMin < 0)
+  one.lines[0].cur.forEach((v, i) => { assert.equal(m.lines[0].cur[i] + m.lines[1].cur[i], v); assert.equal(m.lines[2].cur[i], v) }); assert.equal(m.kpi.value, one.kpi.value); noNaN(m)
+  // a value that only one of the numbers has is still a line, the same one for both; more than 6 become 5 and Other, which still add up
+  const many = two().map((r, i) => ({ ...r, Shop: 'S' + (i % 9), ...(i % 9 === 3 ? { Sales: 0 } : {}) })), k = chart({ measures: LEFT, splitBy: 'field:Shop' }, many), all = chart({ measures: LEFT }, many).lines[0].cur
+  assert.equal(k.lines.length, 6); assert.equal(k.lines[5].name, 'Other'); all.forEach((v, i) => assert.equal(k.lines.reduce((a, L) => a + L.cur[i], 0), v))
+  assert.ok(chart({ measures: LEFT, splitBy: 'field:Shop' }, many.filter((r) => +r.Shop[1] < 6)).lines.some((L) => L.name === 'S3'))
+  const blank = chart({ measures: LEFT, splitBy: 'field:Shop' }, two((n, s) => (s === 'South' ? { Shop: '' } : {}))); assert.deepEqual(blank.lines.map((L) => L.name), ['North']); assert.ok(blank.leftOut.some((t) => /^Rows with no “Shop” \(−€/.test(t)))
+  const d = chart({ measures: LEFT, splitBy: 'field:Shop', compare: 'prev', showAs: 'difference' }, two()); assert.equal(d.lines[0].cur[5], 350); assert.equal(d.lines[1].cur[5], 0); noNaN(d)
+  assert.equal(chart({ measures: LEFT, splitBy: 'field:Shop', showAs: 'share' }, two()).showAs, 'amount'); assert.equal(chart({ measures: LEFT, splitBy: 'field:Shop', chartType: 'stacked' }, two()).type, 'line')
+})
+test('a formula split into lines never mixes currencies; split by the currency itself it gets a line for each', () => {
+  const rows = two((n, s) => (s === 'South' ? { Currency: 'GBP' } : {})), m = chart({ measures: LEFT, splitBy: 'field:Shop' }, rows)
+  assert.equal(m.state, 'needs-setup'); assert.match(m.message, /can't be added together/); assert.equal(m.lines.length, 0)
+  assert.deepEqual(chart({ measures: LEFT, splitBy: 'field:Currency' }, rows).lines.map((L) => L.name), ['Left (€)', 'Left (£)'])
+  assert.match(chart({ measures: [...LEFT, M.orders], splitBy: 'field:Shop' }, two()).message, /not both/)
+})
+test('the space between two lines: cut where they cross, and only where it means something', () => {
+  assert.deepEqual(C.gapAreas([0, 10, null, 5, 5], [5, 5, 5, 5, 1]).map((x) => [x.up, x.pts]), [[false, [[0, 0, 5], [0.5, 5, 5]]], [true, [[0.5, 5, 5], [1, 10, 5]]], [true, [[3, 5, 5], [4, 5, 1]]]])
+  assert.deepEqual(C.gapAreas([1, 1], [1, 1]), []); assert.deepEqual(C.gapAreas([3], [1]), [])
+  const cost = { id: 'wages', label: 'Wages', field: 'Wages', format: 'currency', currency: 'auto' }, gapFill = { a: 'sales', b: 'wages' }, g = (more, rows = two(), extra) => chart({ measures: [SALES, cost], gapFill, ...more }, rows, extra)
+  assert.deepEqual(g().gap, { a: '0', b: '1', good: 'aAbove' }); assert.ok(g().legend.key.some((k) => k.kind === 'gap' && /Sales above Wages/.test(k.text)))
+  assert.equal(g({}, two(), { view: { hidden: ['Wages'] } }).gap, null)
+  for (const [more, why] of [[{ measures: [SALES, { ...cost, axis: 'right' }] }, /same scale/], [{ measures: [SALES, { ...cost, hidden: true }] }, /both numbers/], [{ chartType: 'bars' }, /need to be lines/], [{ showAs: 'index' }, /Amounts/]]) { const m = g(more); assert.equal(m.gap, null); assert.ok(m.notes.some((n) => why.test(n)), String(why)) }
+  assert.equal(g({}, two((n, s) => (s === 'South' ? { Currency: 'GBP' } : {}))).gap, null); assert.equal(chart({ measures: [SALES, cost] }, two()).gap, null)
+  assert.equal(C.tcConfig({ gapFill: { a: 'x', b: 'x' } }).gapFill, undefined)
+})
+
+// ---- charts anyone can use: a button for each department ----
+const NAMES = ['North', 'South', 'East', 'West', 'Quay', 'Park', 'Shared'], WORTH = [700, 600, 500, 400, 300, 200, 100]
+const seven = (more = () => ({})) => Array.from({ length: 200 }, (_, n) => NAMES.map((Shop, i) => ({ 'Period Start': at(n), Shop, Sales: WORTH[i] * (n < 7 ? 1.1 : 1), Currency: 'EUR', ...more(n, Shop) }))).flat()
+const deps = (cfg, view, rows = seven(), extra) => chart({ measures: [SALES], splitBy: 'field:Shop', ...cfg }, rows, { view, ...extra })
+const sumAt = (m, i) => m.lines.filter((L) => !L.isTotal).reduce((a, L) => a + (L.cur[i] ?? 0), 0)
+test('maxGroups: every department its own line, and “Other” opens', () => {
+  const all = deps({ maxGroups: 8 }); assert.deepEqual(all.lines.map((L) => L.name).sort(), [...NAMES].sort()); assert.equal(all.other, null)
+  assert.equal(new Set(all.lines.map((L) => L.color)).size, 7); noNaN(all)
+  const shut = deps({}); assert.equal(shut.lines.length, 6); assert.equal(shut.lines.at(-1).name, 'Other'); assert.deepEqual([shut.other.open, shut.other.n], [false, 2])
+  const open = deps({}, { openOther: true }); assert.equal(open.lines.length, 7); assert.equal(open.other.open, true); assert.ok(!open.lines.some((L) => L.name === 'Other'))
+  for (const L of shut.lines.filter((x) => x.name !== 'Other')) assert.equal(open.lines.find((x) => x.name === L.name).color, L.color, 'opening Other changes no colour')
+  for (const m of [all, shut, open]) assert.equal(sumAt(m, 5), sumAt(all, 5))
+})
+test('splitExclude: one dotted “Shared / untagged” line, last, still in the total and said in words', () => {
+  const m = deps({ maxGroups: 8, splitExclude: ['shared'], totalLine: true }), plain = deps({ maxGroups: 8, totalLine: true })
+  const S = m.lines.find((L) => L.shared); assert.equal(S.name, 'Shared / untagged'); assert.equal(m.lines.filter((L) => !L.isTotal && !L.shared).length, 6)
+  assert.equal(m.kpi.value, plain.kpi.value); assert.equal(m.lines.find((L) => L.isTotal).cur[5], plain.lines.find((L) => L.isTotal).cur[5]); assert.match(m.sentence, /Shared/)
+  const rows = m.legend.rows; assert.ok(rows.findIndex((r) => r.shared) > rows.findIndex((r) => r.name === 'Park')); noNaN(m)
+})
+test('short names and colours: shown everywhere, while the rows behind keep the real name', () => {
+  const m = deps({ labels: { north: 'Nth' } }, undefined, seven(), { colours: { NORTH: '#112233' }, shortNames: { North: 'Tile name', South: 'Sth' } })
+  const L = m.lines.find((x) => x.name === 'Nth'); assert.equal(L.color, '#112233'); assert.equal(L.drill, 'North'); assert.ok(m.lines.some((x) => x.name === 'Sth'))
+  assert.ok(C.tooltipOf(m, m.visible, 5).rows.some((r) => r.name === 'Nth'))
+})
+test('comparison lines shown for one department at a time don’t make “too many lines”', () => {
+  const m = deps({ maxGroups: 8, lines: 'auto', compare: 'prev', compareFocusOnly: true, maxLines: 8 }); assert.ok(!m.multiples)
+  assert.ok(deps({ maxGroups: 8, lines: 'auto', compare: 'prev', compareFocusOnly: false, maxLines: 8 }).multiples)
+})
+test('order, what is shown at first, and the change on each button', () => {
+  const names = (m) => m.legend.rows.map((r) => r.name)
+  assert.deepEqual(names(deps({ maxGroups: 8, legendOrder: 'az' })), [...NAMES].sort()); assert.deepEqual(names(deps({ maxGroups: 8, legendOrder: 'az' }, { order: 'size' })), NAMES)
+  const top = deps({ maxGroups: 8, startShown: 2 }); assert.equal(top.legend.rows.filter((r) => !r.hidden).length, 2); assert.ok(!top.legend.rows[0].hidden)
+  assert.equal(deps({ maxGroups: 8, startShown: 2 }, { hidden: [] }).legend.rows.filter((r) => r.hidden).length, 0)
+  const up = deps({ maxGroups: 8, compare: 'prev' }, undefined, seven((n) => (n < 84 ? { Sales: 200 } : { Sales: 100 }))); assert.ok(up.legend.rows.every((r) => r.change?.dir === 1 && /▲/.test(r.change.text)), JSON.stringify(up.legend.rows[0].change))
+  const cost = deps({ maxGroups: 8, compare: 'prev', measures: [{ ...SALES, goodWhen: 'down' }] }, undefined, seven((n) => (n < 84 ? { Sales: 200 } : { Sales: 100 }))); assert.ok(cost.legend.rows.every((r) => r.change?.dir === -1 && /▲/.test(r.change.text)), 'costs going up are red')
+})
+test('the pop-out: largest first, each with its change, and the total', () => {
+  const m = deps({ maxGroups: 8 }), t = C.tooltipOf(m, m.visible, 5); assert.deepEqual(t.rows.map((r) => r.name), NAMES); assert.ok(t.total); assert.match(t.total.value, /^€19,600/)
+  const s = deps({ maxGroups: 8, autoSummary: true }); assert.match(s.auto, /North/); assert.equal(deps({}).auto, '')
+})
+const V = await import('../src/chart-view-core.ts')
+test('what someone chose: kept, tidied, and “Reset” only when there is something', () => {
+  const store = {}; globalThis.localStorage = { getItem: (k) => store[k] ?? null, setItem: (k, v) => { store[k] = v }, removeItem: (k) => { delete store[k] } }
+  const k = V.viewKey('Ann', 1, 'p', 'b'), v = { view: { hidden: ['North'], openOther: true, period: 'day' }, table: true, dates: { range: 'last7' } }
+  assert.notEqual(k, V.viewKey('Bob', 1, 'p', 'b')); V.writeView(k, v); assert.deepEqual(V.readView(k), v); assert.equal(V.changed(v), true)
+  V.writeView(k, { view: { openOther: undefined }, table: false }); assert.equal(store[k], undefined); assert.equal(V.changed(V.readView(k)), false)
+  for (const bad of ['x', '[]', '{"view":{"hidden":"x","period":"eon","focus":4},"dates":{"range":"custom"},"table":"yes"}']) { store[k] = bad; assert.deepEqual(V.readView(k), {}) }
+  const blocks = [{ type: 'supersum', config: { supersum: { figures: [{ tableId: 'results' }], breakdown: { by: 'Shop', items: [{ value: 'North', label: 'N' }, 'x'] } } } }]
+  assert.deepEqual(V.shortNamesOf(C.tcConfig({ sources: SRC, splitBy: 'field:Shop' }), blocks), { North: 'N' }); assert.equal(V.shortNamesOf(C.tcConfig({ sources: SRC, splitBy: 'field:City' }), blocks), undefined)
+})
+const { readDesign } = await import('../src/timechart-design.ts')
+test('pasted designs: the new settings are read, and mistakes are said in words', () => {
+  const base = { sources: SRC, measures: [SALES, { ...SALES, id: 'costs' }] }, FM = { common: [], tables: [] }, r = (more) => readDesign({ ...base, ...more }, FM)
+  const ok = r({ compare: 'prev', showAs: 'difference', maxGroups: 9, splitExclude: ['x'], labels: { a: 'b' }, legendOrder: 'az', startShown: 3, autoSummary: true, viewerDates: false, linkPage: 'p' }); assert.deepEqual(ok.errors, []); assert.equal(ok.cfg.maxGroups, 9); assert.equal(ok.cfg.showAs, 'difference')
+  assert.deepEqual(r({ gapFill: { a: 'sales', b: 'costs' } }).errors, [])
+  for (const [more, why] of [[{ showAs: 'difference' }, /can’t be used here/], [{ gapFill: { a: 'sales', b: 'nope' } }, /no drawn number/], [{ gapFill: { a: 'sales' } }, /two different/], [{ maxGroups: 40 }, /from 2 to 15/], [{ splitExclude: 'x' }, /list of names/], [{ labels: ['x'] }, /short names/], [{ linkPage: 3 }, /page/], [{ autoSummary: 'yes' }, /true or false/]]) assert.match(r(more).errors.join(' '), why, JSON.stringify(more))
+})
+
+// ---- found by the review of these charts ----
+const DR = await import('../src/daterange-core.ts')
+const NOW_OF = (m) => m.range.now
+test('mid-week: a button, a difference and a tile with the same dates all say the same change', () => {
+  const rows = seven((n) => ({ Sales: 100 + (n * 37) % 90 })), cfg = { measures: [SALES], splitBy: 'field:Shop', maxGroups: 8, compare: 'prev' }
+  for (const range of ['thisWeek', 'thisMonth', 'last28', 'last12w']) {
+    const now = NOW_OF(chart(cfg, rows)), w = DR.deltaWindows({ range }, 'prev', now)
+    const of = (x) => rows.filter((r) => { const t = new Date(String(r['Period Start']).slice(0, 10) + 'T00:00').getTime(); return r.Shop === 'North' && t >= x.start && t < x.end }).reduce((a, r) => a + r.Sales, 0)
+    const cur = of(w.cur), prev = of(w.prev), say = Math.abs(Math.round(((cur - prev) / prev) * 100))
+    const m = chart({ ...cfg, range }, rows, { tile: w }), b = m.legend.rows.find((r) => r.name === 'North').change
+    if (say) assert.match(b.text, new RegExp(' ' + say + '%$'), range + ' ' + b.text)
+    const d = chart({ ...cfg, range, showAs: 'difference' }, rows, { tile: w }).lines.find((L) => L.name === 'North')
+    assert.equal(d.diff.total, cur - prev, range)
+  }
+})
+test('mid-week: the unfinished week is held against the same finished days of the week before', () => {
+  const m = deps({ maxGroups: 8, autoSummary: true }), i = m.slots.length - 1, t = C.tooltipOf(m, m.visible, i)
+  assert.ok(m.slots[i].partial); assert.match(t.vs, /the same finished days$/); assert.ok(t.rows.every((r) => /10%$/.test(r.delta.text)), JSON.stringify(t.rows[0].delta)); assert.match(t.total.change.text, /10%$/)
+  const c = C.tooltipOf(deps({ maxGroups: 8, compare: 'prev' }), m.visible, 5); assert.ok(c.rows.every((r) => r.delta && r.cmps.length === 1)); assert.ok(c.total.change)
+})
+test('a difference: where a table begins', () => {
+  const quiet = grow.slice(0, 120), q = (extra) => chart({ measures: [SALES], compare: 'prev', showAs: 'difference' }, quiet, extra)
+  assert.equal(q().lines[0].cur[0], null)
+  const old = q({ began: { s1: new Date(2020, 0, 1).getTime() } }).lines[0]; assert.equal(old.cur[0], old.rawCur[0], 'an old table that was quiet had nothing, which is 0')
+  const m = q(), L = m.lines[0], first = L.cur.findIndex((v) => v != null); assert.ok(m.cmps[0].wins[first].a >= new Date(2026, 11, 22 - 119).getTime(), 'a week the table only partly covers is not compared')
+  // days with nothing left out: neither side is made up
+  const holes = grow.filter((_, n) => !(n >= 30 && n < 37)), z = chart({ measures: [SALES], compare: 'prev', showAs: 'difference', zeros: false }, holes)
+  assert.ok(z.lines[0].cur.some((v) => v == null));  assert.equal(z.lines[0].diff.total, z.lines[0].cur.reduce((a, v) => a + (v ?? 0), 0)); noNaN(z)
+  const none = chart({ measures: [SALES], compare: 'prev', showAs: 'difference', range: 'today' }, grow); assert.equal(none.state, 'empty'); assert.match(none.message, /No day/)
+})
+test('names: an unknown one gets nobody else’s, and no two lines share a colour', () => {
+  assert.equal(C.valueIn({ '': 'x', North: 'y' }, 'South'), undefined); assert.equal(C.valueIn({ north: 'y' }, 'North'), 'y')
+  const m = deps({ labels: { '': 'Nobody' }, maxGroups: 4 }); assert.ok(!m.lines.some((L) => L.name === 'Nobody')); assert.equal(new Set(m.lines.map((L) => L.color)).size, m.lines.length)
+})
+test('a choice made with a control that is gone changes nothing; a hidden line stays hidden under a new short name', () => {
+  const view = { period: 'day', compare: 'prev', diff: true, hidden: ['North'], order: 'az', openOther: true }
+  const m = deps({ viewerPeriod: false, viewerCompare: false, viewerLines: false }, view), plain = deps({ viewerPeriod: false, viewerCompare: false, viewerLines: false })
+  assert.equal(m.period, plain.period); assert.equal(m.cmps.length, 0); assert.deepEqual(m.view.hidden, []); assert.equal(m.lines.length, plain.lines.length)
+  assert.deepEqual(deps({ labels: { North: 'Nth' } }, { hidden: ['North'] }).view.hidden, ['Nth'])
+})
+
+// ---- the second look: month ends, days and hours ----
+const shops = (from, days, per = () => 1, hours = [12]) => Array.from({ length: days }, (_, n) => ['North', 'South'].flatMap((Shop) => hours.map((h) => { const d = new Date(from.getFullYear(), from.getMonth(), from.getDate() + n); return { 'Period Start': `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}${hours.length > 1 ? `T${String(h).padStart(2, '0')}:00:00` : ''}`, Shop, Sales: per(d), Currency: 'EUR' } }))).flat()
+const when = (y, m, d, h = 15) => new Date(y, m - 1, d, h, 20).getTime()
+test('by day and by hour, the unfinished one is held against the one before up to the same time', () => {
+  const rows = shops(new Date(2026, 10, 1), 60, () => 1, Array.from({ length: 24 }, (_, h) => h))
+  const by = (cfg) => chart({ measures: [SALES], splitBy: 'field:Shop', ...cfg }, rows, { now: when(2026, 12, 22) }), d = by({ range: 'last7', period: 'day' }), i = d.partialIdx
+  assert.ok(i > 0); assert.deepEqual(d.lines[0].soFar, { cur: 16, prev: 16 }); assert.match(C.tooltipOf(d, d.visible, i).rows[0].delta.text, /No change/)
+  const h = by({ range: 'today', period: 'hour' }); assert.deepEqual(h.lines[0].soFar, { cur: 1, prev: 1 })
+})
+test('at the end of a month: as many days on both sides, one day against one day, and one total whatever the step', () => {
+  const flat = shops(new Date(2025, 10, 1), 200), f = (cfg, now, rows = flat, extra) => chart({ measures: [SALES], splitBy: 'field:Shop', ...cfg }, rows, { now, ...extra })
+  for (const day of [28, 29, 30, 31]) { const m = f({ range: 'last3m', period: 'month' }, when(2026, 3, day)), x = m.lines[0].soFar; assert.equal(x.cur, x.prev, 'on the ' + day); assert.equal(x.cur, Math.min(28, day - 1)) }
+  const feb = f({ range: 'lastMonth', period: 'day', compare: 'prev', showAs: 'difference' }, when(2026, 3, 10)); assert.ok(feb.lines[0].cur.every((v) => v === 0), 'every day the same')
+  const busy = shops(new Date(2025, 10, 1), 200, (d) => (d.getMonth() === 2 && d.getDate() > 28 ? 100 : 10)), w = DR.deltaWindows({ range: 'lastMonth' }, 'prev', when(2026, 4, 10))
+  for (const period of ['day', 'week', 'month']) { const m = f({ range: 'lastMonth', period, periodAuto: false, compare: 'prev', showAs: 'difference' }, when(2026, 4, 10), busy, { tile: w }); assert.equal(m.lines[0].diff.total, 300, period); noNaN(m) }
+  const late = f({ range: 'thisMonth', period: 'day', compare: 'prev', showAs: 'difference' }, when(2026, 3, 31)), tip = C.tooltipOf(late, late.visible, 28)
+  assert.ok(!tip.tags.includes('(not yet)')); assert.notEqual(tip.rows[0].value, 'not yet'); assert.match(tip.rows[0].raw, /nothing to compare with/); assert.equal(late.lines[0].diff.total, 0); assert.ok(late.notes.some((n) => /whole of both/.test(n))); noNaN(late)
+})
+test('the page behind “See the rows” is asked for the value in the table, or for nothing', () => {
+  const src = { id: 's1', tableId: 'x' }, map = (cell, more) => C.cleanFieldMap({ common: [{ key: 'channel', label: 'Channel', kind: 'choice', values: ['Online', 'Desk'] }], tables: [{ tableId: 'x', name: 'X', cells: { date: { how: 'field', field: 'D' }, channel: cell }, ...more }] })
+  const of = (splitBy, line, fm = map({ how: 'field', field: 'Ch', values: { web: 'Online', till: 'Desk', counter: 'Desk' } })) => C.lineFilter({ sources: [src], splitBy }, fm, line)
+  assert.deepEqual(of('channel', { drill: 'Online' }), { field: 'Ch', op: 'eq', value: 'web' }); assert.equal(of('channel', { drill: 'Desk' }), undefined)
+  assert.deepEqual(of('field:Shop', { drill: 'North' }), { field: 'Shop', op: 'eq', value: 'North' }); assert.equal(of('field:Shop', { drill: '', blank: true }), undefined); assert.equal(of('field:Shop', {}), undefined)
+  const dep = map(undefined, { deptField: 'Dept' }); assert.deepEqual(of('department', { drill: 'North' }, dep), { field: 'Dept', op: 'eq', value: 'North' }); assert.equal(of('department', { drill: 'No department' }, dep), undefined); assert.equal(of('department', { drill: 'X' }), undefined)
+})
+test('a named line for rows with no department is not focused by itself', () => {
+  const rows = seven().map((r) => (r.Shop === 'Park' ? { ...r, Shop: '' } : r)), cfg = { maxGroups: 8, labels: { '': 'Nobody' }, legend: { hideBlank: false } }
+  const m = deps(cfg, undefined, rows); assert.ok(m.lines.some((L) => L.name === 'Nobody')); assert.equal(m.view.focus, ''); assert.equal(deps(cfg, { focus: 'Nobody' }, rows).view.focus, 'Nobody'); assert.equal(deps({ ...cfg, focus: 'North' }, { focus: '' }, rows).view.focus, '')
+})

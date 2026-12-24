@@ -664,6 +664,7 @@ export interface AppLayout {
   pages: Page[]
   sensitiveSections?: string[] // side bar sections whose pages all ask for a PIN (names in lower case)
   popupViews?: PopupView[]   // saved popup layouts, reusable across blocks and pages
+  departmentColours?: Record<string, string>   // one colour per department (hex, by its name), the same on every chart
   fieldMap?: FieldMap        // "Matching fields": how each table's fields map to shared ones (sale date, money…), used by every chart over time
 }
 

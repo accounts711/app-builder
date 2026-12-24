@@ -6,11 +6,12 @@ import { DateRangeCtx, usePageDates } from './daterange-ctx'
 import { DateRangeBar } from './DateRangeBar'
 import { EditCtx } from './editing'
 import { PopupViewsCtx } from './RelatedRecords'
-import { FieldMapCtx } from './timechart-ctx'
+import { ChartsCtx, FieldMapCtx } from './timechart-ctx'
 import { IdleGuard } from './IdleGuard'
 import { sendsRowsOf } from './grid-fields'
 import { LiveBlock } from './LiveBlock'
 import { cleanGroup, navItems } from './nav-core'
+import type { RangeSel } from './daterange-core'
 import { NavCtx } from './navctx'
 import { NavGroup, useFolded } from './NavGroup'
 import { PortalFrame } from './PortalFrame'
@@ -70,6 +71,12 @@ export function AppFrame({ layout, pageId, onPage, pageTo, actions, footer, appI
   const themed = useAppTheme(layout)
   // the page's date range: in the address in the real app, in memory in Preview (it must not touch the builder's address)
   const dates = usePageDates(page, !!pageTo && !onPage)
+  const setSel = useRef(dates?.setSel)
+  setSel.current = dates?.setSel
+  // Preview: dates to open the next page on, once it is that page's turn
+  const want = useRef<RangeSel>(undefined), [arrived, setArrived] = useState(0)
+  useEffect(() => { if (want.current) { setSel.current?.(want.current); want.current = undefined } }, [page?.id, arrived])
+  const charts = useMemo(() => ({ colours: layout.departmentColours, blocks: page?.blocks, pageId: page?.id }), [layout.departmentColours, page])
   const logo = logoSrc(layout.theme)
   const touch = useCoarse()
   const bar = useUpright() && touch           // the menu sits at the bottom of an upright tablet or phone
@@ -79,11 +86,11 @@ export function AppFrame({ layout, pageId, onPage, pageTo, actions, footer, appI
   // A block (a number tile) can open another page with a filter for it. The filter only counts on the page it was meant for,
   // and picking any page from the side bar drops it.
   const [incoming, setIncoming] = useState<{ pageId: string; filter?: Filter }>()
-  const go = useCallback((id: string, filter?: Filter) => {
+  const go = useCallback((id: string, filter?: Filter, to?: RangeSel) => {
     if (!layout.pages.some((p) => p.id === id)) return
     setIncoming(filter ? { pageId: id, filter } : undefined)
-    if (onPage) onPage(id)
-    else if (pageTo) routerGo(pageTo(id))
+    if (onPage) { want.current = to; setArrived((n) => n + 1); onPage(id) }
+    else if (pageTo) routerGo(pageTo(id), false, to)
   }, [layout.pages, onPage, pageTo])
   const nav = useMemo(() => ({ go, has: (id: string) => layout.pages.some((p) => p.id === id), incoming: incoming && incoming.pageId === page?.id ? incoming.filter : undefined }), [go, incoming, page?.id, layout.pages])
   const clear = () => setIncoming(undefined)
@@ -116,7 +123,7 @@ export function AppFrame({ layout, pageId, onPage, pageTo, actions, footer, appI
 
   return (
     <TouchCtx.Provider value={touch}><EditCtx.Provider value={{ appId, role, user }}><PopupViewsCtx.Provider value={layout.popupViews ?? []}><FieldMapCtx.Provider value={layout.fieldMap}>
-    <NavCtx.Provider value={nav}><DateRangeCtx.Provider value={dates}>
+    <NavCtx.Provider value={nav}><DateRangeCtx.Provider value={dates}><ChartsCtx.Provider value={charts}>
     <div className={'frame ' + themed.className + (bar ? ' has-bar' : '')} style={themed.style}>
       {!bar && <nav className="appnav">{head}{pages}{footer && <div className="nav-foot">{footer}</div>}</nav>}
       <main className="frame-main">
@@ -145,7 +152,7 @@ export function AppFrame({ layout, pageId, onPage, pageTo, actions, footer, appI
       <Toasts />
       {idleOut && <IdleGuard minutes={layout.idleMinutes} />}
     </div>
-    </DateRangeCtx.Provider></NavCtx.Provider>
+    </ChartsCtx.Provider></DateRangeCtx.Provider></NavCtx.Provider>
     </FieldMapCtx.Provider></PopupViewsCtx.Provider></EditCtx.Provider></TouchCtx.Provider>
   )
 }

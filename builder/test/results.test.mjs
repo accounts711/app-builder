@@ -181,6 +181,14 @@ test('the new settings are checked when saving and repaired when importing', () 
     const l = L('supersum', { supersum: { figures: [], breakdown: b } }); assert.equal(layoutProblems(l).length, 1, JSON.stringify(b))
     const r = repairLayout(structuredClone(l)); assert.deepEqual(layoutProblems(r.layout), []); assert.equal(r.fixed, 1); assert.doesNotThrow(() => normalizeBlock(l.pages[0].blocks[0]))
   }
+  // the difference, the shading and the buttons of a chart over time
+  for (const t of [{ showAs: 'gap' }, { gapFill: 'x' }, { gapFill: { a: 's' } }, { maxGroups: 1 }, { startShown: 'all' }, { legendOrder: 'big' }, { autoSummary: 'yes' }, { viewerDates: 1 }, { splitExclude: 'x' }, { splitExclude: [3] }, { labels: ['x'] }, { labels: { a: 1 } }, { linkPage: 4 }]) {
+    const l = L('timechart', { timechart: { sources: [], ...t } }); assert.equal(layoutProblems(l).length, 1, JSON.stringify(t))
+    const r = repairLayout(structuredClone(l)); assert.deepEqual(layoutProblems(r.layout), [], JSON.stringify(t)); assert.equal(r.fixed, 1)
+  }
+  for (const [c, left] of [['x', undefined], [{ A: '#112233', B: 'red' }, { A: '#112233' }]]) {
+    const l = { ...L('text', {}), departmentColours: c }; assert.equal(layoutProblems(l).length, 1); const r = repairLayout(l); assert.deepEqual(layoutProblems(r.layout), []); assert.deepEqual(r.layout.departmentColours, left)
+  }
   for (const d of [{ step: 'yes' }, { stepBy: 'day' }]) {
     const l = L('text', {}); l.pages[0].dateRange = { enabled: true, ...d }
     assert.equal(layoutProblems(l).length, 1); assert.deepEqual(repairLayout(l).layout.pages[0].dateRange, { enabled: true })
@@ -202,4 +210,11 @@ test('a page copied for another department swaps it in a split list, and leaves 
 })
 test('exporting an app names the tables of the new settings too', () => {
   assert.deepEqual(collectRefs({ version: 1, name: 'x', pages: [{ id: 'p', name: 'R', blocks: [B('s', 'summary', { summary: { figures: [{ id: 'f', name: 'n', tableId: 'sum' }] }, drill: { tableId: 'dr' } }), B('c', 'calendar', { calendar: { heat: { tableId: 'he' } } })] }] }).tables.map((t) => t.id).sort(), ['dr', 'he', 'sum'])
+})
+
+test('a page for another department: a chart that splits by something else keeps its names and pages', () => {
+  const tc = (id, splitBy, filters) => ({ id, type: 'timechart', title: id, span: 12, config: { timechart: { sources: [{ id: 's1', tableId: 't', ...(filters ? { filters } : {}) }], splitBy, labels: { North: 'N' }, linkPage: { North: 'p1' } } } })
+  const f = [{ field: 'Shop', op: 'eq', value: 'North' }], page = { id: 'p', name: 'P', blocks: [tc('swapped', 'field:Shop', f), tc('all', 'field:Shop'), tc('other', 'field:City', f)] }
+  const got = Part.duplicateFor(page, { name: 'S', from: { field: 'Shop', value: 'North' }, to: 'South' }).page.blocks.map((b) => Object.keys(b.config.timechart.labels).length)
+  assert.deepEqual(got, [0, 1, 1])
 })

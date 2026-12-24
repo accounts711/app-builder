@@ -8,11 +8,12 @@ import type { ConnInfo } from './api'
 import { FieldMapEditor } from './FieldMapEditor'
 import { getColumns, getRecords, listTables } from './nocodb'
 import { TablePicker } from './TablePicker'
-import { dateColumns, firstDate, drawnMeasures, MeasuresEditor, TargetsEditor, newMeasure, SourceRows, useSourceInfo, WordsAndChanges } from './TimeChartMeasures'
+import { dateColumns, firstDate, drawnMeasures, GapFillEditor, MeasuresEditor, TargetsEditor, newMeasure, SourceRows, useSourceInfo, WordsAndChanges } from './TimeChartMeasures'
+import { DepartmentButtons } from './TimeChartButtons'
 import { useTcState } from './TimeChartBlock'
 import {
   bothIsOne, buildChart, CHART_TYPE_OPTIONS, cleanFieldMap, commonOf, COMPARE_OPTIONS, COMPARE_STYLE_LABELS, COMPARE_STYLES, DATE_FIELD_OPTIONS,
-  departmentsOf, distinctValues, effectivePeriod, findTable, fmtInt, guessCount, guessFieldMap, isAverage, LINES_OPTIONS, MAX_LINES_OPTIONS,
+  departmentsOf, distinctValues, effectivePeriod, isDiff, findTable, fmtInt, guessCount, guessFieldMap, isAverage, LINES_OPTIONS, MAX_LINES_OPTIONS,
   measureCoverage, measureFromKey, measureKey, measureList, OTHER_COLOR, PARTIAL_OPTIONS, PERIOD_OPTIONS, periodOptions, PRESETS, presetConfig,
   presetMatches, RANGE_OPTIONS, rangeOf, SHOW_AS_HINT, SHOW_AS_OPTIONS, showAsReason, splitOptions, tableKey, tcConfig, WEEK_START_OPTIONS, withScopeDate, ymd,
   type FieldMap, type TcCompare, type TcCompareStyle, type TcFull, type TcPeriod, type TcSource, type TcTableMap, type TimeChartConfig,
@@ -42,6 +43,11 @@ const titleOf = (tm: TcTableMap) => tm.title ?? tm.name ?? tm.tableId
 
 /** Stacked bars add the lines up: never with a comparison, an index or an average. */
 function normalise(c: TcFull): TcFull {
+  // shading goes with the two numbers it is between
+  const g = c.gapFill, drawn = (id: string) => !!c.measures?.some((m) => m.id === id && !m.hidden && !m.placeholder)
+  if (g && !(drawn(g.a) && drawn(g.b))) return normalise({ ...c, gapFill: undefined })
+  // a difference needs one thing to take it from
+  if (isDiff(c.showAs) && c.compare !== 'prev' && c.compare !== 'lastYear') return normalise({ ...c, showAs: 'amount' })
   if (c.chartType === 'stacked' && (c.compare !== 'none' || c.showAs === 'index' || isAverage(c))) return { ...c, chartType: 'auto' }
   return c
 }
@@ -117,6 +123,10 @@ export interface TimeChartInspectorProps {
   /** The app's shared "Matching fields" (layout.fieldMap); missing = none yet. */
   fieldMap?: FieldMap
   onFieldMapChange: (fm: FieldMap) => void
+  /** The app's own colour for each department, the same on every chart. */
+  colours?: Record<string, string>
+  onColours?: (c: Record<string, string> | undefined) => void
+  pages?: { id: string; name: string }[]
 }
 
 export function TimeChartInspector(props: TimeChartInspectorProps) {
@@ -124,7 +134,7 @@ export function TimeChartInspector(props: TimeChartInspectorProps) {
   return <TcInspector key={props.block.id} {...props} />
 }
 
-function TcInspector({ block, onChange, fieldMap, onFieldMapChange }: TimeChartInspectorProps) {
+function TcInspector({ block, onChange, fieldMap, onFieldMapChange, colours, onColours, pages }: TimeChartInspectorProps) {
   const raw = rawOf(block)
   const scopeField = block.config.dateScope?.field
   const fm = useMemo(() => cleanFieldMap(fieldMap), [fieldMap])
@@ -140,7 +150,7 @@ function TcInspector({ block, onChange, fieldMap, onFieldMapChange }: TimeChartI
   const info = useSourceInfo(c.sources, true)
   const names = useMemo(() => Object.fromEntries(c.sources.map((x) => [x.id, info[tableKey(x)]?.title])), [c.sources, info])
   // the model the panel reads (its own, from the rows the block loaded: the block's view controls never change the panel)
-  const M = useMemo(() => buildChart({ cfg: c, fieldMap: fm, rows: rows ?? {}, truncated: truncated ?? {}, now, names }), [c, fm, rows, truncated, now, names])
+  const M = useMemo(() => buildChart({ cfg: c, fieldMap: fm, rows: rows ?? {}, truncated: truncated ?? {}, now, names, colours }), [c, fm, rows, truncated, now, names, colours])
 
   const [undo, setUndo] = useState<Snapshot | null>(null)
   const [parse, setParse] = useState<TcParseResult | null>(null)
@@ -381,6 +391,7 @@ function TcInspector({ block, onChange, fieldMap, onFieldMapChange }: TimeChartI
   const focusNames = M.lines.filter((L) => !L.isTotal).map((L) => L.name)
   const focusOpts = [{ value: '', label: 'None' }, ...focusNames.map((n) => ({ value: n, label: n }))]
   if (c.focus && !focusNames.includes(c.focus)) focusOpts.push({ value: c.focus, label: `${c.focus} (not in this chart)` })
+  const diffWhy = showAsReason(c, 'difference', fm), needsCompare = c.compare !== 'prev' && c.compare !== 'lastYear'
   const noStack = [c.compare !== 'none' && 'a comparison', c.showAs === 'index' && 'an index', isAverage(c) && 'an average'].filter(Boolean) as string[]
   const nextStyle = COMPARE_STYLES[(COMPARE_STYLES.indexOf(c.compareStyle) + 1) % 3]
   const maxOpts = [...new Set([...MAX_LINES_OPTIONS, c.maxLines])].sort((a, b) => a - b).map((n) => ({ value: String(n), label: String(n) }))
@@ -581,7 +592,7 @@ function TcInspector({ block, onChange, fieldMap, onFieldMapChange }: TimeChartI
       {split && (
         <Seg k="lines" label="Lines for each department" name={name('lines')} value={c.lines} cols={1} opts={LINES_OPTIONS} onPick={(v) => set({ lines: v as TcFull['lines'] })}>
           <p className="hint" data-hint="lines">
-            {c.lines === 'overlay' ? 'Departments drawn together so they compare directly. Click one in the legend to focus it.'
+            {c.lines === 'overlay' ? 'Departments drawn together so they compare directly. The buttons above the chart show and hide them.'
               : c.lines === 'small' ? 'One small chart per department, all on the same scale.'
               : `Together up to ${c.maxLines} lines (“Most lines before small charts”), small charts above that. Now: ${M.lineCount || 1} lines.`}
           </p>
@@ -591,8 +602,8 @@ function TcInspector({ block, onChange, fieldMap, onFieldMapChange }: TimeChartI
       {split && tlWhy && <p className="hint" data-hint="totalLine">{tlWhy}</p>}
 
       <Seg k="showAs" label="Show as" name={name('showAs')} value={c.showAs} cols={1} opts={SHOW_AS_OPTIONS}
-        disabled={(v) => v === 'share' && !!shareWhy} onPick={(v) => set({ showAs: v as TcFull['showAs'], ...(v === 'share' ? { totalLine: false } : {}) })}>
-        <p className="hint" data-hint="showAs">{SHOW_AS_HINT[c.showAs]}{shareWhy ? ` Share isn’t available: ${shareWhy}` : ''}</p>
+        disabled={(v) => v === 'share' && !!shareWhy} onPick={(v) => set({ showAs: v as TcFull['showAs'], ...(v === 'share' ? { totalLine: false } : {}), ...(isDiff(v as TcFull['showAs']) && needsCompare ? { compare: 'prev' as const } : {}) })}>
+        <p className="hint" data-hint="showAs">{SHOW_AS_HINT[c.showAs]}{shareWhy ? ` Share isn’t available: ${shareWhy}` : ''}{isDiff(c.showAs) && diffWhy ? ` ${diffWhy}` : !isDiff(c.showAs) && needsCompare ? ' Choosing a difference also sets “Compare with” to the period before.' : ''}</p>
       </Seg>
 
       <Seg k="compare" label="Compare with" name={name('compare')} value={c.compare} cols={2} opts={COMPARE_OPTIONS}
@@ -603,7 +614,7 @@ function TcInspector({ block, onChange, fieldMap, onFieldMapChange }: TimeChartI
         <>
           <Check k="compareFocusOnly" label="Show the comparison only for the focused department" checked={c.compareFocusOnly} onPick={(on) => set({ compareFocusOnly: on })} />
           <p className="hint" data-hint="compareFocusOnly">
-            {M.manyLines ? `On now: ${fN} ${noun}s, each with ${M.cmps.map((x) => x.phrase).join(' and ')}, make ${M.lineCount} lines — more than ${c.maxLines}. Staff click a ${noun} to switch which one shows its comparison.`
+            {M.manyLines ? `On now: ${fN} ${noun}s, each with ${M.cmps.map((x) => x.phrase).join(' and ')}, make ${M.lineCount} lines — more than ${c.maxLines}. Staff press “compare” on a button, or click a line, to switch which one shows its comparison.`
               : `Used when there are more than ${c.maxLines} lines (now ${M.lineCount || 1}) and they are together on one chart.`}
           </p>
         </>
@@ -622,7 +633,9 @@ function TcInspector({ block, onChange, fieldMap, onFieldMapChange }: TimeChartI
         {noStack.length > 0 && <p className="hint" data-reasons="chartType">Stacked bars add the lines up, so they can’t show {noStack.join(' or ')}. Use Lines{c.compare !== 'none' ? ', or turn Compare off' : ''}.</p>}
       </Seg>
 
+      {split && <DepartmentButtons c={c} fm={fm} rows={rows} model={M} set={set} colours={colours} onColours={onColours} pages={pages ?? []} />}
       <TargetsEditor c={c} fm={fm} set={set} />
+      <GapFillEditor c={c} fm={fm} set={set} />
       <WordsAndChanges c={c} fm={fm} set={set} fieldSplit={c.splitBy.startsWith('field:')} />
 
       {/* ---------- More options ---------- */}
@@ -638,6 +651,7 @@ function TcInspector({ block, onChange, fieldMap, onFieldMapChange }: TimeChartI
           <Sel k="maxLines" label="Most lines before small charts" value={String(c.maxLines)} opts={maxOpts} onPick={(v) => set({ maxLines: +v })} />
           <p className="hint">Used by “Automatic” in “Lines for each department”, and for when to show a comparison for the focused department only.</p>
           <Check k="viewerPeriod" label="Let staff switch Day / Week / Month on the page" checked={c.viewerPeriod} onPick={(on) => set({ viewerPeriod: on })} />
+          <Check k="viewerDates" label="Let staff pick other dates on the page" checked={c.viewerDates ?? c.viewerPeriod} onPick={(on) => set({ viewerDates: on })} />
           <Check k="viewerCompare" label="Let staff turn the comparison on and off" checked={c.viewerCompare} onPick={(on) => set({ viewerCompare: on })} />
           <Check k="viewerLines" label="Let staff pick which departments to show" checked={c.viewerLines} onPick={(on) => set({ viewerLines: on })} />
           <label className="fld" data-wrap="refreshSec"><span>Live updates</span>

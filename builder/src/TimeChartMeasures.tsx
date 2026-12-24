@@ -192,6 +192,30 @@ export function TargetsEditor({ c, fm, set }: { c: TcFull; fm: FieldMap; set: (p
   )
 }
 
+/** Green or red between two of the chart's lines. */
+export function GapFillEditor({ c, fm, set }: { c: TcFull; fm: FieldMap; set: (p: Partial<TcFull>) => void }) {
+  const ms = drawnMeasures(c), g = c.gapFill
+  if (ms.length < 2 && !g) return null
+  const opts = ms.map((m) => <option key={m.id} value={m.id}>{measureLabel(m, fm)}</option>), name = (id?: string) => { const m = ms.find((x) => x.id === id); return m ? measureLabel(m, fm) : '' }
+  const put = (p: Partial<NonNullable<TcFull['gapFill']>>) => { const n = { ...g!, ...p }; if (n.a === n.b) { if (p.a) n.b = g!.a; else n.a = g!.b } set({ gapFill: n }) }
+  return (
+    <details className="sect" data-chart-setting="gapFill" open={!!g || undefined}>
+      <summary>Shade between two lines{g ? ' · on' : ''}</summary>
+      <div className="stack">
+        <label className="check"><input type="checkbox" data-gap-setting="on" checked={!!g} disabled={!g && ms.length < 2} onChange={(e) => set({ gapFill: e.target.checked ? { a: ms[0].id, b: ms[1].id, good: 'aAbove' } : undefined })} /><span>Colour the space between two lines</span></label>
+        {g && <>
+          <div className="frow">
+            <label className="fld"><span>First line</span><select aria-label="First line" data-gap-setting="a" value={g.a} onChange={(e) => put({ a: e.target.value })}>{!name(g.a) && <option value={g.a}>(not on the chart)</option>}{opts}</select></label>
+            <label className="fld"><span>Second line</span><select aria-label="Second line" data-gap-setting="b" value={g.b} onChange={(e) => put({ b: e.target.value })}>{!name(g.b) && <option value={g.b}>(not on the chart)</option>}{opts}</select></label>
+          </div>
+          <label className="fld"><span>Green when</span><select aria-label="Green when" data-gap-setting="good" value={g.good ?? 'aAbove'} onChange={(e) => put({ good: e.target.value as 'aAbove' })}><option value="aAbove">{name(g.a) || 'The first'} is above</option><option value="bAbove">{name(g.b) || 'The second'} is above</option></select></label>
+        </>}
+        <p className="hint">For example sales over costs: green in the weeks that made money, red in the ones that didn’t. Both need to be lines of the same kind (money, or a count) on the same scale.</p>
+      </div>
+    </details>
+  )
+}
+
 /** Which rows of each table count, and by which date. Works for every chart, matched fields or not. */
 export function SourceRows({ c, fm, info, set }: { c: TcFull; fm: FieldMap; info: SourceInfo; set: (p: Partial<TcFull>) => void }) {
   const upd = (s: TcSource, p: Partial<TcSource>) => set({ sources: c.sources.map((x) => (x.id === s.id ? { ...x, ...p } : x)) })
@@ -236,6 +260,8 @@ export function WordsAndChanges({ c, fm, set, fieldSplit }: { c: TcFull; fm: Fie
             <option value="auto">Written for you</option><option value="own">My own words</option><option value="none">None</option>
           </select>
         </label>
+        <label className="check"><input type="checkbox" data-chart-setting="autoSummary" checked={c.autoSummary ?? false} onChange={(e) => set({ autoSummary: e.target.checked || undefined })} /><span>Say what the numbers show</span></label>
+        <small className="hint">Adds a line such as “Last week Harbour sold the most (€12,000, ▲ 8%).” It is written again whenever the numbers change, and left out when a “Summary in words” is right beside the chart.</small>
         {typeof sub === 'string' && <label className="fld"><span>Your sentence</span><textarea rows={2} aria-label="Your sentence" data-chart-setting="subtitleText" value={sub} onChange={(e) => set({ subtitle: e.target.value })} /></label>}
         <label className="check"><input type="checkbox" data-chart-setting="headlineShow" checked={shown} onChange={(e) => setH({ show: e.target.checked, ...(e.target.checked && ms.length > 1 && !h?.measure ? { measure: ms[0].id } : {}) })} /><span>Show the big number</span></label>
         {shown && (

@@ -201,6 +201,15 @@ test('a locked screen gives nothing away, and the PIN for a page does not unlock
   assert.equal((await c.in('GET', data(conn, 'wages'))).status, 423); assert.equal((await c.open(appId, 'pay', { pin: '2580' })).status, 423); assert.equal((await c('GET', '/api/apps')).status, 423)
   assert.equal((await c('POST', '/api/unlock', { pin: '2580' })).status, 200); assert.equal((await c.in('GET', data(conn, 'wages'))).status, 403, 'unlocking opens the app, not the sensitive page')
 })
+test('department colours go with a chart, and not before the PIN when the only chart is behind it', async () => {
+  const chart = { id: 'tc', type: 'timechart', title: 'Chart', span: 12, config: { timechart: { splitBy: 'field:Team', sources: [{ id: 's1', connectionId: conn, tableId: 'wages' }] } } }
+  const l = layoutFor(conn); l.departmentColours = { Upstairs: '#112233' }; l.pages[1].blocks.push(chart)
+  l.pages[0].blocks.push({ ...chart, id: 'tc0', config: { timechart: { sources: [{ id: 's1', connectionId: conn, tableId: 'orders' }] } } })   // one line: it has no use for them
+  assert.equal((await boss.a('PUT', '/api/apps', { rowId: appId, mode: 'publish', layout: l })).status, 200)
+  const c = await person('flo', 'flo-pass-1'), seen = async () => JSON.stringify((await c('GET', '/api/apps')).json[0].layout)
+  assert.ok(!(await seen()).includes('Upstairs')); const r = await c.open(appId, 'pay', { pin: '2580' }); assert.equal(r.status, 200); assert.ok(JSON.stringify(r.json).includes('Upstairs'), 'they come with the chart')
+  assert.equal((await boss.a('PUT', '/api/apps', { rowId: appId, mode: 'publish', layout: layoutFor(conn) })).status, 200)
+})
 test('the shared viewing password: held to the open pages too', async () => {
   const c = a.client(); await c('POST', '/api/login', { password: 'just-looking' })
   const l = (await c('GET', '/api/apps')).json[0].layout; assert.equal(l.pages.find((p) => p.id === 'pay').locked, true)

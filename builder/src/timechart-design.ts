@@ -2,7 +2,7 @@
 // is applied while there are any. (Only pure files at run time: the tests run this file straight from the TypeScript source.)
 import {
   CHART_TYPE_OPTIONS, cleanFieldMap, COMPARE_OPTIONS, COMPARE_STYLES, exprProblem, findTable, LINES_OPTIONS, MAX_MEASURES, MAX_MEASURES_ALL, MAX_SMOOTH, MAX_TARGETS, measureFromKey, measureList, PARTIAL_OPTIONS,
-  PERIOD_OPTIONS, RANGE_OPTIONS, SHOW_AS_OPTIONS, TC_REFRESH_SECONDS, tableKey, tcConfig,
+  MAX_GROUPS_MOST, ORDER_OPTIONS, PERIOD_OPTIONS, RANGE_OPTIONS, SHOW_AS_OPTIONS, isDiff, showAsReason, TC_REFRESH_SECONDS, tableKey, tcConfig,
   type FieldMap, type TcFull, type TcMeasureItem, type TcSource,
 } from './timechart-core.ts'
 
@@ -17,9 +17,9 @@ export interface DesignResult { cfg?: TcFull; fm?: FieldMap; title?: string; err
 const ENUMS: Record<string, readonly unknown[]> = {
   range: RANGE_OPTIONS.map((o) => o.value), period: PERIOD_OPTIONS.map((o) => o.value), compare: COMPARE_OPTIONS.map((o) => o.value),
   lines: LINES_OPTIONS.map((o) => o.value), showAs: SHOW_AS_OPTIONS.map((o) => o.value), compareStyle: COMPARE_STYLES,
-  chartType: CHART_TYPE_OPTIONS.map((o) => o.value), partial: PARTIAL_OPTIONS.map((o) => o.value), dateField: ['sale', 'created'], weekStart: [1, 0],
+  chartType: CHART_TYPE_OPTIONS.map((o) => o.value), partial: PARTIAL_OPTIONS.map((o) => o.value), dateField: ['sale', 'created'], weekStart: [1, 0], legendOrder: ORDER_OPTIONS.map((o) => o.value),
 }
-const BOOLS = ['periodAuto', 'cumulative', 'zeros', 'viewerPeriod', 'viewerCompare', 'viewerLines', 'totalLine', 'compareFocusOnly']
+const BOOLS = ['periodAuto', 'cumulative', 'zeros', 'viewerPeriod', 'viewerCompare', 'viewerLines', 'totalLine', 'compareFocusOnly', 'autoSummary', 'viewerDates']
 const isObj = (x: unknown): x is Record<string, unknown> => !!x && typeof x === 'object' && !Array.isArray(x)
 const M_KEYS: Record<string, { ok: (v: unknown) => boolean; say: string }> = {
   id: { ok: (v) => typeof v === 'string' && !!v, say: 'a short name of its own' }, label: { ok: (v) => typeof v === 'string', say: 'text' },
@@ -67,6 +67,7 @@ function readTargets(v: unknown, errors: string[]): unknown[] | undefined {
 const GROUPS: Record<string, Record<string, readonly unknown[] | 'text' | 'yesno'>> = {
   headline: { show: 'yesno', measure: 'text', agg: ['sum', 'avg'], label: 'text' }, legend: { hideZero: 'yesno', hideBlank: 'yesno' },
   pointDelta: { against: ['prevPoint', 'samePointLastYear'], show: ['percent', 'amount', 'both'], labels: ['none', 'last', 'all'], goodWhen: ['up', 'down'] },
+  gapFill: { a: 'text', b: 'text', good: ['aAbove', 'bAbove'] },
 }
 function readGroup(k: string, v: unknown, errors: string[]): unknown {
   if (v == null) return undefined
@@ -76,6 +77,7 @@ function readGroup(k: string, v: unknown, errors: string[]): unknown {
     if (!r) errors.push(`"${k}": unknown setting "${x}".`)
     else if (v[x] != null && !(r === 'text' ? typeof v[x] === 'string' : r === 'yesno' ? typeof v[x] === 'boolean' : r.includes(v[x]))) errors.push(`"${k}": "${x}" must be ${r === 'text' ? 'text' : r === 'yesno' ? 'true or false' : 'one of: ' + r.join(', ')}.`)
   }
+  if (k === 'gapFill' && (!v.a || !v.b || v.a === v.b)) errors.push('"gapFill" needs "a" and "b": the ids of two different numbers in "measures", like {"a":"sales","b":"costs","good":"aAbove"}.')
   if (k === 'pointDelta' && !v.against) errors.push('"pointDelta" needs "against": "prevPoint" or "samePointLastYear".')
   return v
 }
@@ -147,6 +149,10 @@ export function readDesign(obj: unknown, current: FieldMap): DesignResult {
     else if (Object.hasOwn(ENUMS, k)) { if (ENUMS[k].includes(v)) out[k] = v; else errors.push(`"${k}" can't be ${JSON.stringify(v)}. Use one of: ${ENUMS[k].join(', ')}.`) }
     else if (BOOLS.includes(k)) { if (typeof v === 'boolean') out[k] = v; else errors.push(`"${k}" must be true or false.`) }
     else if (k === 'maxLines') { if (typeof v === 'number' && Number.isInteger(v) && v >= 2 && v <= 12) out.maxLines = v; else errors.push('"maxLines" must be a whole number from 2 to 12.') }
+    else if (k === 'maxGroups' || k === 'startShown') { const lo = k === 'maxGroups' ? 2 : 1; if (v == null || (Number.isInteger(v) && (v as number) >= lo && (v as number) <= MAX_GROUPS_MOST)) out[k] = v ?? undefined; else errors.push(`"${k}" must be a whole number from ${lo} to ${MAX_GROUPS_MOST}.`) }
+    else if (k === 'splitExclude') { if (v == null || (Array.isArray(v) && v.every((x) => typeof x === 'string'))) out.splitExclude = v ?? undefined; else errors.push('"splitExclude" must be a list of names, like ["Shared costs"].') }
+    else if (k === 'labels') { if (v == null || (isObj(v) && Object.values(v).every((x) => typeof x === 'string'))) out.labels = v ?? undefined; else errors.push('"labels" must be short names by value, like {"The long name":"Short"}.') }
+    else if (k === 'linkPage') { if (v == null || typeof v === 'string' || (isObj(v) && Object.values(v).every((x) => typeof x === 'string'))) out.linkPage = v ?? undefined; else errors.push('"linkPage" must be the id of a page, or a page id for each value, like {"Harbour":"<page id>"}.') }
     else if (k === 'from' || k === 'to') { if (v == null || (typeof v === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(v) && !isNaN(Date.parse(v)))) out[k] = v ?? undefined; else errors.push(`"${k}" must be a date like 2026-12-01, or null.`) }
     else if (k === 'refreshSec') { if (v == null || TC_REFRESH_SECONDS.includes(v as number)) out.refreshSec = v ?? undefined; else errors.push(`"refreshSec" must be ${TC_REFRESH_SECONDS.join(', ')} (seconds), or null for instant updates.`) }
     else if (k === 'measures') { const m = v == null ? undefined : readMeasures(v, map, errors); if (m) out.measures = m }
@@ -167,6 +173,10 @@ export function readDesign(obj: unknown, current: FieldMap): DesignResult {
   for (const t of Array.isArray(out.targets) ? (out.targets as { measure?: string }[]) : []) if (t?.measure && !ms.some((m) => m.id === t.measure)) errors.push(`"targets": there is no number with the id "${t.measure}" in "measures".`)
   if (ms.filter((m) => !(m as TcMeasureItem).hidden && !(m as TcMeasureItem).placeholder).length > 1 && out.splitBy && out.splitBy !== 'none') errors.push('A chart can show several "measures", or split one into lines with "splitBy", not both.')
   if (ms.length && hm && !ms.some((m) => m.id === hm)) errors.push(`"headline": there is no number with the id "${hm}" in "measures".`)
+  const gap = out.gapFill as { a?: string; b?: string } | undefined
+  for (const id of [gap?.a, gap?.b]) if (gap && id && !(ms as TcMeasureItem[]).some((m) => m.id === id && !m.hidden && !m.placeholder)) errors.push(`"gapFill": there is no drawn number with the id "${id}" in "measures".`)
+  const full = tcConfig(out), why = isDiff(full.showAs) ? showAsReason(full) : ''
+  if (why) errors.push(`"showAs": "${full.showAs}" can’t be used here. ${why}`)
   if (direct && !out.sources) errors.push('"sources" is needed: the tables to read, like [{"tableId":"…","dateField":"Date"}].')
   if (errors.length) return { errors }
   // the departments of a design with one "departments" list go to each table that takes them from a field

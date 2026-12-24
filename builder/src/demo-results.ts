@@ -30,6 +30,27 @@ export function demoOrders(results: NcRecord[], days = 120): NcRecord[] {
   }
   return out
 }
+/** One row per department per day, eight of them and one that is no department, for the chart with a button for each. */
+export const DEMO_DEPARTMENTS = {
+  id: 'department_results', title: 'Department results',
+  columns: [
+    { title: 'Id', uidt: 'ID', pk: true }, { title: 'Date', uidt: 'Date' }, { title: 'Department', uidt: 'SingleSelect', options: ['Wheel classes for beginners', 'Hand building', 'Glazing studio', 'Kids’ clubs', 'Open studio', 'Gift cards', 'Clay and tools shop', 'Private groups', 'Shared costs'] },
+    { title: 'Sales', uidt: 'Decimal' }, { title: 'Costs', uidt: 'Decimal' }, { title: 'Bookings', uidt: 'Number' },
+  ] as ColumnMeta[],
+}
+export function demoDepartments(now: Date, days = 460): NcRecord[] {
+  let s = 815
+  const rnd = () => { s = (s * 1103515245 + 12345) % 2147483648; return s / 2147483648 }
+  const names = (DEMO_DEPARTMENTS.columns[2].options ?? []) as string[], base = [370, 270, 215, 165, 130, 100, 75, 55, 9], rows: NcRecord[] = []
+  for (let n = days; n >= 0; n--) {
+    const d = new Date(now.getFullYear(), now.getMonth(), now.getDate() - n), date = `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`
+    names.forEach((name, i) => {
+      const sales = Math.round(base[i] * (1 + (days - n) / days / (i % 3 === 1 ? -4 : 2)) * (0.6 + rnd() * 0.8))
+      rows.push({ Id: rows.length + 1, Date: date, Department: name, Sales: sales, Costs: Math.round(base[i] * (i === 8 ? 8 : 0.95) * (0.7 + rnd() * 0.6)), Bookings: Math.round(sales / 30) })
+    })
+  }
+  return rows
+}
 const pad = (n: number) => String(n).padStart(2, '0')
 export function demoResults(now: Date, days = 800): NcRecord[] {
   let s = 20261222

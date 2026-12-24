@@ -183,7 +183,7 @@ These settings work on any element with rows: `filters`, `sort` (`{ "field": "Du
 
 **`text`**: `text` with `markdown: true`, `callout` = info / warning / success. **`divider`** is a line. **`notes`** shows only in the builder: a good place to explain your design.
 
-**`timechart`**: see the charts guide. To restyle, change only `chartType` (auto / line / bars / stacked / table), `period`, `compare`, `lines`, `headline`, `targets` inside `config.timechart`. Leave `sources` and `measures` alone.
+**`timechart`**: see the charts guide. To restyle, change only `chartType` (auto / line / bars / stacked / table), `period`, `compare`, `lines`, `headline`, `targets`, `maxGroups`, `splitExclude`, `labels`, `legendOrder`, `startShown`, `autoSummary`, `gapFill` inside `config.timechart` (part 6 of the charts guide). Department colours are app-wide: `departmentColours` beside `pages`. Leave `sources` and `measures` alone.
 
 ### Filters
 

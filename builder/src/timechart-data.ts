@@ -3,9 +3,9 @@
 // with in-flight de-duplication, plus the per-block state the inspector shows (row counts, truncation, unreadable rows).
 import { useSyncExternalStore } from 'react'
 import { liveState } from './live'
-import { getAllRecords, getColumns, getSignature } from './nocodb'
+import { getAllRecords, getColumns, getRecords, getSignature } from './nocodb'
 import type { AllRecords } from './nocodb'
-import { dateFieldOf, fetchWindow, findTable, isRealDateField, neededFields, rangeOf, ymd } from './timechart-core'
+import { dateFieldOf, fetchWindow, findTable, isRealDateField, neededFields, rangeOf, readDateValue, ymd } from './timechart-core'
 import type { ChartModel, FieldMap, TcSource, TcSourceStat, TimeChartConfig } from './timechart-core'
 import type { ColumnMeta, Filter, NcRecord, Sort } from './types'
 
@@ -141,7 +141,7 @@ const remember = (key: string, res: AllRecords, at = Date.now()) => {
   cache.delete(key); cache.set(key, { res, at })
   while (cache.size > CACHE_MAX) cache.delete(cache.keys().next().value as string)
 }
-if (typeof window !== 'undefined') window.addEventListener('connections-changed', () => { cache.clear(); usedFilters.clear() })
+if (typeof window !== 'undefined') window.addEventListener('connections-changed', () => { cache.clear(); began.clear(); usedFilters.clear() })
 
 export const isAbort = (e: unknown) => (e as { name?: string })?.name === 'AbortError'
 
@@ -191,7 +191,23 @@ export function loadSource(spec: TcSourceSpec, o: { force?: boolean; signal?: Ab
 }
 
 /** Forget every cached table (tests, or after the map changed in a way the keys can't see). */
-export function clearTcCache() { cache.clear(); usedFilters.clear() }
+export function clearTcCache() { cache.clear(); began.clear(); usedFilters.clear() }
+
+// ---------- where a table begins ----------
+const began = new Map<string, Promise<number | undefined>>()
+/** The first day this source has at all: one row, oldest first. Only asked when a chart shows a difference and its rows begin inside the dates that were read. */
+export function firstDay(spec: TcSourceSpec): Promise<number | undefined> {
+  if (spec.text || unsafeFieldName(spec.dateField)) return Promise.resolve(undefined)
+  const key = JSON.stringify([spec.conn ?? '', spec.tableId, spec.dateField, spec.filters ?? []])
+  let p = began.get(key)
+  if (!p) {
+    p = getRecords(spec.tableId, 1, { fields: [spec.dateField], conn: spec.conn, sort: { field: spec.dateField, dir: 'asc' }, filters: [...dateFilters(spec.dateField, '1900-01-01'), ...(spec.filters ?? [])] })
+      .then((rows) => { const t = readDateValue(rows[0]?.[spec.dateField]); return Number.isFinite(t) ? t : undefined })
+    p.catch(() => { if (began.get(key) === p) began.delete(key) })
+    began.set(key, p)
+  }
+  return p
+}
 
 // ---------- what each block last loaded, for the inspector ----------
 export interface TcSourceLoad {

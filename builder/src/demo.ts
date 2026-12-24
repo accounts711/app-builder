@@ -1,5 +1,5 @@
 import type { ColumnMeta, NcRecord, TableMeta } from './types'
-import { DEMO_ORDERS, DEMO_RESULTS, demoOrders, demoResults } from './demo-results'
+import { DEMO_DEPARTMENTS, DEMO_ORDERS, DEMO_RESULTS, demoDepartments, demoOrders, demoResults } from './demo-results'
 import { demoSalesTables } from './demo-sales'
 import type { DemoSalesTable } from './demo-sales'
 
@@ -151,6 +151,7 @@ export function demoSales(): DemoSalesTable[] {
     sales = demoSalesTables(new Date())
     demoTables.push({ id: DEMO_RESULTS.id, title: DEMO_RESULTS.title }); demoColumns[DEMO_RESULTS.id] = DEMO_RESULTS.columns; demoRows[DEMO_RESULTS.id] = demoResults(new Date())
     demoTables.push({ id: DEMO_ORDERS.id, title: DEMO_ORDERS.title }); demoColumns[DEMO_ORDERS.id] = DEMO_ORDERS.columns; demoRows[DEMO_ORDERS.id] = demoOrders(demoRows[DEMO_RESULTS.id])
+    demoTables.push({ id: DEMO_DEPARTMENTS.id, title: DEMO_DEPARTMENTS.title }); demoColumns[DEMO_DEPARTMENTS.id] = DEMO_DEPARTMENTS.columns; demoRows[DEMO_DEPARTMENTS.id] = demoDepartments(new Date())
     for (const t of sales) {
       if (!demoTables.some((x) => x.id === t.id)) demoTables.push({ id: t.id, title: t.title })
       demoColumns[t.id] = t.columns

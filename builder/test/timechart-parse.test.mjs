@@ -137,3 +137,10 @@ test('the phrase table: placeholders in PHRASES, the real rows for an app', () =
   assert.ok(rows.some((e) => e.show === 'Channel' && e.phrases.includes('online vs desk')))
   assert.equal(showPhrase('{vs} {last} {n} days'), 'vs last N days')
 })
+
+test('“the difference”: shown as a difference, with the period before when nothing else is named', () => {
+  const ctx = parseContextFor(FM, NOWS[0]), of = (t) => { const p = parseDescription(t, ctx); return [applyParse(BASE, p), p] }
+  for (const [t, compare] of [['takings per week, last 12 weeks, difference only', 'prev'], ['takings per week vs last year, difference only', 'lastYear'], ['takings per week vs the period before as a difference', 'prev']]) {
+    const [c, p] = of(t); assert.equal(c.showAs, 'difference', t); assert.equal(c.compare, compare, t); assert.deepEqual(p.unused, [], t)
+  }
+})

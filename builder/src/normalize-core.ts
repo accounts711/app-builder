@@ -90,6 +90,14 @@ function splitFit(b: Record<string, unknown>): Record<string, unknown> {
   }
   return Object.keys(out).length === Object.keys(b).length && Object.keys(b).every((k) => out[k] === b[k]) ? b : out
 }
+/** A chart over time: the tests the server has for these settings (CHART in server/layout-check.mjs). */
+const whole = (lo: number, hi: number) => (v: unknown) => Number.isInteger(v) && (v as number) >= lo && (v as number) <= hi, names = (v: unknown) => isObj(v) && Object.values(v).every((x) => typeof x === 'string'), yesNo = (v: unknown) => typeof v === 'boolean'
+const CHART: Record<string, (v: unknown) => boolean> = {
+  showAs: (v) => ['amount', 'share', 'index', 'difference', 'differencePct'].includes(v as string),
+  gapFill: (v) => isObj(v) && typeof v.a === 'string' && typeof v.b === 'string' && (v.good == null || ['aAbove', 'bAbove'].includes(v.good as string)),
+  maxGroups: whole(2, 15), startShown: whole(1, 15), legendOrder: (v) => ['size', 'az', 'fixed'].includes(v as string), autoSummary: yesNo, viewerDates: yesNo,
+  splitExclude: (v) => Array.isArray(v) && v.every((x) => typeof x === 'string'), labels: names, linkPage: (v) => typeof v === 'string' || names(v),
+}
 /** An element's settings without the parts of the wrong kind; the very same object when there are none. */
 function rightKinds(saved: Record<string, unknown>): Record<string, unknown> {
   let out = saved
@@ -101,6 +109,8 @@ function rightKinds(saved: Record<string, unknown>): Record<string, unknown> {
   for (const [g, k, kind] of PARTS) { const group = out[g]; if (isObj(group) && group[k] != null && !isKind[kind](group[k])) { const { [k]: _bad, ...rest } = group; put(g, rest) } }
   const sum = out.supersum
   if (isObj(sum) && isObj(sum.breakdown)) { const f = splitFit(sum.breakdown); if (f !== sum.breakdown) put('supersum', { ...sum, breakdown: f }) }
+  const chart = out.timechart
+  if (isObj(chart)) { const bad = Object.keys(CHART).filter((k) => chart[k] != null && !CHART[k](chart[k])); if (bad.length) put('timechart', Object.fromEntries(Object.entries(chart).filter(([k]) => !bad.includes(k)))) }
   const cal = out.calendar
   if (isObj(cal) && isObj(cal.heat) && cal.heat.filters != null) { const f = objectsOnly(cal.heat.filters); if (f) put('calendar', { ...cal, heat: { ...cal.heat, filters: f } }) }
   for (const [g, k] of INNER) {
@@ -162,5 +172,7 @@ export function repairLayout(layout: AppLayout): { layout: AppLayout; fixed: num
     more.sensitiveSections = secs === false ? undefined : typeof secs === 'string' ? [secs] : Array.isArray(secs) ? secs.filter((s) => typeof s === 'string' || typeof s === 'number').map(String)
       : [...new Set(pages.map((p) => sectionKey(text(p.group) ? p.group as string : '')).filter(Boolean))]
   }
+  const colours = layout.departmentColours as unknown, hex = (v: unknown) => typeof v === 'string' && /^#[0-9a-f]{6}$/i.test(v)
+  if (colours != null && !(isObj(colours) && Object.values(colours).every(hex))) { fixed++; more.departmentColours = isObj(colours) ? Object.fromEntries(Object.entries(colours).filter(([, v]) => hex(v))) : undefined }
   return fixed ? { layout: { ...layout, pages, ...more } as unknown as AppLayout, fixed } : { layout, fixed: 0 }
 }

@@ -622,9 +622,10 @@ table per department, and draws them together on one chart.
    setting: what to measure, the range, the step, split into lines (department, channel), compare (previous period, last
    year, both), comparison style, chart type (line, bars, stacked, table), show as amount / share / index, running total,
    unfinished periods, week start, small charts when there are many lines, and what staff may switch.
-3. **What staff see.** A headline with the change, a one-line summary, Day / Week / Month and Compare switches, a legend
-   to focus one department (its comparison line follows the focus), “Only this one”, “Pick…” departments, one tooltip
-   with every line's figure (mouse and keyboard), “Show as table”, and notes on anything left out.
+3. **What staff see.** A headline with the change, a one-line summary, and plain controls: Show each (Day, Week, Month),
+   Compare with, View (Lines, Difference only, Table) and Dates. Each department has a button with its colour, total and
+   change: tap it to show or hide the line, or “only” to see it alone. A tap on the chart lists every department for that
+   week, largest first. What each person chooses is kept on their own device until they press “Reset”.
 
 Good to know:
 - Rows are read in the browser, up to **50,000 per table** (newest first), only the mapped fields, and only the dates the
@@ -674,6 +675,12 @@ For a page that answers "how are we doing?". Everything here is optional: pages 
 - **Number tiles and bars in euros and pounds** can take the currency of their rows. Two currencies in one number give a warning.
 - **Ratios and targets.** A chart can work a line out from its other numbers (wages as a % of sales), draw a target line, and
   show a rolling average with the daily numbers faint behind it.
+- **Difference only.** A chart with a comparison can draw just the difference, above and below a zero line, green when it is
+  good news. The space between two lines (sales and costs) can be shaded green or red too.
+- **Every department on one chart.** “Department buttons” in a chart's settings: how many lines before “Other” (people can open
+  it), short names, one colour per department for the whole app, which ones to start with, and which values are not a
+  department (shared costs become one dotted grey line that still counts in the total).
+- **The chart in a sentence.** “Last week Harbour sold the most…”, written from the numbers, when you switch it on.
 - **More on a tile.** A small line of the last days, and a dot that says in words whether the number is on target.
 - **Click a number to see its rows.** A chart point, a tile or a line of a list can open the orders behind it. You choose
   the table and which date counts, and the panel names that date. Everyone who can open the page can read that table.

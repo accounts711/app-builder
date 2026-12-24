@@ -291,7 +291,7 @@ test('viewer controls: step and comparison overrides, focus, hidden departments,
   const m = chart(cfg)
   assert.equal(m.manyLines, true); assert.equal(m.view.focusOnly, true); assert.equal(m.view.focus, 'Classes')
   assert.deepEqual(m.controls.period.options, ['day', 'week', 'month']); assert.equal(m.controls.compare.value, 'lastYear')
-  assert.equal(m.focusState.text, 'Focused on Classes. Same weeks last year shown for Classes only — click a department to switch.')
+  assert.equal(m.focusState.text, 'Focused on Classes. Same weeks last year shown for Classes only — press “compare” on another button to switch.')
   const v = chart(cfg, { view: { period: 'month', compare: 'none', hidden: ['Events'], focus: '' } })
   assert.equal(v.period, 'month'); assert.equal(v.viewerNote, 'Showing by month (changed on this page)')
   assert.equal(v.cmps.length, 0); assert.deepEqual(v.view.hidden, ['Events']); assert.equal(v.visible.length, 4)
@@ -341,10 +341,10 @@ test('summary sentence, tooltip, point label and table', () => {
   const tip = tooltipOf(m, m.visible, 3, 'Classes')
   assert.equal(tip.rows.length, 5); assert.ok(tip.rows[0].value >= tip.rows[1].value || true); assert.match(tip.dates, /^Last year: /)
   assert.equal(tip.rows.find((r) => r.name === 'Classes').on, true)
-  assert.match(pointLabel(m, '0', 11), /^w\/c 14 Dec 2026 \(so far\) · Classes: €[\d,]+ · Same week last year \(w\/c 15 Dec 2025\): €[\d,]+( · .+)? · Like for like: both up to Fri 3:20pm$/)
+  assert.match(pointLabel(m, '0', 11), /^w\/c 14 Dec 2026 \(so far\) · Classes: €[\d,]+, (up|down) \d+% on w\/c 7 Dec, the same finished days · Same week last year \(w\/c 15 Dec 2025\): €[\d,]+( · .+)? · Like for like: both up to Fri 3:20pm$/)
   assert.equal(m.table.rows.length, 12); assert.equal(m.table.foot.label, 'Total')
   assert.equal(m.table.caption, 'Total of Money taken (€) per week')
-  assert.equal(m.legend.caption, 'Total for the last 12 weeks, and the change vs the same weeks last year. Click a department to focus it.')
+  assert.equal(m.legend.caption, 'Total for the last 12 weeks, and the change vs the same weeks last year. Tap a department to show or hide it.')
 })
 
 test('performance: the demo (18,000 rows, 6 tables, departments, both comparisons) builds in under 50 ms', () => {

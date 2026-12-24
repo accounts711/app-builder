@@ -48,6 +48,9 @@ interface Props {
   /** The app's shared "Matching fields" (layout.fieldMap), used by charts over time. */
   fieldMap?: FieldMap
   onFieldMapChange?: (fm: FieldMap) => void
+  /** The app's own colour for each department (layout.departmentColours). */
+  colours?: Record<string, string>
+  onColours?: (c: Record<string, string> | undefined) => void
   /** The page has a date range its elements can follow. */
   pageHasRange?: boolean
   /** Take this element out as text (to the clipboard) or as a file. */
@@ -68,7 +71,7 @@ export function Inspector(props: Props) {
   return <SettingsBoundary block={props.block}><KnownInspector {...props} block={normalizeBlock(props.block)} /></SettingsBoundary>
 }
 
-function KnownInspector({ block, tables, columns, views, siblings, pages, popupViews, onViewsChange, onChange, fieldMap, onFieldMapChange, pageHasRange = false, onTake, sensitive }: Props) {
+function KnownInspector({ block, tables, columns, views, siblings, pages, popupViews, onViewsChange, onChange, fieldMap, onFieldMapChange, colours, onColours, pageHasRange = false, onTake, sensitive }: Props) {
   const c = block.config
   const [sample, setSample] = useState<NcRecord>()
   const [conns, setConns] = useState<ConnInfo[]>([])
@@ -135,7 +138,7 @@ function KnownInspector({ block, tables, columns, views, siblings, pages, popupV
       ) : block.type === 'review' ? (
         <ReviewInspector block={block} popupViews={popupViews} onViewsChange={onViewsChange} onChange={onChange} />
       ) : block.type === 'timechart' ? (
-        <TimeChartInspector block={block} onChange={onChange} fieldMap={fieldMap} onFieldMapChange={onFieldMapChange ?? (() => {})} />
+        <TimeChartInspector block={block} onChange={onChange} fieldMap={fieldMap} onFieldMapChange={onFieldMapChange ?? (() => {})} colours={colours} onColours={onColours} pages={pages} />
       ) : (
         <>
           {dbs.length > 1 && (

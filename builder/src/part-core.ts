@@ -40,7 +40,8 @@ export function takePart(layout: AppLayout, pageId: string, blockId?: string): O
   add(p.blocks)
   const charts = p.blocks.filter((b) => b.type === 'timechart').flatMap((b) => b.config?.timechart?.sources ?? [])
   const tables = (layout.fieldMap?.tables ?? []).filter((t) => charts.some((s) => s.tableId === t.tableId && (s.connectionId ?? '') === (t.connectionId ?? '')))
-  const out = clone({ version: LAYOUT_VERSION, name: p.name, pages: [p], ...(views.length ? { popupViews: views } : {}), ...(tables.length ? { fieldMap: { ...layout.fieldMap!, tables } } : {}) }) as AppLayout
+  const colours = charts.length ? layout.departmentColours : undefined
+  const out = clone({ version: LAYOUT_VERSION, name: p.name, pages: [p], ...(colours ? { departmentColours: colours } : {}), ...(views.length ? { popupViews: views } : {}), ...(tables.length ? { fieldMap: { ...layout.fieldMap!, tables } } : {}) }) as AppLayout
   return { kind: block ? 'element' : 'page', name: p.name, layout: out, refs: collectRefs(out) }
 }
 export const partText = (p: Omit<Part, 'notes'>, now = new Date()): string =>
@@ -94,7 +95,9 @@ export function putPart(app: AppLayout, part: Pick<Part, 'kind' | 'layout'>, pag
     const common = (theirs.common ?? []).filter((c) => !(fieldMap?.common ?? []).some((x) => x.key === c.key))
     if (tables.length) fieldMap = { ...theirs, ...fieldMap, common: [...(fieldMap?.common ?? []), ...common], tables: [...mine, ...tables] }
   }
-  const base: AppLayout = { ...app, ...(views.length ? { popupViews: [...have, ...views] } : {}), ...(fieldMap ? { fieldMap } : {}) }
+  const has = Object.keys(app.departmentColours ?? {}), more = Object.entries(part.layout.departmentColours ?? {}).filter(([k]) => !has.some((x) => same(x, k)))   // what the app has stays
+  const colours = more.length ? { ...app.departmentColours, ...Object.fromEntries(more) } : undefined
+  const base: AppLayout = { ...app, ...(colours ? { departmentColours: colours } : {}), ...(views.length ? { popupViews: [...have, ...views] } : {}), ...(fieldMap ? { fieldMap } : {}) }
   if (part.kind === 'element') return { layout: { ...base, pages: app.pages.map((p) => (p.id === pageId ? { ...p, blocks: [...p.blocks, blocks[0]] } : p)) }, pageId, blockId: blocks[0].id }
   const id = rid() + rid().slice(0, 2)
   return { layout: { ...base, pages: [...app.pages, { ...page, id, name: freeName(page.name, app.pages.map((p) => p.name)), blocks }] }, pageId: id }
@@ -167,7 +170,9 @@ export function duplicateFor(page: Page, o: { name: string; from?: Pick<FilterVa
       }
       return swapped - start
     }
-    for (const b of blocks) if (!seen(b) && !['text', 'notes', 'divider', 'button'].includes(b.type)) untouched.push(b.title || 'Element')
+    /** A chart now asked for the new department: the old one's page and short name go. */
+    const chart = (b: Block) => { const t = (b.config as Obj).timechart; if (isObj(t) && t.splitBy === 'field:' + from.field) for (const k of ['linkPage', 'labels']) { const map = t[k]; if (isObj(map)) for (const v of Object.keys(map)) if (same(v, from.value)) delete map[v] } }
+    for (const b of blocks) if (seen(b)) chart(b); else if (!['text', 'notes', 'divider', 'button'].includes(b.type)) untouched.push(b.title || 'Element')
     if (o.words) {
       const put = (s: unknown) => (typeof s === 'string' ? swapWords(s) : s)
       for (const b of blocks) {

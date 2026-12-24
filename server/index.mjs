@@ -661,7 +661,10 @@ const BUILT_IN_COMMON = new Set(['date', 'money', 'tickets', 'channel', 'departm
  * The app's field map (how each table's fields match the charts' common fields), cut down to the tables that the charts on
  * these pages read, so a viewer never learns the names or fields of tables on pages they cannot see. Admins get it whole.
  */
-function trimFieldMap(layout) {
+function trimFieldMap(whole) {
+  // the names of departments go only to people who can see a chart split into lines (one behind the PIN has no tables yet)
+  const { departmentColours, ...bare } = whole ?? {}
+  const layout = departmentColours && !(Array.isArray(whole.pages) ? whole.pages : []).some((pg) => (Array.isArray(pg?.blocks) ? pg.blocks : []).some((b) => timechartTables(b, store.defaultId('database')).length && (b.config.timechart.splitBy ?? 'none') !== 'none')) ? bare : whole
   if (!layout || !('fieldMap' in layout)) return layout
   const { fieldMap, ...rest } = layout
   if (!fieldMap || typeof fieldMap !== 'object' || Array.isArray(fieldMap)) return rest
