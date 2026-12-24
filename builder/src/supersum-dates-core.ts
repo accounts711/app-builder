@@ -48,6 +48,10 @@ export function tileDates(cfg: SuperSumConfig, scope: DateScope | undefined, sel
 }
 
 // ---------- the change ----------
+/** A tile that asks for a change without saying against what goes by what its page compares with. The same object when it does say. */
+export function withCompare(cfg: SuperSumConfig, compare: Compare): SuperSumConfig {
+  return cfg.delta && !cfg.delta.against ? { ...cfg, delta: { ...cfg.delta, against: compare ?? 'prev' } } : cfg
+}
 /** Why a tile can't show a change with these settings, in plain words for the builder; undefined when it can (or none is asked for). */
 export function deltaProblem(cfg: SuperSumConfig, scope: DateScope | undefined, sel: RangeSel | null): string | undefined {
   if (!cfg.delta || cfg.delta.against === 'none') return undefined

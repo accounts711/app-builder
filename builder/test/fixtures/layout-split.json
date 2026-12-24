@@ -1,0 +1,84 @@
+{
+  "version": 2,
+  "name": "Results",
+  "pages": [
+    {
+      "id": "r1",
+      "name": "Results",
+      "dateRange": {
+        "enabled": true,
+        "default": "lastWeek",
+        "compare": "prev",
+        "step": true,
+        "stepBy": "week"
+      },
+      "blocks": [
+        {
+          "id": "t1",
+          "type": "supersum",
+          "title": "Orders",
+          "span": 6,
+          "config": {
+            "dateScope": {
+              "mode": "page",
+              "field": "Day"
+            },
+            "drill": {
+              "tableId": "tbl-orders",
+              "dateField": "Placed",
+              "match": "Shop"
+            },
+            "supersum": {
+              "figures": [
+                {
+                  "id": "o",
+                  "name": "orders",
+                  "tableId": "tbl-results",
+                  "agg": "sum",
+                  "field": "Orders"
+                }
+              ],
+              "mode": "code",
+              "code": "orders",
+              "delta": {
+                "against": "prev"
+              },
+              "showWorkings": "builder",
+              "breakdown": {
+                "by": "Shop",
+                "items": [
+                  {
+                    "value": "North",
+                    "label": "North shop"
+                  },
+                  {
+                    "value": "South"
+                  }
+                ],
+                "rest": "Everything else",
+                "show": [
+                  "amount",
+                  "share",
+                  "change"
+                ],
+                "bars": true,
+                "sort": "value",
+                "hideZero": true,
+                "max": 8,
+                "linkPage": {
+                  "North": "r2"
+                }
+              }
+            }
+          }
+        }
+      ]
+    },
+    {
+      "id": "r2",
+      "name": "North",
+      "blocks": []
+    }
+  ],
+  "popupViews": []
+}

@@ -29,6 +29,59 @@
 .ss.go:hover { background: color-mix(in srgb, var(--iface, var(--accent)) 7%, transparent); }
 .ss.go:focus-visible { outline: 2px solid var(--iface, var(--accent)); outline-offset: 2px; }
 
+/* the number split by department: name, amount, then its share and change; on a narrow tile those two go on a line of their own */
+.ss-head { display: flex; flex-direction: column; gap: 6px; }
+.ss-head.go { cursor: pointer; border-radius: var(--radius-s, 8px); }
+.ss-head.go:hover { background: color-mix(in srgb, var(--iface, var(--accent)) 7%, transparent); }
+.ss-head.go:focus-visible { outline: 2px solid var(--iface, var(--accent)); outline-offset: 2px; }
+.ss-split { font-size: 13px; border-top: 1px solid var(--line); padding-top: 6px; }
+.ss-split ul { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 2px; }
+.ss-split .sp-line { position: relative; box-sizing: border-box; width: 100%; min-height: 26px; padding: 3px 6px; border: 0; border-radius: 5px; background: none; color: var(--ink); font: inherit; text-align: left; overflow: hidden; }
+.ss-split button.sp-line, .ss-split .sp-in { display: grid; grid-template-columns: minmax(0, 1fr) auto auto; align-items: baseline; gap: 0 10px; }
+.ss-split button.sp-line { cursor: pointer; }
+.ss-split button.sp-line:hover { background: color-mix(in srgb, var(--iface, var(--accent)) 9%, transparent); }
+.ss-split button.sp-line:focus-visible { outline: 2px solid var(--iface, var(--accent)); outline-offset: -2px; }
+.ss-split .sp-bar { position: absolute; inset: 0 auto 0 0; background: color-mix(in srgb, var(--iface, var(--accent)) 14%, transparent); pointer-events: none; }
+.ss-split .sp-line span, .ss-split .sp-line b { position: relative; }
+.ss-split .sp-line .sr-only { position: absolute; }
+.ss-split .sp-line .sp-in { position: static; }
+.ss-split .sp-n { overflow-wrap: anywhere; }
+.ss-split .rest .sp-n { color: var(--mute); }
+.ss-split .sp-v { font-weight: 600; font-variant-numeric: tabular-nums; white-space: nowrap; }
+.ss-split .sp-m { display: inline-flex; gap: 10px; font-variant-numeric: tabular-nums; white-space: nowrap; }
+.ss-split .sp-s { min-width: 34px; text-align: right; color: var(--mute); }
+.ss-split .sp-c { min-width: 52px; text-align: right; color: var(--mute); }
+.ss-split .sp-c.good { color: var(--dr-good); }
+.ss-split .sp-c.bad { color: var(--dr-bad); }
+.ss-split .sp-w { grid-column: 1 / -1; font-size: 12px; }
+.ss-split .sp-all { margin-top: 4px; font-size: 12.5px; padding: 3px 10px; }
+.ss-split .sp-note { margin: 6px 6px 0; font-size: 12px; color: var(--mute); }
+@container (max-width: 330px) {
+  .ss-split button.sp-line, .ss-split .sp-in { grid-template-columns: minmax(0, 1fr) auto; }
+  .ss-split .sp-m { grid-column: 1 / -1; justify-content: space-between; font-size: 12px; }
+  .ss-split .sp-s, .ss-split .sp-c { min-width: 0; }
+}
+.touch .frame .ss-head.go { touch-action: manipulation; }
+.touch .frame .ss-head.go:hover, .touch .frame .ss-split button.sp-line:hover { background: transparent; }
+.touch .frame .ss-split { font-size: 15px; }
+.touch .frame .ss-split button.sp-line, .touch .frame .ss-split .sp-all { min-height: 48px; }
+.touch .frame .ss-split button.sp-line { align-content: center; }
+.touch .frame .ss-split button.sp-line:active { background: color-mix(in srgb, var(--iface, var(--accent)) 12%, transparent); }
+.touch .frame .ss-split .sp-note, .touch .frame .ss-split .sp-m { font-size: 14px; }
+.tapcard .ss-split { margin-top: 10px; container-type: normal; }
+
+/* its settings */
+.split-now, .split-items { list-style: none; margin: 0; padding: 0; font-size: 13px; }
+.split-now li { display: flex; justify-content: space-between; gap: 8px; padding: 2px 0; }
+.split-now b, .split-items b { font-weight: 600; font-variant-numeric: tabular-nums; white-space: nowrap; }
+.split-now span, .split-items .check span { min-width: 0; overflow-wrap: anywhere; }
+.split-items li { display: grid; grid-template-columns: 16px minmax(0, 1fr) auto auto auto; align-items: center; gap: 4px 6px; padding: 6px 0; border-top: 1px solid var(--line); }
+.split-items li.over { box-shadow: inset 0 2px 0 var(--accent); }
+.split-items li > input { grid-column: 2 / -1; width: 100%; min-width: 0; box-sizing: border-box; }
+.split-items li.off { grid-template-columns: minmax(0, 1fr) auto; padding-left: 22px; color: var(--mute); }
+.split-items .grip { cursor: grab; color: var(--mute); user-select: none; }
+.split-items button { padding: 1px 7px; font-size: 12px; }
+
 /* ---- source labels ---- */
 .src-tags { list-style: none; display: flex; flex-wrap: wrap; gap: 5px; margin: 0 0 8px; padding: 0; }
 .src-tags li { font-size: 11.5px; line-height: 1.5; padding: 0 8px; border: 1px solid var(--line); border-radius: 999px; color: var(--ink); background: color-mix(in srgb, var(--ink) 4%, var(--panel)); }

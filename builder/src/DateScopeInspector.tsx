@@ -94,7 +94,7 @@ export function DateRangeMenu({ page, onChange, onBlocks }: { page: Page; onChan
   const opening = defaultSel(d), offered = presetsOf(d)
   const patch = (p: Partial<PageDateRange>) => {
     const n: PageDateRange = { enabled: true, ...d, ...p }
-    for (const k of ['from', 'to', 'presets', 'compare', 'note'] as const) if (n[k] === undefined) delete n[k]
+    for (const k of ['from', 'to', 'presets', 'compare', 'note', 'step', 'stepBy'] as const) if (n[k] === undefined) delete n[k]
     onChange(n)
   }
   const tick = (r: TcRange) => {
@@ -126,6 +126,14 @@ export function DateRangeMenu({ page, onChange, onBlocks }: { page: Page; onChan
               <div className="dr-choices">
                 {RANGE_OPTIONS.map((o) => <label key={o.value}><input type="checkbox" checked={offered.includes(o.value)} disabled={offered.length === 1 && offered[0] === o.value} onChange={() => tick(o.value)} />{o.label}</label>)}
               </div>
+              <label className="check pop-check"><input type="checkbox" checked={d?.step !== false} data-step="" onChange={(e) => patch({ step: e.target.checked ? undefined : false })} />Arrows to go back and forward</label>
+              {d?.step !== false && <label className="pop-field">Each press moves by
+                <select value={d?.stepBy ?? 'auto'} data-step-by="" onChange={(e) => patch({ stepBy: e.target.value === 'auto' ? undefined : e.target.value as 'week' })}>
+                  <option value="auto">the length of the range picked</option>
+                  <option value="week">one week, Monday to Sunday</option>
+                  <option value="month">one month</option>
+                </select>
+              </label>}
               <label className="pop-field">Figures that read “the period before” use
                 <select value={d?.compare === 'lastYear' ? 'lastYear' : 'prev'} onChange={(e) => patch({ compare: e.target.value === 'lastYear' ? 'lastYear' : undefined })}>
                   <option value="prev">the same length of time just before</option>

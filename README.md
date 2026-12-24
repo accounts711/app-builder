@@ -654,10 +654,16 @@ For a page that answers "how are we doing?". Everything here is optional: pages 
 - **Dates for the page.** In Edit, the **Dates** button beside the page name adds a date bar (last 7 days, last 12 weeks,
   this month, custom dates…). Pick the range it opens on and the choices offered. The choice is kept in the page address, so
   a link opens on the same dates.
+- **Step back and forward.** The ‹ › arrows beside the dates move by whatever is picked: a week, a month, 28 days, a year.
+  They stop at today, a link opens on the same week, and the browser's Back button works. Charts with a longer range keep it
+  and shade the dates picked. The arrow keys do the same while the date bar is in use.
 - **Each element decides.** Its **Dates** setting says whether it follows the page, has its own range, or ignores dates.
   "Make every element on this page follow it" sets them all at once. Each one shows the dates it is using.
 - **Changes on tiles.** A Super sum can show "▲ 12% on the 12 weeks before" (or the same days last year). Finished days only,
   so today never makes a week look bad. For costs, choose "good news is going down".
+- **How much each department adds.** A Super sum can list its number by a column ("Split by"): the amount, the share, a bar and
+  the change of every shop or department. The lines add up to the number, and rows with no department are said. A ratio shows
+  each one's own rate. Click a line for its page or its rows. Nothing more is loaded for it.
 - **Several numbers on one chart.** In a chart's settings, "Take the numbers from → Columns I pick" reads a table's own
   columns: no Matching fields needed. Each number has its name, how it is written (money, percent, hours…), and a left or
   right scale. A chart can also show the change at each point, your own sentence, and only the rows you filter for.

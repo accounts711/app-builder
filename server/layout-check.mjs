@@ -7,9 +7,16 @@ const OBJECTS = ['record', 'style', 'sort', 'button', 'tile', 'calendar', 'timel
 /** Lists of objects inside an element's own settings: [settings key, list key]. */
 const INNER = [['calendar', 'sources'], ['supersum', 'figures'], ['supersum', 'terms'], ['supersum', 'colors'], ['review', 'sources'], ['timechart', 'sources'], ['timechart', 'measures'], ['timechart', 'targets'], ['summary', 'figures'], ['drill', 'filters']]
 /** Settings inside a group that must be a list, a group or some text: [group, setting, kind]. */
-const PARTS = [['drill', 'columns', 'list'], ['calendar', 'heat', 'group'], ['supersum', 'spark', 'group'], ['summary', 'template', 'text']]
+const PARTS = [['drill', 'columns', 'list'], ['calendar', 'heat', 'group'], ['supersum', 'spark', 'group'], ['supersum', 'breakdown', 'group'], ['summary', 'template', 'text']]
 const KINDS = { list: [Array.isArray, 'a list'], group: [isObj, 'a group of settings ({ … })'], text: [(v) => typeof v === 'string', 'some text'] }
+/** What a super sum's `breakdown` must look like: each setting's test, and how to say it. (The same tests as splitFit in normalize-core.ts.) */
+const SPLIT_SHOW = ['amount', 'share', 'change']
+const SPLIT = {
+  by: [(v) => typeof v === 'string', 'the name of a column'], items: [(v) => Array.isArray(v) && v.every((x) => isObj(x) || typeof x === 'string'), 'a list such as [{ "value": "…", "label": "…" }]'],
+  show: [(v) => Array.isArray(v) && v.every((x) => SPLIT_SHOW.includes(x)), `a list of ${SPLIT_SHOW.join(', ')}`], rest: KINDS.text, linkPage: KINDS.group,
+}
 const RANGES = ['today', 'last7', 'last28', 'last30', 'thisWeek', 'lastWeek', 'last12w', 'thisMonth', 'lastMonth', 'last3m', 'thisYear', 'ytd', 'last12m', 'custom']
+const STEPS = ['week', 'month', 'auto']
 
 /**
  * What is wrong: a sentence for people, and a key that stays the same when the page or element is renamed or moved (so a problem
@@ -32,6 +39,8 @@ export function layoutIssues(layout) {
         if (p.dateRange.presets !== undefined && !Array.isArray(p.dateRange.presets)) add('dateRange.presets', `On ${page}: "dateRange.presets" must be a list.`)
         if (p.dateRange.note !== undefined && p.dateRange.note !== null && typeof p.dateRange.note !== 'string') add('dateRange.note', `On ${page}: "dateRange.note" must be some text.`)
         if (p.dateRange.default !== undefined && !RANGES.includes(p.dateRange.default)) add('dateRange.default', `On ${page}: "dateRange.default" must be one of ${RANGES.join(', ')}.`)
+        if (p.dateRange.step !== undefined && p.dateRange.step !== null && typeof p.dateRange.step !== 'boolean') add('dateRange.step', `On ${page}: "dateRange.step" must be true or false.`)
+        if (p.dateRange.stepBy !== undefined && p.dateRange.stepBy !== null && !STEPS.includes(p.dateRange.stepBy)) add('dateRange.stepBy', `On ${page}: "dateRange.stepBy" must be one of ${STEPS.join(', ')}.`)
       }
     }
     if (p.blocks === undefined && p.portal) return
@@ -59,6 +68,8 @@ export function layoutIssues(layout) {
         const v = isObj(c[g]) ? c[g][k] : undefined
         if (v !== undefined && v !== null && !KINDS[kind][0](v)) bad(`${g}.${k}`, KINDS[kind][1])
       }
+      const split = isObj(c.supersum) && isObj(c.supersum.breakdown) ? c.supersum.breakdown : {}
+      for (const [k, [ok, what]] of Object.entries(SPLIT)) if (split[k] !== undefined && split[k] !== null && !ok(split[k])) bad(`supersum.breakdown.${k}`, what)
       const heat = isObj(c.calendar) && isObj(c.calendar.heat) ? c.calendar.heat : undefined
       if (heat && heat.filters !== undefined && heat.filters !== null && !(Array.isArray(heat.filters) && heat.filters.every(isObj))) bad('calendar.heat.filters', 'a list of filters')
       for (const [g, k] of INNER) {

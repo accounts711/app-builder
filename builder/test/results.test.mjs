@@ -176,8 +176,29 @@ test('the new settings are checked when saving and repaired when importing', () 
     const r = repairLayout(structuredClone(l)); assert.deepEqual(layoutProblems(r.layout), [], JSON.stringify(config)); assert.equal(r.fixed, 1)
     assert.doesNotThrow(() => normalizeBlock(l.pages[0].blocks[0]))
   }
+  // the split of a super sum, and the arrows of the page's dates
+  for (const b of ['x', { by: 5 }, { by: 'a', items: 'x' }, { by: 'a', items: [3] }, { by: 'a', show: 'share' }, { by: 'a', show: ['share', 'colour'] }, { by: 'a', rest: 4 }, { by: 'a', linkPage: ['p'] }]) {
+    const l = L('supersum', { supersum: { figures: [], breakdown: b } }); assert.equal(layoutProblems(l).length, 1, JSON.stringify(b))
+    const r = repairLayout(structuredClone(l)); assert.deepEqual(layoutProblems(r.layout), []); assert.equal(r.fixed, 1); assert.doesNotThrow(() => normalizeBlock(l.pages[0].blocks[0]))
+  }
+  for (const d of [{ step: 'yes' }, { stepBy: 'day' }]) {
+    const l = L('text', {}); l.pages[0].dateRange = { enabled: true, ...d }
+    assert.equal(layoutProblems(l).length, 1); assert.deepEqual(repairLayout(l).layout.pages[0].dateRange, { enabled: true })
+  }
+  const ok = L('supersum', { supersum: { figures: [], breakdown: { by: 'Shop', items: [{ value: 'A', label: 'a' }], rest: 'Rest', show: ['amount', 'share'], linkPage: { A: 'p' } } } }); ok.pages[0].dateRange = { enabled: true, step: false, stepBy: 'week' }
+  assert.deepEqual(layoutProblems(ok), []); assert.equal(repairLayout(ok).layout, ok)
   const fine = L('supersum', { sources: ['A', { name: 'B', status: 'pending' }], emptyState: 'Not yet', drill: { tableId: 't', dateField: 'd', columns: ['a'], filters: [] }, supersum: { figures: [], spark: { points: 5 }, statusDot: true } })
   assert.deepEqual(layoutProblems(fine), []); assert.equal(repairLayout(fine).layout, fine)
+})
+test('a page copied for another department swaps it in a split list, and leaves a list of all of them alone', () => {
+  const tile = (id, items, linkPage) => B(id, 'supersum', { supersum: { figures: [], breakdown: { by: 'Shop', items, ...(linkPage ? { linkPage } : {}) } } })
+  const page = { id: 'p', name: 'R', blocks: [tile('a', [{ value: 'North', label: 'North shop' }], { North: 'x', East: 'y' }), tile('b', [{ value: 'North' }, { value: 'South' }]), tile('c', ['north'])] }
+  assert.deepEqual(Part.pageValues(page).map((v) => [v.field, v.value, v.count]), [['Shop', 'North', 3], ['Shop', 'South', 1]])
+  const r = Part.duplicateFor(page, { name: 'S', from: { field: 'Shop', value: 'North' }, to: 'South', words: true }), got = r.page.blocks.map((b) => b.config.supersum.breakdown)
+  assert.deepEqual(got[0], { by: 'Shop', items: [{ value: 'South', label: 'South shop' }], linkPage: { East: 'y' } }); assert.deepEqual(got[1].items, [{ value: 'North' }, { value: 'South' }]); assert.deepEqual(got[2].items, ['South'])
+  const short = Part.duplicateFor({ ...page, blocks: [tile('s', [{ value: 'North', label: 'Seaside' }])] }, { name: 'S', from: { field: 'Shop', value: 'North' }, to: 'South' })
+  assert.deepEqual(short.page.blocks[0].config.supersum.breakdown.items, [{ value: 'South' }])   // never the old name on the new shop's number
+  assert.equal(r.swapped, 2); assert.equal(page.blocks[0].config.supersum.breakdown.items[0].value, 'North')
 })
 test('exporting an app names the tables of the new settings too', () => {
   assert.deepEqual(collectRefs({ version: 1, name: 'x', pages: [{ id: 'p', name: 'R', blocks: [B('s', 'summary', { summary: { figures: [{ id: 'f', name: 'n', tableId: 'sum' }] }, drill: { tableId: 'dr' } }), B('c', 'calendar', { calendar: { heat: { tableId: 'he' } } })] }] }).tables.map((t) => t.id).sort(), ['dr', 'he', 'sum'])

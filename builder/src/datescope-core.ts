@@ -12,7 +12,10 @@ import type { Block, BlockType, ColumnMeta, DateScope, Filter, PageDateRange, SS
  * chart has nothing to draw then, and says so itself. So custom dates are read as of their first day at the earliest.
  */
 const asOf = (s: RangeSel, now: number) => (s.range === 'custom' ? Math.max(now, parseYMD(s.from) ?? now) : now)
-export const daysOf = (s: RangeSel, now: number): DateWindow => windowOf(s, asOf(s, now))
+export const daysOf = (s: RangeSel, now: number): DateWindow => {
+  const w = windowOf(s, asOf(s, now))
+  return now < w.start ? { ...w, label: w.label.replace(/, so far$/, '') } : w   // nothing of it has been yet
+}
 export const daysBefore = (s: RangeSel, against: 'prev' | 'lastYear', now: number): DateWindow => previousWindow(s, against, asOf(s, now))
 
 /** What is wrong with typed dates, in plain words; undefined when they can be used. */

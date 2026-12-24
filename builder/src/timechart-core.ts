@@ -12,6 +12,8 @@ import type { ColumnMeta, CurrencyChoice, Filter, NcRecord } from './types'
 
 // ======================================== types ========================================
 export type TcRange = 'today' | 'last7' | 'last28' | 'last30' | 'thisWeek' | 'lastWeek' | 'last12w' | 'thisMonth' | 'lastMonth' | 'last3m' | 'thisYear' | 'last12m' | 'custom'
+/** What custom dates are made of when the page's ‹ › arrows picked them. */
+export type TcStep = 'day' | 'week' | 'month' | 'year'
 export type TcPeriod = 'hour' | 'day' | 'week' | 'month' | 'quarter' | 'year' | 'weekday' | 'hourOfDay'
 export type TcCompare = 'none' | 'prev' | 'lastYear' | 'both'
 export type TcCompareStyle = 'dashed' | 'dotted' | 'faded'
@@ -51,6 +53,7 @@ export interface TimeChartConfig {
   sources: TcSource[]
   measure?: TcMeasure                       // common = a FieldMap common key ('money', 'tickets', custom…); count needs none
   range?: TcRange; from?: string; to?: string   // from/to 'YYYY-MM-DD' for custom
+  step?: TcStep                             // custom dates that are whole weeks, months or years (the page's ‹ › arrows): never saved in a chart
   period?: TcPeriod; periodAuto?: boolean
   splitBy?: 'none' | 'department' | string  // string = a common key of kind 'choice' (e.g. 'channel'), or 'field:<field>' of a one-table chart
   lines?: TcLines
@@ -96,14 +99,14 @@ export interface ViewerState { period?: TcPeriod; compare?: TcCompare; focus?: s
 export const TC_REFRESH_SECONDS: readonly number[] = [30, 60, 300]
 /** Settings with no default of their own: missing means "as before". */
 type TcExtra = 'measures' | 'headline' | 'subtitle' | 'showBasedOn' | 'legend' | 'pointDelta' | 'targets'
-export const DEFAULT_TC: Required<Omit<TimeChartConfig, 'sources' | 'from' | 'to' | 'focus' | 'describe' | 'refreshSec' | 'measure' | TcExtra>> = {
+export const DEFAULT_TC: Required<Omit<TimeChartConfig, 'sources' | 'from' | 'to' | 'step' | 'focus' | 'describe' | 'refreshSec' | 'measure' | TcExtra>> = {
   range: 'last12w', period: 'week', periodAuto: true, splitBy: 'none', lines: 'overlay', compare: 'none', compareStyle: 'dashed',
   compareFocusOnly: true, chartType: 'auto', showAs: 'amount', totalLine: false, weekStart: 1, partial: 'mark', cumulative: false,
   zeros: true, maxLines: 5, viewerPeriod: true, viewerCompare: true, viewerLines: true, dateField: 'sale',
 }
 export const DEFAULT_MEASURE: TcMeasure = { agg: 'sum', common: 'money' }
 /** A config with every default filled in (what tcConfig returns). */
-export type TcFull = typeof DEFAULT_TC & Pick<TimeChartConfig, TcExtra> & { sources: TcSource[]; measure: TcMeasure; from?: string; to?: string; focus?: string; describe?: string; refreshSec?: number }
+export type TcFull = typeof DEFAULT_TC & Pick<TimeChartConfig, TcExtra> & { sources: TcSource[]; measure: TcMeasure; from?: string; to?: string; step?: TcStep; focus?: string; describe?: string; refreshSec?: number }
 
 // ======================================== words and options (wording exactly as the mockup) ========================================
 const DAY = 86400000, HOUR = 3600000
@@ -312,6 +315,7 @@ export function tcConfig(c?: unknown): TcFull {
   const from = ymdOk(o.from), to = ymdOk(o.to)
   if (from) out.from = from
   if (to) out.to = to
+  if (out.range === 'custom' && stepCount(o.step, from, to)) out.step = o.step as TcStep
   if (typeof o.focus === 'string' && o.focus) out.focus = o.focus
   if (typeof o.describe === 'string') out.describe = o.describe
   if (Array.isArray(o.measures)) { const list = cleanMeasures(o.measures); if (list.length) out.measures = list }
@@ -876,6 +880,16 @@ export interface TcRangeInfo {
   key: TcRange; start: number; end: number; cut: number; now: number; soFar: boolean
   prev: TcShift; prevPhrase: string; prevSlot: string; days: number; error?: string
 }
+/** How many whole days, weeks, months or years custom dates are; 0 when they are not made of whole ones. (A week may start on any day.) */
+export function stepCount(step: unknown, from: unknown, to: unknown): number {
+  const f = parseYMD(from), t = parseYMD(to)
+  if (f == null || t == null || t < f) return 0
+  const a = new Date(f), b = new Date(addDays(t, 1)), days = Math.round((+b - f) / DAY), months = (b.getFullYear() - a.getFullYear()) * 12 + b.getMonth() - a.getMonth()
+  if (step === 'day') return days
+  if (step === 'week') return days % 7 ? 0 : days / 7
+  if ((step !== 'month' && step !== 'year') || a.getDate() !== 1 || b.getDate() !== 1) return 0
+  return step === 'month' ? months : a.getMonth() || b.getMonth() ? 0 : months / 12
+}
 export function rangeOf(cfg: TimeChartConfig, nowD: Date | number): TcRangeInfo {
   const now = ms(nowD), c = tcConfig(cfg), t0 = sod(now), tEnd = addDays(t0, 1), ws = c.weekStart
   let start: number, end: number, prev: TcShift, prevPhrase: string, prevSlot: string
@@ -900,6 +914,14 @@ export function rangeOf(cfg: TimeChartConfig, nowD: Date | number): TcRangeInfo 
       start = f; end = addDays(to, 1)
       const nd = Math.round((end - start) / DAY)
       prev = { days: nd }; prevPhrase = `the ${nd} day${nd === 1 ? '' : 's'} before`; prevSlot = 'The days before'
+      // whole weeks, months or years are compared with the ones before them, by the calendar
+      const n = c.step && c.step !== 'day' ? stepCount(c.step, c.from, c.to) : 0
+      if (n) {
+        const u = c.step as string, open = n === 1 && now < end
+        prev = u === 'week' ? { days: 7 * n } : { months: u === 'year' ? 12 * n : n }
+        prevPhrase = open ? (u === 'year' ? 'last year to the same date' : `last ${u}, same days`) : n === 1 ? `the ${u} before` : `the ${n} ${u}s before`
+        prevSlot = open ? `Last ${u}` : `The ${u}${n === 1 ? '' : 's'} before`
+      }
       break
     }
     default: /* last12w: the current (unfinished) week plus the 11 full weeks before it */
@@ -974,7 +996,7 @@ function comparisons(c: TcFull, r: TcRangeInfo, period: TcPeriod, endT: number):
   // a month-shifted comparison that would stop on a day the earlier month doesn't have (the 29th–31st) takes all of that month
   for (const x of out) {
     x.overflow = !!x.shift.months && new Date(shiftFn(x.shift)(endT)).getDate() !== new Date(endT).getDate()
-    if (x.overflow && x.kind === 'prev' && r.key === 'thisMonth') { x.phrase = 'all of last month'; x.legend = 'All of last month' }
+    if (x.overflow && x.kind === 'prev' && (r.key === 'thisMonth' || (r.key === 'custom' && r.soFar && r.prev.months === 1))) { x.phrase = 'all of last month'; x.legend = 'All of last month' }
     const M = shiftFn(x.shift)
     x.range = { a: M(r.start), b: M(endT) }
   }

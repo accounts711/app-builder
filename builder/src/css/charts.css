@@ -87,6 +87,7 @@
 .tc svg.tcs text { font: 11px var(--font-body, system-ui, sans-serif); fill: var(--mute); }
 .tc svg.tcs .g { stroke: var(--line); }
 .tc svg.tcs .g0 { stroke: color-mix(in srgb, var(--mute) 55%, transparent); }
+.tc svg.tcs .tc-band { fill: color-mix(in srgb, var(--iface, var(--accent)) 14%, transparent); pointer-events: none; }
 .tc svg.tcs .guide { stroke: var(--mute); stroke-dasharray: 3 3; opacity: .7; pointer-events: none; }
 .tc .ln { fill: none; stroke-width: 2.25; stroke-linejoin: round; stroke-linecap: round; transition: opacity .15s; }
 .tc .ln.dashed { stroke-dasharray: 6 4; stroke-width: 2; stroke-linecap: butt; }

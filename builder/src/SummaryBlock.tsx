@@ -14,8 +14,10 @@ import './css/results.css'
 const EMPTY: SummaryConfig = { figures: [] }
 /** A sentence written from real figures. `hints` = in the editor: say what is still missing. */
 export function SummaryBlock({ block, hints }: { block: Block; hints?: boolean }) {
-  const cfg = block.config.summary ?? EMPTY, scope = block.config.dateScope
-  const page = useContext(DateRangeCtx), sel = scopeSel(scope, page?.sel), today = useToday(!!sel), compare = page?.compare
+  const scope = block.config.dateScope, page = useContext(DateRangeCtx), raw = block.config.summary ?? EMPTY
+  // changes are measured against what the page compares with, unless the summary says it itself
+  const cfg = useMemo(() => (raw.against || page?.compare !== 'lastYear' ? raw : { ...raw, against: 'lastYear' as const }), [raw, page?.compare])
+  const sel = scopeSel(scope, page?.sel), today = useToday(!!sel), compare = page?.compare
   const { used, compared } = useMemo(() => usedInTemplate(cfg), [cfg])
   const figs = used.filter((f) => f.tableId)
   const reads = [

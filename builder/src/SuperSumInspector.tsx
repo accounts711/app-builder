@@ -9,6 +9,7 @@ import { useSSState } from './SuperSumBlock'
 import { AGG_LABEL, checkFormula, FIGURE_LIMIT, FIGURE_LIMIT_MAX, formatResult, formulaCode, FUNCTION_HELP, OP_SYMBOL, parse, renameInCode, renameInTerms, validName } from './supersum-core'
 import { FiltersEditor } from './FilterEditor'
 import { TablePicker } from './TablePicker'
+import { SplitInspector } from './SplitInspector'
 import { SPARK_DEFAULT, SPARK_MAX, sparkProblem } from './spark-core'
 import type { Block, BlockConfig, ColumnMeta, CurrencyChoice, DateScope, DeltaConfig, FigAgg, SSColorRule, SSFigure, SSNode, SSOp, SSTerm, SuperSumConfig, TableMeta, ViewMeta } from './types'
 import { checkWhere } from './where'
@@ -230,7 +231,7 @@ function Terms({ terms, figs, onChange, nested }: { terms: SSTerm[]; figs: SSFig
 }
 
 // ---------------------------------------- the whole inspector ----------------------------------------
-export function SuperSumInspector({ block, onChange, pageHasRange = false }: { block: Block; onChange: (b: Block) => void; pageHasRange?: boolean }) {
+export function SuperSumInspector({ block, onChange, pageHasRange = false, pages = [] }: { block: Block; onChange: (b: Block) => void; pageHasRange?: boolean; pages?: { id: string; name: string }[] }) {
   const [conns, setConns] = useState<ConnInfo[]>([])
   const codeRef = useRef<HTMLTextAreaElement>(null)
   useEffect(() => { getConnections().then(setConns).catch(() => {}) }, [])
@@ -337,8 +338,9 @@ export function SuperSumInspector({ block, onChange, pageHasRange = false }: { b
         <div className="stack">
           <DateScopeControl block={block} columns={fields} onChange={onChange} pageHasRange={pageHasRange} />
           <label>Show the change against
-            <select value={delta.against} onChange={(e) => setDelta({ against: e.target.value as DeltaConfig['against'] })}>
+            <select value={delta.against ?? 'page'} onChange={(e) => setDelta({ against: e.target.value === 'page' ? undefined : e.target.value as DeltaConfig['against'] })}>
               <option value="none">Nothing</option><option value="prev">The period before</option><option value="lastYear">The same time last year</option>
+              {(pageHasRange || !delta.against) && <option value="page">What the page compares with</option>}
             </select>
           </label>
           {delta.against !== 'none' && (
@@ -366,6 +368,8 @@ export function SuperSumInspector({ block, onChange, pageHasRange = false }: { b
           )}
         </div>
       </details>
+
+      <SplitInspector block={block} cfg={cfg} fields={fields} pages={pages} onChange={(breakdown) => { const { breakdown: _was, ...rest } = cfg; onChange({ ...block, config: { ...c, supersum: breakdown ? { ...rest, breakdown } : rest } }) }} />
 
       <details className="sect" open>
         <summary>4 · How it looks</summary>
@@ -407,7 +411,12 @@ export function SuperSumInspector({ block, onChange, pageHasRange = false }: { b
           </div>
           <label>Text under the number<input value={cfg.caption ?? ''} placeholder="e.g. Average order value" onChange={(e) => setCfg({ caption: e.target.value || undefined })} /></label>
           <label>When it can’t be worked out, show<input value={cfg.fallback ?? ''} placeholder="—" onChange={(e) => setCfg({ fallback: e.target.value || undefined })} /></label>
-          <label className="check"><input type="checkbox" checked={cfg.showWorkings ?? false} onChange={(e) => setCfg({ showWorkings: e.target.checked })} />Show the workings (each figure’s value)</label>
+          <label>Show the workings (the formula and each figure’s value)
+            <select value={cfg.showWorkings === 'builder' ? 'builder' : cfg.showWorkings ? 'all' : ''} data-workings="" onChange={(e) => setCfg({ showWorkings: e.target.value === 'builder' ? 'builder' : e.target.value === 'all' ? true : undefined })}>
+              <option value="">No</option><option value="builder">Only here, while editing</option><option value="all">To everyone</option>
+            </select>
+            {cfg.showWorkings === true && !!cfg.breakdown?.by && <small>With “Split by” on, people using the app see the split instead of the workings.</small>}
+          </label>
           <label>Number colour<ColorInput value={cfg.color} onChange={(v) => setCfg({ color: v || undefined })} /></label>
           <fieldset><legend>Colour by value</legend>
             {colors.map((r, i) => (

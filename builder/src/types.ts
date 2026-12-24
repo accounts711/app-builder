@@ -346,7 +346,7 @@ export interface SuperSumConfig {
   prefix?: string
   suffix?: string
   caption?: string           // line under the number (defaults to the element title)
-  showWorkings?: boolean     // list each figure and its value under the result
+  showWorkings?: boolean | 'builder'   // list each figure and its value under the result ('builder' = only in Edit)
   fallback?: string          // shown when it cannot be worked out, e.g. dividing by zero (default —)
   color?: string             // colour of the number
   colors?: SSColorRule[]     // colour the number by its value; the first rule that matches wins
@@ -355,7 +355,21 @@ export interface SuperSumConfig {
   delta?: DeltaConfig        // the change against an earlier period, under the number (needs dates: BlockConfig.dateScope)
   currency?: CurrencyChoice  // format 'currency': the sign shown. Rows in two currencies are never added together: a warning shows instead
   currencyField?: string     // the field holding each row's currency (default "Currency")
+  breakdown?: BreakdownConfig // how much each department (or shop, channel…) adds, listed under the number
 }
+/** The number split by a column of the rows it is made from. Nothing more is read for it. Only `by` is needed. */
+export interface BreakdownConfig {
+  by: string                 // the column (text, a choice, or a linked record's title)
+  items?: { value: string; label?: string }[]   // which values are listed, in this order (missing = every value in the rows)
+  rest?: string              // one line for the rows whose value isn't listed or is blank (missing = left out, and said underneath)
+  show?: BreakdownPart[]     // what a line shows (missing = all three)
+  bars?: boolean             // a bar behind each line, as long as its share (missing = yes; never for a ratio)
+  sort?: 'value' | 'items'   // largest first (missing), or the order given
+  hideZero?: boolean         // leave out lines that are 0 or blank now and before (missing = yes)
+  max?: number               // lines shown before "Show all" (missing = 8)
+  linkPage?: Record<string, string>   // value -> id of the page a click on its line opens, on the same dates
+}
+export type BreakdownPart = 'amount' | 'share' | 'change'
 
 /** A tile's small line: the last `points` finished days, weeks or months. */
 export interface SparkConfig { period?: 'day' | 'week' | 'month'; points?: number }
@@ -390,7 +404,7 @@ export interface SummaryFigure extends SSFigure {
 export interface SummaryConfig {
   figures: SummaryFigure[]
   template?: string          // "Orders are {dir(orders)} {pct(orders)} on {before}." (see summary-core.ts)
-  against?: 'prev' | 'lastYear'   // what the changes are measured against (default prev)
+  against?: 'prev' | 'lastYear'   // what the changes are measured against (missing = what the page compares with, else prev)
 }
 
 // ---------- dates across a page ----------
@@ -402,6 +416,8 @@ export interface PageDateRange {
   presets?: TcRange[]        // the choices offered (missing = the usual ones)
   compare?: 'none' | 'prev' | 'lastYear'   // what "previous" means for figures that read the comparison dates (default prev)
   note?: string              // a line under the dates: how this page counts
+  step?: boolean             // ‹ › arrows beside the dates (missing = yes)
+  stepBy?: 'week' | 'month' | 'auto'   // what an arrow moves by (missing or 'auto' = the length of the range picked)
 }
 /** Which dates an element shows. 'page' = the page's date range; 'fixed' = its own `range` (none set = every date); 'none' = never dated. */
 export interface DateScope {
@@ -411,7 +427,7 @@ export interface DateScope {
 }
 /** The change against an earlier period. Only finished days count, on both sides. */
 export interface DeltaConfig {
-  against: 'none' | 'prev' | 'lastYear'
+  against?: 'none' | 'prev' | 'lastYear'   // missing = what the page compares with (PageDateRange.compare)
   show?: 'percent' | 'amount' | 'both'     // default percent
   goodWhen?: 'up' | 'down'                 // colours follow this, the arrow follows the real direction (default up)
   neutralBand?: number                     // changes smaller than this % are grey with no arrow (default 0)

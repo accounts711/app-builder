@@ -63,7 +63,7 @@ export function SummaryInspector({ block, onChange, pageHasRange }: { block: Blo
         <div className="stack">
           <DateScopeControl block={block} columns={fields} onChange={onChange} pageHasRange={pageHasRange} />
           <label>Changes are against
-            <select value={c.against ?? 'prev'} onChange={(e) => set({ against: e.target.value === 'lastYear' ? 'lastYear' : undefined })}><option value="prev">The period before</option><option value="lastYear">The same time last year</option></select>
+            <select value={c.against ?? ''} onChange={(e) => set({ against: (e.target.value || undefined) as 'prev' | undefined })}><option value="">What the page compares with (else the period before)</option><option value="prev">The period before</option><option value="lastYear">The same time last year</option></select>
             <small>Only finished days are compared, with the same number of days on both sides.</small>
           </label>
         </div>

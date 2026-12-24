@@ -114,6 +114,8 @@ function eachFilter(x: unknown, fn: (f: Obj) => void) {
     else eachFilter(v, fn)
   }
 }
+/** The lists of departments under a super sum's number ("Split by"). */
+const splits = (blocks: Block[]) => blocks.flatMap((b) => { const s = (b.config as Obj | undefined)?.supersum, d = isObj(s) ? s.breakdown : undefined; return isObj(d) && typeof d.by === 'string' && Array.isArray(d.items) ? [{ block: b, d: d as Obj & { by: string; items: unknown[] } }] : [] })
 /** (Text,eq,Value) in filter code. */
 const codeParts = /\(\s*([^(),~]+?)\s*,\s*(eq|neq|like|nlike|in|anyof|allof)\s*,\s*([^()]*?)\s*\)/g
 /** The values the page's filters use, the most used first: what a copy for another department could swap. */
@@ -122,6 +124,7 @@ export function pageValues(page: Page): FilterValue[] {
   const add = (field: string, v: unknown) => { const value = String(v ?? '').trim(); if (!value || !field) return; const k = JSON.stringify([field, value.toLowerCase()]), h = n.get(k); if (h) h.count++; else n.set(k, { field, value, count: 1 }) }
   eachFilter(page.blocks, (f) => { if (f.date || f.op === 'within') return; add(f.field as string, f.value); if (Array.isArray(f.values)) f.values.forEach((v) => add(f.field as string, v)) })
   for (const w of under(page.blocks, 'where')) if (typeof w === 'string') for (const m of w.matchAll(codeParts)) m[3].split(',').forEach((v) => add(m[1], v))
+  for (const { d } of splits(page.blocks)) d.items.forEach((x) => add(d.by, isObj(x) ? x.value : x))
   return [...n.values()].sort((a, b) => b.count - a.count || a.field.localeCompare(b.field))
 }
 /** A copy of the page in which every filter on `from.field` for `from.value` asks for `to` instead. `words`: its titles and texts too. */
@@ -130,6 +133,7 @@ export function duplicateFor(page: Page, o: { name: string; from?: Pick<FilterVa
   let swapped = 0
   const { from, to } = o, untouched: string[] = []
   if (from && to) {
+    const esc = from.value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), re = new RegExp(`(?<![\\p{L}\\p{N}])${esc}(?![\\p{L}\\p{N}])`, 'giu'), swapWords = (s: string) => s.replace(re, () => to)
     const seen = (b: Block) => {
       const start = swapped
       eachFilter(b.config, (f) => {
@@ -146,11 +150,26 @@ export function duplicateFor(page: Page, o: { name: string; from?: Pick<FilterVa
         }
       }
       code(b.config)
+      // a list that has the new department already is a list of all of them: it stays as it is
+      for (const { d } of splits([b])) {
+        const val = (x: unknown) => (isObj(x) ? x.value : x)
+        if (d.by !== from.field || d.items.some((x) => same(val(x), to))) continue
+        d.items = d.items.map((x) => {
+          if (!same(val(x), from.value)) return x
+          swapped++
+          if (!isObj(x)) return to
+          // its own name goes along when it has the old department in it; any other name would be the wrong one
+          const { label, ...rest } = x, named = typeof label === 'string' ? swapWords(label) : undefined
+          return { ...rest, value: to, ...(named !== undefined && named !== label ? { label: named } : {}) }
+        })
+        // its line opened the old department's page: without a page it lists the new one's rows
+        if (isObj(d.linkPage)) for (const k of Object.keys(d.linkPage)) if (same(k, from.value)) delete d.linkPage[k]
+      }
       return swapped - start
     }
     for (const b of blocks) if (!seen(b) && !['text', 'notes', 'divider', 'button'].includes(b.type)) untouched.push(b.title || 'Element')
     if (o.words) {
-      const esc = from.value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), re = new RegExp(`(?<![\\p{L}\\p{N}])${esc}(?![\\p{L}\\p{N}])`, 'giu'), put = (s: unknown) => (typeof s === 'string' ? s.replace(re, () => to) : s)
+      const put = (s: unknown) => (typeof s === 'string' ? swapWords(s) : s)
       for (const b of blocks) {
         b.title = put(b.title) as string
         const c = b.config as Obj

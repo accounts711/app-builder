@@ -11,15 +11,19 @@ import { DrillPanel } from './DrillPanel'
 import { before, figureRead, rowsOf, useFigureRows } from './figure-rows'
 import { Sparkline, StatusDot, StatusText } from './Spark'
 import { sparkPlan, sparkProblem, sparkText, sparkValues, statusOf } from './spark-core'
-import { currencyWarning, datedFigure, figureDays, deltaPlan, deltaProblem, deltaResult, deltaText, figureDateField, tileCurrency, tileDates } from './supersum-dates-core'
+import { currencyWarning, datedFigure, figureDays, deltaPlan, deltaProblem, deltaResult, deltaText, figureDateField, tileCurrency, tileDates, withCompare } from './supersum-dates-core'
 import type { DeltaOutcome, DeltaPlan, TileCurrency } from './supersum-dates-core'
+import { Breakdown } from './Breakdown'
+import { readSplit, splitLines, splitNoun } from './breakdown-core'
+import type { SplitLine, SplitResult } from './breakdown-core'
+import { NavCtx } from './navctx'
 import { TapCard } from './TapCard'
 import { useTouch } from './touch'
-import type { Block, SSFigure, SuperSumConfig } from './types'
+import type { Block, NcRecord, SSFigure, SuperSumConfig } from './types'
 import './css/daterange.css'
 
 /** What each block last worked out, so the inspector can show live values next to the settings. */
-export interface SSState { figures: Record<string, FigureResult | undefined>; result: Calc; loading: boolean; currency?: TileCurrency; deltaProblem?: string }
+export interface SSState { figures: Record<string, FigureResult | undefined>; result: Calc; loading: boolean; currency?: TileCurrency; deltaProblem?: string; rows?: Record<string, NcRecord[]> }
 const store = new Map<string, SSState>()
 const listeners = new Set<() => void>()
 export const publish = (id: string, s: SSState) => { store.set(id, s); listeners.forEach((l) => l()) }
@@ -35,13 +39,13 @@ interface Shown { results: Record<string, FigureResult | undefined>; result: Cal
 
 /** A KPI worked out from figures that can come from several tables. `hints` = in the editor: say what is still missing. */
 export function SuperSumBlock({ block, hints }: { block: Block; hints?: boolean }) {
-  const cfg: SuperSumConfig = block.config.supersum ?? EMPTY
   // The dates it shows. A tile without date settings has none, and its figures are read exactly as they are saved.
   const page = useContext(DateRangeCtx)
   const scope = block.config.dateScope
   const sel = scopeSel(scope, page?.sel)
   const today = useToday(!!sel)
   const compare = page?.compare
+  const cfg = useMemo(() => withCompare(block.config.supersum ?? EMPTY, compare), [block.config.supersum, compare])
   const figs = cfg.figures.filter(usable)
   const plan = deltaPlan(cfg, scope, sel, today)
   const read = (id: string, fig: SSFigure, days?: ScopeDays) => figureRead(id, fig, days)
@@ -66,7 +70,7 @@ export function SuperSumBlock({ block, hints }: { block: Block; hints?: boolean 
     const values = Object.fromEntries(figs.map((f) => [f.id, results[f.id]?.value]))
     return { results, result: calc(cfg, values), currency: tileCurrency(cfg, rowsOf(figs, data)), dates: tileDates(cfg, scope, sel, compare, today) }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [cfg, data, keyAll, scope])
+  }, [cfg, data, keyAll, scope, JSON.stringify(sel)])   // (the same days can be called something else: a stepped week, or custom dates)
 
   // While new dates are on their way the last complete number stays, faded: some figures on the new dates and some on the old would
   // make a number that was never true.
@@ -86,11 +90,25 @@ export function SuperSumBlock({ block, hints }: { block: Block; hints?: boolean 
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [cfg, data, keyAll, scope, ready, oldReady, failed, oldFailed, currency])
 
+  // the number split by department: from the same rows, so nothing more is read. While new dates load, the last whole list stays
+  const split = useMemo(() => readSplit(cfg), [cfg])
+  const freshSplit = useMemo((): SplitResult | undefined => {
+    if (!split || !ready) return undefined
+    const earlier = plan && oldReady && !oldFailed ? Object.fromEntries(plan.reads.map((f) => [f.id, data[before(f.id)]?.rows ?? []])) : undefined
+    return splitLines(cfg, { rows: rowsOf(figs, data), earlier, plan, scope, total: fresh.result.value, sign: fresh.currency?.sign, failed: mainReads.filter((r) => data[r.id]?.err).map((r) => r.id) })
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [cfg, split, data, keyAll, scope, ready, oldReady, oldFailed, fresh])
+  const lastSplit = useRef<SplitResult>(undefined)
+  useEffect(() => { if (freshSplit) lastSplit.current = freshSplit })
+  const lines = split ? freshSplit ?? lastSplit.current : undefined
+
   const problem = deltaProblem(cfg, scope, sel)
   const bare = figs.find((f) => f.dateScope !== 'none' && !figureDateField(f, scope))   // meant to follow the dates, but on which field?
-  useEffect(() => { publish(block.id, { figures: results, result, loading: loading || updating, currency, deltaProblem: problem }) }, [block.id, results, result, loading, updating, currency, problem])
+  useEffect(() => { publish(block.id, { figures: results, result, loading: loading || updating, currency, deltaProblem: problem, rows: hints ? rowsOf(figs, data) : undefined }) },
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [block.id, results, result, loading, updating, currency, problem])
 
-  const [drill, setDrill] = useState<DrillAt>()
+  const [drill, setDrill] = useState<DrillAt>(), nav = useContext(NavCtx)
   const touch = useTouch() && !hints, tile = useRef<HTMLDivElement>(null), [tapped, setTapped] = useState(false)
   const line = useMemo(() => {
     if (!spark || !lineReads.every((r) => data[r.id]?.key === r.key)) return undefined
@@ -130,12 +148,23 @@ export function SuperSumBlock({ block, hints }: { block: Block; hints?: boolean 
   const go = !hints && !waiting && drillReady(block.config.drill) ? () => { const w = sel ? daysOf(sel, now) : undefined; setDrill({ title: block.title || cfg.caption || 'Rows', ...(w ? { start: w.start, end: w.end } : {}) }) } : undefined
   // with a finger: a tap says what pointing at the change and at the small line says, with a button to the rows
   const lineSays = line && 'values' in line && !mixed ? sparkText(spark!, line.values, say) : '', told = !updating && oldReady && !mixed && !failed && change && 'delta' in change && plan?.windows ? deltaText(change, plan.windows) : undefined
-  const tap = touch && !waiting && (go || lineSays || told?.title) ? () => setTapped((t) => !t) : undefined
+  const parts = split && !waiting ? lines : undefined, noun = split ? splitNoun(split.by) : ''
+  const tap = touch && !waiting && (go || lineSays || told?.title || parts?.lines.length) ? () => setTapped((t) => !t) : undefined
   const press = touch ? tap : go
 
-  return (
-    <div ref={tile} className={'ss' + (updating && !waiting ? ' dr-updating' : '') + (press ? ' go' : '')} aria-busy={updating || undefined}
-      {...(press ? { role: 'button', tabIndex: 0, title: touch ? undefined : 'See the rows behind this number', 'aria-expanded': touch ? tapped : undefined, onClick: press, onKeyDown: (e: KeyboardEvent) => { if (e.target === e.currentTarget && (e.key === 'Enter' || e.key === ' ')) { e.preventDefault(); press() } } } : {})}>
+  // a line opens that department's page on the same dates, else the rows behind it
+  const drillCfg = block.config.drill, ownTable = !!drillCfg && figs.some((f) => f.tableId === drillCfg.tableId && (f.connectionId ?? '') === (drillCfg.connectionId ?? ''))
+  const match = drillCfg?.match ?? (ownTable ? split?.by : undefined)
+  const onLine = hints ? undefined : (l: SplitLine) => {
+    if (l.page && nav.go && (nav.has?.(l.page) ?? true)) return () => { page?.setSel(page.sel); nav.go!(l.page!) }   // (the dates are written down first, or the other page would open on its own)
+    if (!drillReady(drillCfg) || !match || l.value === undefined) return undefined
+    return () => { const w = sel ? daysOf(sel, now) : undefined; setTapped(false); setDrill({ title: `${block.title || cfg.caption || 'Rows'} · ${l.label}`, value: l.value, ...(w ? { start: w.start, end: w.end } : {}) }) }
+  }
+  // the workings are a builder's tool: with a split on, people never see the formula or how many rows were read
+  const works = cfg.showWorkings && (hints || (cfg.showWorkings !== 'builder' && !split))
+  const pressed = press ? { role: 'button', tabIndex: 0, title: touch ? undefined : go ? 'See the rows behind this number' : undefined, 'aria-expanded': touch ? tapped : undefined, onClick: press, onKeyDown: (e: KeyboardEvent) => { if (e.target === e.currentTarget && (e.key === 'Enter' || e.key === ' ')) { e.preventDefault(); press() } } } : {}
+  const head = (
+    <>
       <div className="stat">
         {mixed ? <div className="ss-warn" role="status">⚠ {mixed}</div> : <div className="stat-v" style={color ? { color } : undefined}>{status && <StatusDot color={status.color} />}{text}</div>}
         {status && <StatusText text={status.text} />}
@@ -143,7 +172,16 @@ export function SuperSumBlock({ block, hints }: { block: Block; hints?: boolean 
       </div>
       {line && 'values' in line && !mixed && <Sparkline values={line.values} text={sparkText(spark!, line.values, say)} />}
       {plan && !mixed && !failed && <Change outcome={change} plan={plan} busy={updating || !oldReady} />}
+    </>
+  )
+
+  return (
+    <div ref={tile} className={'ss' + (updating && !waiting ? ' dr-updating' : '') + (press && !parts ? ' go' : '')} aria-busy={updating || undefined} {...(parts ? {} : pressed)}>
+      {/* (with lines that can be clicked themselves, only the number is the button) */}
+      {parts ? <div className={'ss-head' + (press ? ' go' : '')} {...pressed}>{head}</div> : head}
       {sel && dates && <div className="dr-note">{updating ? 'Updating…' : dates}</div>}
+      {parts && split && <Breakdown split={parts} max={split.max} label={`By ${noun}`} busy={updating || !!(plan && !oldReady)} onLine={onLine} />}
+      {hints && parts?.problem && <div className="dr-note warn">{parts.problem}</div>}
       {hints && sel && bare && <div className="dr-note warn">The figure “{bare.label || bare.name}” reads every date: pick its date field under Dates in the settings.</div>}
       {hints && problem && !(sel && bare) && <div className="dr-note warn">{problem}</div>}
       {hints && !waiting && currency?.none && <div className="dr-note warn">No currency was found in these rows, so no sign is shown. Check the currency field in the settings.</div>}
@@ -157,13 +195,14 @@ export function SuperSumBlock({ block, hints }: { block: Block; hints?: boolean 
           {told && <p><b className={'chg ' + told.tone}>{told.text}</b></p>}
           {told?.title && <p>{told.title.replace(/\. [a-z]/g, (x) => x.toUpperCase())}.</p>}
           {lineSays && <p>{lineSays}</p>}
+          {parts && split && <Breakdown split={parts} max={split.max} all label={`By ${noun}`} onLine={onLine} />}
           {sel && dates && <p className="mute">{dates}</p>}
         </TapCard>
       )}
-      {drill && drillReady(block.config.drill) && <DrillPanel drill={block.config.drill} at={drill} onClose={() => setDrill(undefined)} />}
+      {drill && drillReady(drillCfg) && <DrillPanel drill={drill.value !== undefined ? { ...drillCfg, match } : drillCfg} at={drill} onClose={() => setDrill(undefined)} />}
       {result.error && <div className="ss-warn" role="status">⚠ {result.error}</div>}
       {problems.map((p) => <div className="ss-warn" key={p} role="status">⚠ {p}</div>)}
-      {cfg.showWorkings && !mixed && (
+      {works && !mixed && (
         <div className="ss-work">
           <code>{result.code}</code>
           <ul>

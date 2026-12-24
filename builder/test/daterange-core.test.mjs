@@ -2,8 +2,9 @@
 process.env.TZ = 'Europe/Dublin'
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { cleanSel, defaultSel, deltaOf, deltaWindows, presetsOf, previousWindow, readSearch, scopeSel, windowFilters, windowOf, writeSearch } from '../src/daterange-core.ts'
-import { rangeOf, ymd } from '../src/timechart-core.ts'
+import { bandRange, backLabel, barSpan, cleanSel, defaultSel, deltaOf, deltaWindows, presetsOf, previousWindow, readSearch, scopeSel, stepLabel, stepRange, stepWords, windowFilters, windowOf, writeSearch } from '../src/daterange-core.ts'
+import { daysOf } from '../src/datescope-core.ts'
+import { rangeOf, tcConfig, ymd } from '../src/timechart-core.ts'
 
 const NOW = new Date(2026, 11, 22, 15, 20)   // Tuesday 22 Dec 2026
 const span = (w) => [ymd(w.start), ymd(w.end - 1)]
@@ -82,4 +83,55 @@ test('30 and 31 March against February: the same number of days on both sides, a
   assert.deepEqual([span(leap.cur), span(leap.prev)], [['2028-01-01', '2028-02-28'], ['2027-01-01', '2027-02-28']])
   // a whole month is compared with the whole month before, whatever their lengths
   assert.deepEqual(span(deltaWindows(S('lastMonth'), 'prev', new Date(2027, 3, 10)).cur), ['2027-03-01', '2027-03-31'])
+})
+
+// ---------- the arrows ----------
+const D = (from, to, step) => ({ range: 'custom', from, to, ...(step ? { step } : {}) })
+test('arrows: a step is as long as the range picked, in whole weeks, months and years', () => {
+  const at = new Date(2026, 11, 24, 15, 20)   // Thursday 24 Dec 2026
+  for (const [sel, dir, want] of [
+    [S('lastWeek'), -1, D('2026-12-07', '2026-12-13', 'week')], [S('lastWeek'), 1, D('2026-12-21', '2026-12-27', 'week')], [S('thisWeek'), -1, D('2026-12-14', '2026-12-20', 'week')], [S('thisWeek'), 1, null],
+    [D('2026-12-07', '2026-12-13'), -1, D('2026-11-30', '2026-12-06', 'week')], [S('last7'), -1, D('2026-12-11', '2026-12-17', 'day')], [S('last28'), -1, D('2026-10-30', '2026-11-26', 'day')], [S('today'), -1, D('2026-12-23', '2026-12-23', 'day')],
+    [S('thisMonth'), -1, D('2026-11-01', '2026-11-30', 'month')], [S('lastMonth'), 1, D('2026-12-01', '2026-12-31', 'month')], [D('2026-03-01', '2026-03-31'), -1, D('2026-02-01', '2026-02-28', 'month')], [D('2027-01-01', '2027-01-31'), -1, D('2026-12-01', '2026-12-31', 'month')],
+    [S('thisYear'), -1, D('2025-01-01', '2025-12-31', 'year')], [S('thisYear'), 1, null], [D('2025-01-01', '2025-12-31', 'year'), 1, D('2026-01-01', '2026-12-31', 'year')], [D('2026-12-01', '2026-12-10'), 1, D('2026-12-11', '2026-12-20', 'day')],
+  ]) assert.deepEqual(stepRange(sel, dir, at), want, JSON.stringify([sel, dir]))
+  assert.equal(stepRange(D('2026-12-28', '2027-01-03', 'week'), 1, new Date(2027, 0, 3, 23, 59)), null)
+  assert.deepEqual(stepRange(D('2026-12-28', '2027-01-03', 'week'), 1, new Date(2027, 0, 4)), D('2027-01-04', '2027-01-10', 'week'))
+  assert.deepEqual([S('lastWeek'), S('last28'), S('last3m'), S('thisYear')].map((s) => stepWords(s, at)), ['week', '28 days', '3 months', 'year'])
+})
+test('arrows: there and back again is the same dates, over clock changes too', () => {
+  const at = new Date(2026, 11, 24, 15, 20)
+  for (const s of [S('lastWeek'), S('last7'), S('last28'), S('lastMonth'), S('last3m'), S('thisYear')]) {
+    let x = stepRange(s, -1, at); const first = x
+    for (let i = 0; i < 40; i++) { const n = stepRange(x, -1, at); if (!n) break; assert.deepEqual(stepRange(n, 1, at), x); x = n }
+    assert.ok(x.from < first.from)
+  }
+})
+test('arrows: a page that always moves by weeks or months', () => {
+  const at = new Date(2026, 11, 24, 15, 20)
+  assert.deepEqual(stepRange(S('last28'), -1, at, 'week'), D('2026-12-14', '2026-12-20', 'week')); assert.equal(stepRange(S('last28'), 1, at, 'week'), null)
+  assert.deepEqual(stepRange(S('lastWeek'), -1, at, 'month'), D('2026-11-01', '2026-11-30', 'month')); assert.equal(stepWords(S('last28'), at, 'week'), 'week')
+})
+test('arrows: names, the address, and what stepped dates are compared with', () => {
+  const at = new Date(2026, 11, 24, 15, 20), wk = D('2026-12-07', '2026-12-13', 'week'), now = D('2026-12-21', '2026-12-27', 'week')
+  assert.deepEqual([stepLabel(wk, at), stepLabel(D('2025-12-01', '2025-12-31', 'month'), at), stepLabel(D('2025-01-01', '2025-12-31', 'year'), at)], ['Week of 7 Dec', 'December 2025', '2025'])
+  assert.equal(barSpan(now, at), '21–27 Dec 2026 so far'); assert.equal(barSpan(S('lastWeek'), at), '14–20 Dec 2026'); assert.equal(backLabel(S('lastWeek')), 'Back to last week')
+  const q = writeSearch('?a=1&range=last7', wk); assert.deepEqual(readSearch(q), wk); assert.ok(q.includes('step=week') && q.includes('a=1')); assert.ok(!writeSearch(q, S('last7')).includes('step'))
+  assert.deepEqual(readSearch('?from=2026-12-08&to=2026-12-12&step=week'), D('2026-12-08', '2026-12-12'))       // not a whole week: plain dates
+  const w = deltaWindows(wk, 'prev', at); assert.deepEqual([span(w.cur), span(w.prev), w.phrase], [['2026-12-07', '2026-12-13'], ['2026-11-30', '2026-12-06'], 'the week before'])
+  const f = deltaWindows(now, 'prev', at); assert.deepEqual([span(f.cur), span(f.prev), f.soFar], [['2026-12-21', '2026-12-23'], ['2026-12-14', '2026-12-16'], true])
+  const m = deltaWindows(D('2026-03-01', '2026-03-31', 'month'), 'prev', at); assert.deepEqual([span(m.prev), m.phrase], [['2026-02-01', '2026-02-28'], 'the month before'])
+  assert.deepEqual(span(deltaWindows(wk, 'lastYear', at).prev), ['2025-12-08', '2025-12-14'])
+})
+test('arrows: a chart keeps its own longer range, moved back only when it must be', () => {
+  const at = new Date(2026, 11, 24, 15, 20), own = tcConfig({ sources: [], range: 'last12w' })
+  assert.equal(bandRange(own, S('lastWeek'), at), undefined); assert.equal(bandRange(tcConfig({ sources: [], range: 'last7' }), D('2026-12-07', '2026-12-13', 'week'), at), undefined)
+  assert.equal(bandRange(own, D('2026-12-07', '2026-12-13', 'week'), at).range, 'last12w'); assert.equal(bandRange(own, D('2026-12-21', '2026-12-27', 'week'), at).range, 'last12w')
+  const back = bandRange(own, D('2026-06-01', '2026-06-07', 'week'), at); assert.equal(back.to, '2026-06-07'); assert.ok(back.from < '2026-03-25')
+  // monthly charts move by whole months and are still compared by the calendar
+  const year = tcConfig({ sources: [], range: 'last12m', period: 'month', periodAuto: false })
+  for (const [f, t, a, b] of [['2025-12-01', '2025-12-07', '2025-01-01', '2025-12-31'], ['2025-11-03', '2025-11-09', '2024-12-01', '2025-11-30']]) {
+    const m = bandRange(year, D(f, t, 'week'), at); assert.deepEqual(m, D(a, b, 'month')); assert.deepEqual(rangeOf(tcConfig({ ...year, ...m }), at).prev, { months: 12 })
+  }
+  assert.equal(barSpan(D('2027-01-01', '2027-01-31', 'month'), at), '1–31 Jan 2027'); assert.equal(daysOf(D('2027-01-01', '2027-01-31', 'month'), +at).label, '1 Jan to 31 Jan 2027')
 })

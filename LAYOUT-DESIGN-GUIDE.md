@@ -171,7 +171,7 @@ These settings work on any element with rows: `filters`, `sort` (`{ "field": "Du
 
 **`timeline`**: `timeline.startField`, `endField`, `titleField`, `groupField`, `colorField`, `days` = 7 / 14 / 30.
 
-**`supersum`**: `supersum.figures` (`id`, `name`, `tableId`, `agg`, `field`, `filters`), `supersum.mode: "code"` with `supersum.code` such as `"(income - costs) / income * 100"`, `format`, `caption`, `delta` (`{ "against": "prev", "goodWhen": "up" }`), `spark`.
+**`supersum`**: `supersum.figures` (`id`, `name`, `tableId`, `agg`, `field`, `filters`), `supersum.mode: "code"` with `supersum.code` such as `"(income - costs) / income * 100"`, `format`, `caption`, `delta` (`{ "against": "prev", "goodWhen": "up" }`), `spark`, `breakdown` (`{ "by": "Department", "rest": "Everything else" }` lists under the number what each department adds; leave the figures unfiltered by department).
 
 **`summary`**: `summary.figures` like super sum's, and `summary.template`: `"Orders are {dir(orders)} {pct(orders)} on {before}."` The marks are `{name}`, `{prev(name)}`, `{dir(name)}`, `{pct(name)}`, `{change(name)}`, `{before}` and `{dates}`.
 
@@ -195,7 +195,7 @@ A list where every entry must match: `{ "field": "Status", "op": "neq", "value":
 
 ### Dates for a whole page
 
-`"dateRange": { "enabled": true, "default": "last28", "compare": "prev" }` on the page, and `"dateScope": { "mode": "page", "field": "Due" }` in the `config` of each element that should follow it. Ranges: `today` `last7` `last28` `last30` `thisWeek` `lastWeek` `last12w` `thisMonth` `lastMonth` `last3m` `thisYear` `ytd` `last12m`.
+`"dateRange": { "enabled": true, "default": "last28", "compare": "prev" }` on the page (‹ › arrows to step a week or month back come with it; `"step": false` takes them away), and `"dateScope": { "mode": "page", "field": "Due" }` in the `config` of each element that should follow it. Ranges: `today` `last7` `last28` `last30` `thisWeek` `lastWeek` `last12w` `thisMonth` `lastMonth` `last3m` `thisYear` `ytd` `last12m`.
 
 ### Buttons on records (`config.actions`)
 

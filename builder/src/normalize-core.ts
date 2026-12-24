@@ -55,6 +55,7 @@ export function normalizeBlock(b: Block): Block {
     const more: Record<string, unknown> = {}
     for (const k of ['terms', 'colors']) if (c[k] !== undefined && !Array.isArray(c[k])) more[k] = undefined
     if (c.spark !== undefined && !isObj(c.spark)) more.spark = undefined
+    if (c.breakdown !== undefined && !isObj(c.breakdown)) more.breakdown = undefined
     if (c !== saved.supersum || figures !== c.figures || Object.keys(more).length) fix.supersum = { ...c, ...more, figures }
   } else if (b.type === 'summary') {
     const c = isObj(saved.summary) ? saved.summary : {}, figures = each(c.figures, figure), bad = c.template !== undefined && typeof c.template !== 'string'
@@ -74,8 +75,21 @@ export function normalizeBlock(b: Block): Block {
 const GROUPS = ['record', 'style', 'sort', 'button', 'tile', 'calendar', 'timeline', 'supersum', 'form', 'review', 'timechart', 'dateScope', 'drill', 'summary']
 const INNER: [string, string][] = [['calendar', 'sources'], ['supersum', 'figures'], ['supersum', 'terms'], ['supersum', 'colors'], ['review', 'sources'], ['timechart', 'sources'], ['timechart', 'measures'], ['timechart', 'targets'], ['summary', 'figures'], ['drill', 'filters']]
 /** Settings inside a group that must be a list, a group or some text: [group, setting, kind]. The same list as server/layout-check.mjs. */
-const PARTS: [string, string, 'list' | 'group' | 'text'][] = [['drill', 'columns', 'list'], ['calendar', 'heat', 'group'], ['supersum', 'spark', 'group'], ['summary', 'template', 'text']]
+const PARTS: [string, string, 'list' | 'group' | 'text'][] = [['drill', 'columns', 'list'], ['calendar', 'heat', 'group'], ['supersum', 'spark', 'group'], ['supersum', 'breakdown', 'group'], ['summary', 'template', 'text']]
 const isKind = { list: Array.isArray, group: isObj, text: (v: unknown) => typeof v === 'string' }
+/** A super sum's `breakdown` without what the server would refuse; the very same object when all of it fits. */
+function splitFit(b: Record<string, unknown>): Record<string, unknown> {
+  const out = { ...b }, words = ['amount', 'share', 'change']
+  for (const k of ['by', 'rest']) if (b[k] != null && typeof b[k] !== 'string') delete out[k]
+  if (b.linkPage != null && !isObj(b.linkPage)) delete out.linkPage
+  for (const [k, ok] of [['items', (x: unknown) => isObj(x) || typeof x === 'string'], ['show', (x: unknown) => words.includes(x as string)]] as [string, (x: unknown) => boolean][]) {
+    const v = b[k]
+    if (v == null) continue
+    if (!Array.isArray(v)) delete out[k]
+    else if (!v.every(ok)) out[k] = v.filter(ok)
+  }
+  return Object.keys(out).length === Object.keys(b).length && Object.keys(b).every((k) => out[k] === b[k]) ? b : out
+}
 /** An element's settings without the parts of the wrong kind; the very same object when there are none. */
 function rightKinds(saved: Record<string, unknown>): Record<string, unknown> {
   let out = saved
@@ -85,6 +99,8 @@ function rightKinds(saved: Record<string, unknown>): Record<string, unknown> {
   if (saved.emptyState != null && typeof saved.emptyState !== 'string') put('emptyState', undefined)
   if (saved.dateNote != null && !['boolean', 'string'].includes(typeof saved.dateNote)) put('dateNote', undefined)
   for (const [g, k, kind] of PARTS) { const group = out[g]; if (isObj(group) && group[k] != null && !isKind[kind](group[k])) { const { [k]: _bad, ...rest } = group; put(g, rest) } }
+  const sum = out.supersum
+  if (isObj(sum) && isObj(sum.breakdown)) { const f = splitFit(sum.breakdown); if (f !== sum.breakdown) put('supersum', { ...sum, breakdown: f }) }
   const cal = out.calendar
   if (isObj(cal) && isObj(cal.heat) && cal.heat.filters != null) { const f = objectsOnly(cal.heat.filters); if (f) put('calendar', { ...cal, heat: { ...cal.heat, filters: f } }) }
   for (const [g, k] of INNER) {
@@ -118,6 +134,8 @@ export function repairLayout(layout: AppLayout): { layout: AppLayout; fixed: num
         if (d.presets !== undefined && !Array.isArray(d.presets)) delete d.presets
         if (d.default !== undefined && !RANGES.includes(d.default as string)) delete d.default
         if (d.note != null && typeof d.note !== 'string') delete d.note
+        if (d.step != null && typeof d.step !== 'boolean') delete d.step
+        if (d.stepBy != null && !['week', 'month', 'auto'].includes(d.stepBy as string)) delete d.stepBy
         if (Object.keys(d).length !== Object.keys(p.dateRange).length) fix.dateRange = d
       }
     }

@@ -3,6 +3,6 @@ import type { Filter } from './types'
 
 /**
  * Moving between pages of the running app from inside a block (a number tile that opens a page). `go` is set by the app
- * frame; `incoming` is a filter the previous page asked for, applied by blocks whose table has that field.
+ * frame, `has` says whether this person has that page; `incoming` is a filter the previous page asked for, applied by blocks whose table has that field.
  */
-export const NavCtx = createContext<{ go?: (pageId: string, filter?: Filter) => void; incoming?: Filter }>({})
+export const NavCtx = createContext<{ go?: (pageId: string, filter?: Filter) => void; has?: (pageId: string) => boolean; incoming?: Filter }>({})

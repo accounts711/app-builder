@@ -839,10 +839,15 @@ On the page (`pages[].dateRange`):
 | `default` | the range the page opens on: a `range` value from Part 3 (also `last28`, `lastWeek`; `ytd` means `thisYear`). `custom` needs `from` and `to` |
 | `presets` | the choices in the bar, in order |
 | `compare` | what tiles compare with when they don't say themselves: `prev`, `lastYear`, `none` |
-
+| `step` | ‹ › arrows beside the dates. Missing = `true`; `false` takes them away |
+| `stepBy` | what an arrow moves by: `auto` (missing: the length of the range picked), `week` (Monday to Sunday) or `month` |
 | `note` | a line under the dates saying how the page counts, in your own words. “Write the usual rules” in the panel fills in a start |
 
-The choice is kept in the page address, so a link opens on the same dates. Each element says whether it follows it, in `config.dateScope`:
+The choice is kept in the page address, so a link opens on the same dates.
+
+**The arrows** step by what is picked: last week → one week, this month → one month, last 28 days → 28 days, this year → one year. The dates are fixed from then on (`?from=2026-12-07&to=2026-12-13&step=week`), and everything on the page compares with the week, month… before (or a year earlier with `lastYear`). The next arrow stops when the dates would start after today; the week that isn't over says “so far” and only its finished days are compared. “Back to last week” returns to the page's own range. While stepping, **a chart that follows the page keeps its own longer `range` and shades the dates picked**, so give such a chart the range it should show around them (such as `last12w`). Dates further back move the chart back with them.
+
+Each element says whether it follows it, in `config.dateScope`:
 
 ```json
 "config": { "dateScope": { "mode": "page", "field": "Period Start" }, "timechart": { } }
@@ -863,7 +868,7 @@ An order has the day it was placed and the day the class is on. **Any element th
 
 `config.supersum.delta`: `{ "against": "prev", "show": "percent", "goodWhen": "up", "neutralBand": 1 }`
 
-- `against`: `prev` (the same number of days just before), `lastYear`, `none`.
+- `against`: `prev` (the same number of days just before), `lastYear`, `none`. Missing = what the page's `compare` says.
 - `show`: `percent`, `amount`, `both`. `goodWhen`: `up` or `down` (for costs, where falling is good). `neutralBand`: changes smaller than this many percent are grey.
 - Both sides count finished days only, so today is left out. With nothing before, it says “New”.
 - On 30 and 31 March “this month so far” stops at 28 (or 29) March, so both sides have as many days as February.
@@ -949,6 +954,37 @@ A money column can say its currency: `"format": "currency", "currency": "auto"` 
 
 **A plain Number tile or a bar chart** writes money with `tile`: `{ "format": "currency", "currency": "auto", "decimals": 0 }` (and `currencyField` when the column isn't called `Currency`). With `auto` a tile, or a single bar, whose rows are in two currencies shows a warning in place of the number. Without `currency` it looks as before, but the editor warns whoever builds the page when euros and pounds are being added up.
 
+### Split by department (Super sum)
+
+`supersum.breakdown` lists under the number how much each department (shop, channel…) adds. Only `by` is needed:
+
+```json
+"breakdown": {
+  "by": "Shop",
+  "items": [{ "value": "North", "label": "North shop" }, { "value": "South" }],
+  "rest": "Everything else",
+  "linkPage": { "North": "PAGE_ID" }
+}
+```
+
+| Key | What it does |
+|---|---|
+| `by` | the column to group by: text, a choice, or a linked record (its title). Every figure's table needs it |
+| `items[]` | which values are listed, with your own names (`label`). Missing = every value in the rows |
+| `rest` | one line for rows whose value isn't listed or is blank. Missing = left out; for a plain sum a small line says how much: “Not shown: €85 in rows with no department” |
+| `show` | what a line has: any of `amount`, `share`, `change`. Missing = all three. `change` needs `delta` |
+| `bars` | `false` takes away the bar that shows each share |
+| `sort` | `value` (missing: largest first) or `items` (your order) |
+| `hideZero` | `false` also lists those that are 0 now and before |
+| `max` | lines before “Show all” (missing = 8) |
+| `linkPage` | value → the page a click on that line opens, on the same dates |
+
+- It reads nothing more: the lines come from the rows the number is made of. So the figures must **not** be filtered to one department.
+- The tile's own formula is worked out for every group. In a plain sum the lines add up to the number. For a ratio such as `div(ad_spend, orders)` each line is that department's **own rate**: no shares or bars, and a line says so.
+- A line's change uses the tile's `delta`: same finished days, same `goodWhen` and `neutralBand`. A group in two currencies shows a warning, and shares are left out when the tile holds two currencies.
+- A click without `linkPage` opens the tile's `drill` for that department. Set `drill.match` to the matching column of the drill's table (not needed when it is the same table).
+- `supersum.showWorkings`: `true` lists the formula and figures, `"builder"` only while editing. With a split, people using the app never see them.
+
 ### On any element: sources, “not connected yet”, and the rows behind a number
 
 These sit in `config`, beside `supersum`, `timechart` and so on:
@@ -1000,7 +1036,7 @@ These sit in `config`, beside `supersum`, `timechart` and so on:
     "template": "Orders are {dir(orders)} {pct(orders)} on {before} while ad spend is {dir(ads)} {pct(ads)}." } } }
 ```
 
-Figures are the same as a Super sum's, plus `format`, `decimals`, `currency`, `goodWhen`. The app does the arithmetic with the same rules as the tiles (no AI writes it), so the sentence always agrees with the numbers beside it. `against`: `prev` or `lastYear`.
+Figures are the same as a Super sum's, plus `format`, `decimals`, `currency`, `goodWhen`. The app does the arithmetic with the same rules as the tiles (no AI writes it), so the sentence always agrees with the numbers beside it. `against`: `prev` or `lastYear`; missing = what the page's `compare` says.
 
 | Mark | Becomes |
 |---|---|
@@ -1014,7 +1050,7 @@ Figures are the same as a Super sum's, plus `format`, `decimals`, `currency`, `g
 
 In Edit, **📄 Page** copies or saves the page, and **Use this element somewhere else** does the same for one element. **Add from a file or text** puts either into any app. It also takes plain JSON written by hand: a page `{ "name": "…", "blocks": [ … ] }` or one element `{ "type": "…", "title": "…", "config": { … } }`. Ids are made new, tables are matched by name, broken settings are repaired, and nothing already there is changed.
 
-**Duplicate this page…** makes the page for another department: it swaps one filter value in every element, figure, chart, drill and heat calendar, and in filter code. Fixed currencies are not changed, so prefer `"currency": "auto"`.
+**Duplicate this page…** makes the page for another department: it swaps one filter value in every element, figure, chart, drill and heat calendar, and in filter code. In a “Split by” list the value is swapped too, unless the new department is in the list already. Fixed currencies are not changed, so prefer `"currency": "auto"`.
 
 In a text with Markdown on, `==a pill==` draws a pill, and `==green: On track==` a coloured one (`green`, `amber`, `red`, `blue`).
 

@@ -83,6 +83,9 @@
   .touch .frame .dr-chips button { flex: none; }
 }
 .touch .frame .dr-span { font-size: 15px; }
+.touch .frame .dr-step .dr-span { font-size: 16px; }
+.touch .frame .dr-arrow, .touch .frame .dr-arrow:hover { width: 52px; height: 48px; border: 1.5px solid var(--line); border-radius: 13px; font-size: 24px; background: var(--panel); color: var(--ink); }
+.touch .frame .dr-back { min-height: 48px; padding: 0 16px; border-radius: 13px; font-size: 16px; }
 .touch .frame .dr-rules { font-size: 14px; }
 .touch .frame .flt-sheet .dr-problem { margin: 0; font-size: 15px; }
 

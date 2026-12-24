@@ -11,9 +11,9 @@ import type { FocusEvent as ReactFocusEvent, KeyboardEvent as ReactKeyboardEvent
 import './css/charts.css'
 import { startLive } from './live'
 import { buildChart, cleanFieldMap, darkColor, fitPeriod, fmtAxis, fmtVal, niceTicks, pairScales, periodOptions, pointLabel, rangeOf, tcConfig, tooltipOf, unitFor, withScopeDate, yMaxFor, yMinFor } from './timechart-core'
-import type { ChartModel, FieldMap, TcCompareStyle, TcLine, TcPeriod, TcCompare, TimeChartConfig, ViewerState } from './timechart-core'
+import type { ChartModel, FieldMap, TcCompareStyle, TcFull, TcLine, TcPeriod, TcCompare, TimeChartConfig, ViewerState } from './timechart-core'
 import { FieldMapCtx } from './timechart-ctx'
-import { scopeSel, windowOf } from './daterange-core'
+import { bandRange, scopeSel, windowOf } from './daterange-core'
 import { DateRangeCtx } from './daterange-ctx'
 import { getTableTitle } from './nocodb'
 import { forgetTc, isAbort, loadSource, peekSource, publishTc, sourceSignature, sourceSpec, windowCovers } from './timechart-data'
@@ -130,9 +130,11 @@ interface SvgProps {
   title: string; panel: string; dark: boolean; hl: Hl | null; stop: Stop | null; ring: Stop | null; guideX: number | null
   /** The chart height set in the panel ("Chart height"); small charts are half of it. Undefined = automatic. */
   fixedH?: number
+  /** The dates picked with the page's arrows, shaded. */
+  band?: { start: number; end: number }
 }
 /** The SVG chart for one panel: every visible line overlapping, or one line of the small multiples. */
-const ChartSvg = memo(function ChartSvg({ model, keys, W, small, view, yTop, yBot, title, panel, dark, hl, stop, ring, guideX, fixedH }: SvgProps) {
+const ChartSvg = memo(function ChartSvg({ model, keys, W, small, view, yTop, yBot, title, panel, dark, hl, stop, ring, guideX, fixedH, band: picked }: SvgProps) {
   const col = (c: string) => (dark ? darkColor(c) : c)
   const type = model.type, n = model.slots.length, cm = model.cmps, cfg = model.cfg
   const Ls = keys.map((k) => lineOf(model, k)).filter((L): L is TcLine => !!L && !(L.isTotal && type !== 'line'))
@@ -164,6 +166,12 @@ const ChartSvg = memo(function ChartSvg({ model, keys, W, small, view, yTop, yBo
   const cmpOn = (L: TcLine) => !view.focusOnly || L.name === view.focus
   const hc = (sp: string, kind: string) => (hl && (hl.sp == null || hl.sp === sp) && (hl.kind == null || hl.kind === kind) ? ' hl' : '')
 
+  // the picked dates: a shaded band, exact to the day also where a point is a whole week or month
+  const slotW = type === 'line' ? (n > 1 ? pw / (n - 1) : pw) : band, xAt = (t: number) => {
+    const i = model.slots.findIndex((s) => t < s.end), s = model.slots[i < 0 ? n - 1 : i], f = i < 0 ? 1 : Math.max(0, (t - s.start) / (s.end - s.start))
+    return Math.max(m.l, Math.min(m.l + pw, X(i < 0 ? n - 1 : i) + (f - 0.5) * slotW))
+  }
+  const shade = picked && n > 0 && !model.cats && picked.start < model.slots[n - 1].end ? { x: xAt(picked.start), w: Math.max(3, xAt(picked.end) - xAt(picked.start)) } : undefined
   const grid: ReactNode[] = [], body: ReactNode[] = [], pts: ReactNode[] = [], ends: ReactNode[] = []
   ticks.forEach((v, k) => {
     grid.push(<line key={'g' + k} className={v ? 'g' : 'g0'} x1={m.l} x2={W - m.r} y1={Y(v).toFixed(1)} y2={Y(v).toFixed(1)} />)
@@ -333,6 +341,7 @@ const ChartSvg = memo(function ChartSvg({ model, keys, W, small, view, yTop, yBo
   return (
     <svg className={'tcs' + (hasFocus ? ' has-focus' : '') + (hl ? ' fading' : '')} viewBox={`0 0 ${W} ${H}`} width={W} height={H} role="group" aria-label={label}
       data-ml={m.l} data-pw={pw} data-n={n} data-type={type} data-w={W} data-sps={Ls.map((L) => L.key).join(',')} data-panel={panel}>
+      {shade && <rect className="tc-band" x={shade.x.toFixed(1)} y={m.t} width={shade.w.toFixed(1)} height={ph} />}
       <line className="guide" x1={guideX ?? 0} x2={guideX ?? 0} y1={m.t} y2={m.t + ph} visibility={guideX == null ? 'hidden' : 'visible'} />
       {grid}{body}{pts}{marks}{tags}{ends}{ringEl}
     </svg>
@@ -409,9 +418,13 @@ export function TimeChartBlock({ block, fieldMap: fmProp, editor }: { block: Blo
   const sel = scope?.mode === 'page' ? scopeSel({ mode: 'page' }, page?.sel) : null, selKey = sel ? JSON.stringify(sel) : ''
   const rawMap = fmProp ?? ctxMap
   const fm = useMemo(() => cleanFieldMap(rawMap), [rawMap])
-  const cfg = useMemo(() => {
+  const { cfg, band } = useMemo((): { cfg: TcFull; band?: { start: number; end: number } } => {
     const own = withScopeDate(tcConfig(rawCfg), scope?.field, fm)
-    return sel ? fitPeriod({ ...own, range: sel.range, from: sel.from, to: sel.to }, Date.now()) : own
+    if (!sel) return { cfg: own }
+    // the page's arrows shade the week in the chart's own longer range, instead of cutting the chart down to that week
+    const wide = bandRange(own, sel, Date.now())
+    if (wide) { const w = windowOf(sel, Date.now()); return { cfg: fitPeriod({ ...own, ...wide }, Date.now()), band: { start: w.start, end: w.end } } }
+    return { cfg: fitPeriod({ ...own, range: sel.range, from: sel.from, to: sel.to, step: sel.step }, Date.now()) }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [cfgKey, selKey, scope?.field, fm])
   const hostRef = useRef<HTMLDivElement>(null)
@@ -731,7 +744,7 @@ export function TimeChartBlock({ block, fieldMap: fmProp, editor }: { block: Blo
             <figure className="sm" key={s.key}>
               <figcaption><i style={{ background: col(s.color) }} />{s.name}<span>{s.totalText}{s.change && <> · <b className={'chg ' + chg(s.change.dir)}>{s.change.text}</b></>}</span></figcaption>
               <ChartSvg model={model} keys={[s.key]} W={pw} small fixedH={heightPx(block)} view={all} yTop={ownScale ? yMaxFor(model, [s.key]) : model.yMax} yBot={ownScale ? yMinFor(model, [s.key]) : model.yMin} title={block.title} panel={panel} dark={dark} hl={hl}
-                stop={stops[panel] ?? null} ring={ringIn(panel)} guideX={guideIn(panel)} />
+                stop={stops[panel] ?? null} ring={ringIn(panel)} guideX={guideIn(panel)} band={band} />
             </figure>
           )
         })}
@@ -739,7 +752,7 @@ export function TimeChartBlock({ block, fieldMap: fmProp, editor }: { block: Blo
     )
   } else {
     body = <ChartSvg model={model} keys={model.visible} W={innerW} small={false} fixedH={heightPx(block)} view={model.view} yTop={model.yMax} yBot={model.yMin} title={block.title} panel="main" dark={dark} hl={hl}
-      stop={stops.main ?? null} ring={ringIn('main')} guideX={guideIn('main')} />
+      stop={stops.main ?? null} ring={ringIn('main')} guideX={guideIn('main')} band={band} />
   }
   const drawn = state === 'ready' && model.visible.length > 0 && !firstLoad
 
@@ -856,7 +869,7 @@ export function TimeChartBlock({ block, fieldMap: fmProp, editor }: { block: Blo
       onFocus={onFocus} onBlur={onBlur} onKeyDown={onKeyDown}>
       {(model.sentence || kpi || sel) && !setup && (
         <header className="tc-head">
-          <div>{model.sentence && <p className="tc-sum">{model.sentence}</p>}{sel && <p className="tc-dates" data-chart-dates="">{windowOf(sel, now).label}</p>}</div>
+          <div>{model.sentence && <p className="tc-sum">{model.sentence}</p>}{sel && <p className="tc-dates" data-chart-dates="">{band ? (drawn && !showTable && !model.cats && band.start < (model.slots[model.slots.length - 1]?.end ?? 0) ? 'Shaded: ' : 'Dates picked: ') : ''}{windowOf(sel, now).label}</p>}</div>
           {kpi}
         </header>
       )}

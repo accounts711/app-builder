@@ -7,7 +7,7 @@ import { addressSel } from './datescope-core'
 import { ymd } from './timechart-core'
 import type { Page } from './types'
 
-export interface PageDates { sel: RangeSel; compare: 'none' | 'prev' | 'lastYear'; now: number; setSel: (s: RangeSel) => void }
+export interface PageDates { sel: RangeSel; compare: 'none' | 'prev' | 'lastYear'; now: number; setSel: (s: RangeSel, step?: boolean) => void }
 /** undefined = this page has no date range */
 export const DateRangeCtx = createContext<PageDates | undefined>(undefined)
 
@@ -55,9 +55,10 @@ export function usePageDates(page: Page | undefined, address: boolean): PageDate
   const [picked, setPicked] = useState<RangeSel>()
   const [at, setAt] = useState({ pageId, opening })
   if (at.pageId !== pageId || at.opening !== opening) { setAt({ pageId, opening }); if (at.pageId === pageId) setPicked(undefined) }
-  const setSel = useCallback((s: RangeSel) => {
+  // (each press of an arrow is a step of its own for the browser's Back button)
+  const setSel = useCallback((s: RangeSel, step?: boolean) => {
     if (!address) { setPicked(s); return }
-    history.replaceState(history.state, '', location.pathname + writeSearch(location.search, s) + location.hash)
+    history[step ? 'pushState' : 'replaceState'](history.state, '', location.pathname + writeSearch(location.search, s) + location.hash)
     dispatchEvent(new Event(CHANGED))
   }, [address])
   // eslint-disable-next-line react-hooks/exhaustive-deps

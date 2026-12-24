@@ -85,7 +85,7 @@ export function AppFrame({ layout, pageId, onPage, pageTo, actions, footer, appI
     if (onPage) onPage(id)
     else if (pageTo) routerGo(pageTo(id))
   }, [layout.pages, onPage, pageTo])
-  const nav = useMemo(() => ({ go, incoming: incoming && incoming.pageId === page?.id ? incoming.filter : undefined }), [go, incoming, page?.id])
+  const nav = useMemo(() => ({ go, has: (id: string) => layout.pages.some((p) => p.id === id), incoming: incoming && incoming.pageId === page?.id ? incoming.filter : undefined }), [go, incoming, page?.id, layout.pages])
   const clear = () => setIncoming(undefined)
 
   const item = (p: (typeof layout.pages)[number], cls = 'navitem' + (p.id === page?.id ? ' on' : '')) => {
