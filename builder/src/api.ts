@@ -1,3 +1,4 @@
+import { createAppsMemory } from './apps-memory-core'
 import { DEMO, demoColumns, demoRows, demoTables } from './demo'
 import { dropVisit, visitToken } from './visit'
 import { migrateLayout, stampVersion } from './portable'
@@ -98,9 +99,9 @@ export async function getSession(): Promise<Session> {
   return call<Session>('/api/session')
 }
 export const login = (username: string, password: string) => call<{ role: Role; user?: string }>('/api/login', { method: 'POST', body: JSON.stringify({ username, password }) })
-export const logout = () => call('/api/logout', { method: 'POST' })
+export const logout = () => { dropApps(); return call('/api/logout', { method: 'POST' }) }
 /** Signs this person out but keeps the Google account, so the next one just types their PIN. */
-export const switchPerson = () => call('/api/logout', { method: 'POST', body: JSON.stringify({ switch: true }) })
+export const switchPerson = () => { dropApps(); return call('/api/logout', { method: 'POST', body: JSON.stringify({ switch: true }) }) }
 /** Leaves for Google's sign-in page, and comes back to the page we are on. */
 export const googleStart = () => { const u = new URL(location.href); u.searchParams.delete('signin'); location.assign('/auth/google/start?next=' + encodeURIComponent(u.pathname + u.search + u.hash)) }
 export const googlePin = (pin: string) => call<{ role: Role; user?: string }>('/api/google/pin', { method: 'POST', body: JSON.stringify({ pin }) })
@@ -225,7 +226,19 @@ function openRow(r: AppRow): AppRow {
   }
 }
 
-export async function loadApps(): Promise<AppRow[]> {
+// The apps this person loaded last (in memory only): an app opens with what it had while it is read again. See apps-memory-core.
+const appsMemory = createAppsMemory<AppRow>()
+/** What `who` (see whoKey) loaded last, if anything: to draw at once. Always follow it with loadApps(who). */
+export const peekApps = (who: string) => appsMemory.peek(who)
+export const dropApps = () => appsMemory.drop()
+if (typeof window !== 'undefined') for (const e of ['app-signed-out', 'app-blocked']) window.addEventListener(e, dropApps)
+
+/** Every app this person may open. With `who`, the answer is also remembered for peekApps, and unchanged apps keep their identity. */
+export async function loadApps(who?: string): Promise<AppRow[]> {
+  const list = await readApps()
+  return who === undefined ? list : appsMemory.keep(who, list)
+}
+async function readApps(): Promise<AppRow[]> {
   if (DEMO) {
     const have = demoApps()
     if (have.length) return have.map(openRow)
@@ -243,6 +256,7 @@ export async function loadApps(): Promise<AppRow[]> {
  *  discard: throws the draft away.
  */
 export async function saveApp(app: AppRow, mode: SaveMode = 'publish'): Promise<AppRow> {
+  dropApps() // what was remembered is about to be out of date
   app = { ...app, layout: stampVersion(app.layout) } // always the newest format this builder knows (never lower than the design had)
   if (DEMO) {
     const all = demoApps()
@@ -260,6 +274,7 @@ export async function saveApp(app: AppRow, mode: SaveMode = 'publish'): Promise<
   return openRow(await call<AppRow>('/api/apps', { method: 'PUT', body: JSON.stringify({ rowId: app.rowId, layout: app.layout, mode }) }))
 }
 export async function deleteApp(rowId: number): Promise<void> {
+  dropApps()
   if (DEMO) { try { localStorage.setItem(DEMO_KEY, JSON.stringify(demoApps().filter((a) => a.rowId !== rowId))) } catch { /* ignore */ } return }
   await call(`/api/apps/${rowId}`, { method: 'DELETE' })
 }
@@ -486,7 +501,11 @@ export async function getLinked(appId: number | undefined, blockId: string, sour
     const pk = cols.find((c) => c.pk)?.title ?? 'Id', fields = (link.fields ?? []).filter((f) => cols.some((c) => c.title === f))
     return { fields, records: Object.fromEntries(rows.filter((r) => keys.includes(String(r[pk]))).map((r) => [String(r[pk]), Object.fromEntries(fields.map((f) => [f, r[f]]))])) }
   }
-  return call<LinkedData>('/api/records/linked', { method: 'POST', body: JSON.stringify({ appId, blockId, sourceId, keys }) })
+  // (the server answers for at most 1,000 records at a time; a busy calendar month can point at more)
+  const slices: string[][] = []
+  for (let i = 0; i < keys.length; i += 1000) slices.push(keys.slice(i, i + 1000))
+  const parts = await Promise.all(slices.map((part) => call<LinkedData>('/api/records/linked', { method: 'POST', body: JSON.stringify({ appId, blockId, sourceId, keys: part }) })))
+  return { fields: parts[0]?.fields ?? [], records: Object.assign({}, ...parts.map((p) => p.records)) }
 }
 
 // ---- activity log (Settings): admins only ----

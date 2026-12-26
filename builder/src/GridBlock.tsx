@@ -1,4 +1,4 @@
-import { useLayoutEffect, useMemo, useRef, useState } from 'react'
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { heightOf, heightPx } from './height-core'
 import { ActionBtn } from './Actions'
 import { isAttachmentValue, linkAtt, Thumbs } from './attachments'
@@ -12,6 +12,7 @@ import { LINKABLE_TYPES, linksIn } from './link-core'
 import { notify } from './n8n'
 import { soft } from './select-colors'
 import { oneTap, SAME } from './one-tap'
+import { textHas } from './search-core'
 import { useTouch } from './touch'
 import type { Block, ColumnMeta, NcRecord } from './types'
 import './css/boards.css'
@@ -24,8 +25,10 @@ type Lead = 'actions' | 'tick' | 'open' | 'num'   // the small columns that can 
 /** With a finger a tick box sits in a 48px area that takes the tap. */
 const TickBox = ({ touch, children }: { touch: boolean; children: React.ReactNode }) => (touch ? <label className="tick-tap">{children}</label> : <>{children}</>)
 
-export function GridBlock({ block, rows, columns, onOpen, editing }: {
+export function GridBlock({ block, rows, columns, onOpen, editing, onSearch, matching }: {
   block: Block; rows: NcRecord[]; columns: ColumnMeta[]; onOpen: (r: NcRecord) => void; editing?: EditApi
+  onSearch?: (text: string) => void   // the search text, so the whole table can be asked (the rows here are searched at once)
+  matching?: number                   // how many rows match in all, when that is more than are here
 }) {
   const c = block.config
   const s = c.style ?? {}
@@ -58,6 +61,7 @@ export function GridBlock({ block, rows, columns, onOpen, editing }: {
       setFlash(id); window.setTimeout(() => setFlash((f) => (f === id ? undefined : f)), 1200)
     } catch (e) { notify((e as Error).message, 'error') }
   }
+  useEffect(() => () => onSearch?.(''), [onSearch])   // the search box goes (an error took its place): so does what it asked
   const [page, setPage] = useState(0)
   const bulk = !!c.bulk && !!keyField
   const sel = useSelection()
@@ -67,12 +71,14 @@ export function GridBlock({ block, rows, columns, onOpen, editing }: {
     const t = q.trim().toLowerCase()
     // what the cell shows (dates with times written out) and the value itself both match
     const shows = (r: NcRecord, k: (typeof cols)[number]) => `${cellText(r[k.field])}\n${formatCell(r[k.field], k, columns.find((x) => x.title === k.field), r)}`.toLowerCase()
-    return t ? rows.filter((r) => cols.some((k) => shows(r, k).includes(t))) : rows
+    // (a phone number typed as digits finds it however it is spaced)
+    return t ? rows.filter((r) => cols.some((k) => textHas(shows(r, k), t))) : rows
   }, [rows, q, cols, columns])
   const size = s.pageSize ?? 0
   const pages = size ? Math.max(1, Math.ceil(shown.length / size)) : 1
   const pg = Math.min(page, pages - 1)
-  const visible = size ? shown.slice(pg * size, pg * size + size) : shown.slice(0, c.limit ?? 200)
+  // (with no page size every row handed in is drawn: the element's limit, and "Load more", decide how many that is)
+  const visible = size ? shown.slice(pg * size, pg * size + size) : shown
   // The value being changed with a finger. Its row is kept: a live reload that drops it must not close what someone is typing in.
   const edRow = (ed && (rows.find((r) => r[keyField!] === ed.key) ?? ed.row)) || {}
   const edCol = ed && columns.find((x) => x.title === ed.field)
@@ -295,7 +301,7 @@ export function GridBlock({ block, rows, columns, onOpen, editing }: {
 
   return (
     <div className={touch ? 'tgrid' : undefined} style={{ ...(touch ? { ['--row-h' as string]: `${ROW[s.density ?? 'normal']}px` } : {}), fontSize: s.fontSize, color: s.textColor, borderRadius: s.radius, overflow: touch ? 'clip' : 'hidden' /* clip: the bar for ticked rows can stick to the bottom of the screen */ }}>
-      {s.search && <input className="grid-search" placeholder="Search…" value={q} onChange={(e) => { setQ(e.target.value); setPage(0) }} />}
+      {s.search && <input className="grid-search" placeholder="Search…" value={q} onChange={(e) => { setQ(e.target.value); setPage(0); onSearch?.(e.target.value) }} />}
       <div className="scroll" ref={scrollRef} style={s.fillHeight ? { height: fillH, maxHeight: fillH } : { maxHeight: touch && !heightOf(block).value ? (size ? 'none' : '75vh') : heightPx(block) }}>
         <table ref={tableRef} className="grid" style={{ width: '100%' }}>
           {s.showHeader !== false && (
@@ -340,7 +346,7 @@ export function GridBlock({ block, rows, columns, onOpen, editing }: {
       {size > 0 && (
         <div className="pager">
           <button disabled={pg === 0} aria-label={touch ? 'Page before' : undefined} onClick={(e) => { e.stopPropagation(); turn(pg - 1) }}>‹</button>
-          <span>{touch ? `Page ${pg + 1} of ${pages}` : `${pg + 1} / ${pages}`} · {shown.length} rows</span>
+          <span>{touch ? `Page ${pg + 1} of ${pages}` : `${pg + 1} / ${pages}`} · {matching !== undefined && matching > shown.length ? `${shown.length.toLocaleString()} of ${matching.toLocaleString()}` : shown.length} rows</span>
           <button disabled={pg >= pages - 1} aria-label={touch ? 'Next page' : undefined} onClick={(e) => { e.stopPropagation(); turn(pg + 1) }}>›</button>
         </div>
       )}

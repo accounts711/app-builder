@@ -4,6 +4,7 @@ import { DEMO, demoColumns, demoLinked, demoRows, demoTables, demoViewFilter } f
 import { FilterCodeError, filterMatches, filtersWhere, markDateFilters } from './filter-core'
 import type { ColumnMeta, Filter, NcRecord, Sort, TableMeta, ViewMeta } from './types'
 import { parseWhere, whereFields, whereMatches } from './where'
+import type { WhereNode } from './where'
 
 export const LAYOUT_TABLE = 'app_builder_layouts'
 
@@ -133,8 +134,8 @@ export async function getColumns(tableId: string, conn?: string): Promise<Column
  * NocoDB where syntax: (Field,op,value)~and(Field2,op,value). `code` is extra filter code typed by hand
  * (any valid where text); it is added to the filters with ~and. Presets such as "today" are worked out as of now.
  */
-export function buildWhere(filters: Filter[] = [], code?: string, postgres = false): string {
-  try { return filtersWhere(filters, code, new Date(), !postgres) } catch (e) {
+export function buildWhere(filters: Filter[] = [], code?: string, postgres = false, extra?: WhereNode): string {
+  try { return filtersWhere(filters, code, new Date(), !postgres, extra) } catch (e) {
     if (e instanceof FilterCodeError) throw Object.assign(new Error(withCode(e.message, e.where)), { filter: true })
     throw e
   }
@@ -147,7 +148,7 @@ export function buildWhere(filters: Filter[] = [], code?: string, postgres = fal
  */
 async function withDates(tableId: string, opts: QueryOpts): Promise<QueryOpts> {
   // A Postgres connection reads filter code with a real grammar (server/where.mjs), so NocoDB's limits don't apply there.
-  const postgres = !DEMO && (opts.filters?.length || opts.where?.trim())
+  const postgres = !DEMO && (opts.filters?.length || opts.where?.trim() || opts.extra)
     ? await getConnections().then((cs) => cs.find((c) => (opts.conn ? c.id === opts.conn : c.isDefault && c.type !== 'n8n'))?.type === 'postgres', () => false)
     : false
   if (!opts.filters?.length) return { ...opts, postgres }
@@ -159,7 +160,7 @@ async function withDates(tableId: string, opts: QueryOpts): Promise<QueryOpts> {
 export async function countRecords(tableId: string, opts: QueryOpts = {}): Promise<number> {
   if (DEMO) return (await getRecords(tableId, 100000, opts)).length
   opts = await withDates(tableId, opts)
-  const where = buildWhere(opts.filters, opts.where, opts.postgres)
+  const where = buildWhere(opts.filters, opts.where, opts.postgres, opts.extra)
   const path = `/api/v2/tables/${tableId}/records/count?` +
     (opts.viewId ? `viewId=${encodeURIComponent(opts.viewId)}&` : '') + (where ? `where=${encodeURIComponent(where)}` : '')
   const r = await together(['count', opts.conn, path], () => req<{ count?: number }>(path, opts.conn))
@@ -170,7 +171,7 @@ export async function countRecords(tableId: string, opts: QueryOpts = {}): Promi
 function demoFilter(rows: NcRecord[], opts: QueryOpts): NcRecord[] {
   const code = opts.where?.trim() ? parseWhere(opts.where) : undefined
   const active = opts.filters ?? []
-  let out = rows.filter((r) => (!code || whereMatches(code, r)) && active.every((f) => filterMatches(r, f)))
+  let out = rows.filter((r) => (!code || whereMatches(code, r)) && active.every((f) => filterMatches(r, f)) && (!opts.extra || whereMatches(opts.extra, r)))
   const so = opts.sort
   if (so) out = [...out].sort((a, b) => (String(a[so.field]).localeCompare(String(b[so.field]), undefined, { numeric: true })) * (so.dir === 'desc' ? -1 : 1))
   return out
@@ -180,6 +181,8 @@ export interface QueryOpts {
   filters?: Filter[]; where?: string; sort?: Sort; viewId?: string; conn?: string
   /** Only these fields (fewer bytes, less work for the database); the caller includes the key field. Left out when a name holds a character the list can't carry (`,()`). */
   fields?: string[]
+  /** One more condition that must hold as well: what people chose in the filters above a list, and what they typed in its search box. */
+  extra?: WhereNode
   /** set by withDates */
   postgres?: boolean
 }
@@ -193,7 +196,7 @@ const noUpdatedAt = new Set<string>()  // tables (by connection|id) that have no
 export async function getSignature(tableId: string, opts: QueryOpts = {}): Promise<string> {
   if (DEMO) return 'demo'
   opts = await withDates(tableId, opts)
-  const where = buildWhere(opts.filters, opts.where, opts.postgres)
+  const where = buildWhere(opts.filters, opts.where, opts.postgres, opts.extra)
   const base = `/api/v2/tables/${tableId}/records?limit=1` +
     (opts.viewId ? `&viewId=${encodeURIComponent(opts.viewId)}` : '') +
     (where ? `&where=${encodeURIComponent(where)}` : '')
@@ -226,7 +229,16 @@ export async function listViews(tableId: string, conn?: string): Promise<ViewMet
   return res.list.map((v) => ({ id: v.id, title: v.title, type: v.type }))
 }
 
+/** Some rows of a table and how many rows match in all (`total`, when the database says). */
+export interface RowsPage { rows: NcRecord[]; total?: number }
+
+/** Up to `limit` matching rows. */
 export async function getRecords(tableId: string, limit = 200, opts: QueryOpts = {}): Promise<NcRecord[]> {
+  return (await getPage(tableId, limit, opts)).rows
+}
+
+/** Up to `limit` matching rows, with the number of rows that match in all: a list can then say "200 of 12,000". */
+export async function getPage(tableId: string, limit = 200, opts: QueryOpts = {}): Promise<RowsPage> {
   opts = await withDates(tableId, opts)
   if (DEMO) {
     if (opts.where?.trim()) {
@@ -235,36 +247,86 @@ export async function getRecords(tableId: string, limit = 200, opts: QueryOpts =
       if (bad) throw new Error(`Unknown field “${bad}”`)
     }
     const vf = opts.viewId ? demoViewFilter[opts.viewId] : undefined
-    return demoFilter((demoRows[tableId] ?? []).filter((r) => (vf ? vf(r) : true)), opts).slice(0, limit)
+    const all = demoFilter((demoRows[tableId] ?? []).filter((r) => (vf ? vf(r) : true)), opts)
+    return { rows: all.slice(0, limit), total: all.length }
   }
-  const where = buildWhere(opts.filters, opts.where, opts.postgres)
+  const where = buildWhere(opts.filters, opts.where, opts.postgres, opts.extra)
   const extra =
     (opts.viewId ? `&viewId=${encodeURIComponent(opts.viewId)}` : '') +
     (where ? `&where=${encodeURIComponent(where)}` : '') +
     (opts.sort?.field ? `&sort=${encodeURIComponent((opts.sort.dir === 'desc' ? '-' : '') + opts.sort.field)}` : '')
   const fields = fieldsPart(opts.fields)
+  const got = await together(['rows', opts.conn, tableId, limit, fields, extra], () => readRows(tableId, limit, fields, extra, opts.conn))
   // a list of its own for every caller (the rows in it are shared: nothing changes a loaded row in place)
-  return [...await together(['rows', opts.conn, tableId, limit, fields, extra], () => readRows(tableId, limit, fields, extra, opts.conn))]
+  return { rows: [...got.rows], total: got.total }
 }
-async function readRows(tableId: string, limit: number, fields: string, extra: string, conn?: string): Promise<NcRecord[]> {
-  const out: NcRecord[] = []
-  let offset = 0
-  const read = (page: number) => req<{ list: NcRecord[]; pageInfo?: { isLastPage?: boolean } }>(`/api/v2/tables/${tableId}/records?limit=${page}&offset=${offset}${fields}${extra}`, conn)
-  while (out.length < limit) {
-    const page = Math.min(100, limit - out.length)
-    const res = await read(page).catch((e: unknown) => {
-      // A field renamed or removed since the table's fields were read is refused by name. Read everything, as without a list,
-      // rather than lose the whole element, and look the fields up again next time.
-      if (!fields || offset || ![400, 404, 422].includes((e as { status?: number }).status ?? 0)) throw e
-      fields = ''
-      columnCache.delete((conn ?? '') + '|' + tableId)
-      return read(page)
-    })
-    out.push(...res.list)
-    if (res.pageInfo?.isLastPage || res.list.length < page) break
-    offset += page
+async function readRows(tableId: string, limit: number, fields: string, extra: string, conn?: string): Promise<RowsPage> {
+  const read = (f: string) => readPages((offset, n) => req<Page>(`/api/v2/tables/${tableId}/records?limit=${n}&offset=${offset}${f}${extra}`, conn), limit)
+  try { return await read(fields) } catch (e) {
+    // A field renamed or removed since the table's fields were read is refused by name. Read everything, as without a list,
+    // rather than lose the whole element, and look the fields up again next time.
+    if (!fields || ![400, 404, 422].includes((e as { status?: number }).status ?? 0)) throw e
+    columnCache.delete((conn ?? '') + '|' + tableId)
+    return read('')
   }
-  return out
+}
+
+type Page = { list?: NcRecord[]; pageInfo?: { totalRows?: number; isLastPage?: boolean } }
+/**
+ * Up to `cap` rows, read a page at a time. Each request asks for as many rows as a server gives at once (1,000 here; a server set
+ * lower sends fewer, and the pages after it follow what it really sent). The first answer says how many rows match; the rest are
+ * then read up to 4 requests at once. Reading stops on the last page, once the count is reached, or on an empty page.
+ */
+async function readPages(page: (offset: number, limit: number) => Promise<Page>, cap: number, o: { pageSize?: number; stopped?: () => boolean; onProgress?: (loaded: number, total?: number) => void } = {}): Promise<AllRecords> {
+  const size = Math.max(1, Math.min(1000, o.pageSize ?? 1000, cap))
+  const first = await page(0, size)
+  const firstList = first.list ?? []
+  const total = typeof first.pageInfo?.totalRows === 'number' ? first.pageInfo.totalRows : undefined
+  o.onProgress?.(firstList.length, total)
+  const lastPage = (p: Page, got: number, offset: number) => !got || !!p.pageInfo?.isLastPage || (total !== undefined && offset + got >= total)
+  if (lastPage(first, firstList.length, 0) || firstList.length >= cap) {
+    return { rows: firstList.slice(0, cap), total, truncated: total !== undefined ? total > cap : firstList.length >= cap && !lastPage(first, firstList.length, 0) }
+  }
+
+  const step = firstList.length                   // what the server really sends per page
+  const want = Math.min(cap, total ?? cap)
+  const chunks = new Map<number, NcRecord[]>([[0, firstList]])
+  let loaded = firstList.length, ended = false
+
+  if (total !== undefined) {
+    // the count is known: read the remaining pages 4 at a time
+    const offsets: number[] = []
+    for (let off = step; off < want; off += step) offsets.push(off)
+    let next = 0
+    const worker = async () => {
+      while (!o.stopped?.() && next < offsets.length) {
+        const off = offsets[next++]
+        const p = await page(off, Math.min(step, want - off))
+        const l = p.list ?? []
+        chunks.set(off, l)
+        loaded += l.length
+        o.onProgress?.(Math.min(loaded, want), total)
+      }
+    }
+    await Promise.all(Array.from({ length: Math.min(4, offsets.length) }, worker))
+  }
+  // stitch the pages together in order; a page that came back short (or an unknown count) is read on from where it stopped
+  const out: NcRecord[] = []
+  const sorted = [...chunks.keys()].sort((a, b) => a - b)
+  for (const off of sorted) {
+    if (off > out.length) break               // a gap: read on from here below
+    const l = chunks.get(off)!
+    if (off < out.length) out.push(...l.slice(out.length - off)); else out.push(...l)
+  }
+  while (!ended && out.length < want) {
+    const p = await page(out.length, Math.min(size, want - out.length))
+    const l = p.list ?? []
+    out.push(...l)
+    o.onProgress?.(Math.min(out.length, want), total)
+    if (lastPage(p, l.length, out.length - l.length)) ended = true
+  }
+  const truncated = total !== undefined ? total > cap : !ended && out.length >= cap
+  return { rows: out.slice(0, cap), total, truncated }
 }
 
 /**
@@ -330,6 +392,9 @@ export interface AllRecordsOpts {
   where?: string
   sort?: Sort
   conn?: string
+  viewId?: string
+  /** One more condition that must hold as well (see QueryOpts.extra). */
+  extra?: WhereNode
   /** The most rows read; past it the answer is `truncated`. */
   cap?: number
   /** Rows per request (at most 1000). */
@@ -354,11 +419,12 @@ async function reqAbortable<T>(path: string, conn: string | undefined, signal?: 
  */
 export async function getAllRecords(tableId: string, o: AllRecordsOpts = {}): Promise<AllRecords> {
   const cap = Math.max(1, o.cap ?? 50000)
-  const opts = await withDates(tableId, { filters: o.filters, where: o.where, sort: o.sort, conn: o.conn })
+  const opts = await withDates(tableId, { filters: o.filters, where: o.where, sort: o.sort, conn: o.conn, extra: o.extra })
   o.signal?.throwIfAborted()
   if (DEMO) {
     // no sort here (slow on big demo tables) unless the cap cuts the rows
-    let rows = demoFilter(demoRows[tableId] ?? [], { filters: opts.filters, where: opts.where })
+    const vf = o.viewId ? demoViewFilter[o.viewId] : undefined
+    let rows = demoFilter((demoRows[tableId] ?? []).filter((r) => (vf ? vf(r) : true)), { filters: opts.filters, where: opts.where, extra: opts.extra })
     const total = rows.length
     if (rows.length > cap && o.sort) {
       const f = o.sort.field, d = o.sort.dir === 'desc' ? -1 : 1
@@ -367,13 +433,12 @@ export async function getAllRecords(tableId: string, o: AllRecordsOpts = {}): Pr
     o.onProgress?.(Math.min(total, cap), total)
     return { rows: rows.slice(0, cap), total, truncated: total > cap }
   }
-  const where = buildWhere(opts.filters, opts.where, opts.postgres)
+  const where = buildWhere(opts.filters, opts.where, opts.postgres, opts.extra)
   const extra =
     fieldsPart(o.fields) +
+    (o.viewId ? `&viewId=${encodeURIComponent(o.viewId)}` : '') +
     (where ? `&where=${encodeURIComponent(where)}` : '') +
     (o.sort?.field ? `&sort=${encodeURIComponent((o.sort.dir === 'desc' ? '-' : '') + o.sort.field)}` : '')
-  type Page = { list?: NcRecord[]; pageInfo?: { totalRows?: number; isLastPage?: boolean } }
-  const size = Math.max(1, Math.min(1000, o.pageSize ?? 1000, cap))
   // one controller for every page: the caller's signal stops it, and so does the first failed page (the other pages then stop
   // too, instead of reading the rest of the table for nothing)
   const inner = new AbortController()
@@ -384,59 +449,8 @@ export async function getAllRecords(tableId: string, o: AllRecordsOpts = {}): Pr
     catch (e) { inner.abort(e); throw e }
   }
   try {
-    return await readPages()
+    return await readPages(page, cap, { pageSize: o.pageSize, stopped: () => inner.signal.aborted, onProgress: o.onProgress })
   } finally {
     o.signal?.removeEventListener('abort', onOuter)
-  }
-
-  async function readPages(): Promise<AllRecords> {
-    const first = await page(0, size)
-    const firstList = first.list ?? []
-    const total = typeof first.pageInfo?.totalRows === 'number' ? first.pageInfo.totalRows : undefined
-    o.onProgress?.(firstList.length, total)
-    const lastPage = (p: Page, got: number, offset: number) => !got || !!p.pageInfo?.isLastPage || (total !== undefined && offset + got >= total)
-    if (lastPage(first, firstList.length, 0) || firstList.length >= cap) {
-      return { rows: firstList.slice(0, cap), total, truncated: total !== undefined ? total > cap : firstList.length >= cap && !lastPage(first, firstList.length, 0) }
-    }
-
-    const step = firstList.length                   // what the server really sends per page
-    const want = Math.min(cap, total ?? cap)
-    const chunks = new Map<number, NcRecord[]>([[0, firstList]])
-    let loaded = firstList.length, ended = false
-
-    if (total !== undefined) {
-      // the count is known: read the remaining pages 4 at a time
-      const offsets: number[] = []
-      for (let off = step; off < want; off += step) offsets.push(off)
-      let next = 0
-      const worker = async () => {
-        while (!inner.signal.aborted && next < offsets.length) {
-          const off = offsets[next++]
-          const p = await page(off, Math.min(step, want - off))
-          const l = p.list ?? []
-          chunks.set(off, l)
-          loaded += l.length
-          o.onProgress?.(Math.min(loaded, want), total)
-        }
-      }
-      await Promise.all(Array.from({ length: Math.min(4, offsets.length) }, worker))
-    }
-    // stitch the pages together in order; a page that came back short (or an unknown count) is read on from where it stopped
-    const out: NcRecord[] = []
-    const sorted = [...chunks.keys()].sort((a, b) => a - b)
-    for (const off of sorted) {
-      if (off > out.length) break               // a gap: read on from here below
-      const l = chunks.get(off)!
-      if (off < out.length) out.push(...l.slice(out.length - off)); else out.push(...l)
-    }
-    while (!ended && out.length < want) {
-      const p = await page(out.length, Math.min(size, want - out.length))
-      const l = p.list ?? []
-      out.push(...l)
-      o.onProgress?.(Math.min(out.length, want), total)
-      if (lastPage(p, l.length, out.length - l.length)) ended = true
-    }
-    const truncated = total !== undefined ? total > cap : !ended && out.length >= cap
-    return { rows: out.slice(0, cap), total, truncated }
   }
 }

@@ -1,7 +1,7 @@
 import { useContext } from 'react'
 import { heightPx } from './height-core'
 import type { KeyboardEvent } from 'react'
-import { aggregate, fmt, groupRows } from './data'
+import { aggregate, chartGroups, fmt } from './data'
 import { rowsCurrency } from './supersum-dates-core'
 import type { EditApi } from './editing'
 import { GalleryBlock } from './GalleryBlock'
@@ -24,6 +24,11 @@ interface Props {
   loading?: boolean          // the first load has not finished yet (number tiles show a placeholder instead of 0)
   onDrill?: () => void       // number tiles: a click lists the rows behind the number (when no page opens instead)
   total?: number             // number tiles: the database counted the rows itself, so use this instead of counting what was loaded
+  onSearch?: (text: string) => void           // tables: what is typed in the search box, so the database can be asked too
+  matching?: number                           // lists: how many rows match in all, when that is more than are shown
+  onMore?: () => void                         // lists: read more rows of the table (there are more than were loaded)
+  moreNote?: string                           // a gallery: what the cards on screen are part of, in words
+  laneTotals?: Record<string, number>         // boards: each lane's count in the whole table, when only part of it is loaded
 }
 
 const CALLOUT_ICON = { info: 'ℹ️', warning: '⚠️', success: '✅' }
@@ -76,7 +81,7 @@ function NumberTile({ block, rows, loading, total, onDrill }: { block: Block; ro
   )
 }
 
-export function BlockView({ block, rows, columns, onOpen, editing, loading, total, onDrill }: Props) {
+export function BlockView({ block, rows, columns, onOpen, editing, loading, total, onDrill, onSearch, matching, onMore, moreNote, laneTotals }: Props) {
   const c = block.config
   if (block.type === 'calendar' || block.type === 'supersum' || block.type === 'review' || block.type === 'form' || block.type === 'timechart' || block.type === 'summary') return null // drawn by LiveBlock (they load their own tables)
   if (block.type === 'divider') return <hr className="divider" />
@@ -94,17 +99,17 @@ export function BlockView({ block, rows, columns, onOpen, editing, loading, tota
 
   switch (block.type) {
     case 'grid':
-      return <GridBlock block={block} rows={rows} columns={columns} onOpen={onOpen} editing={editing} />
+      return <GridBlock block={block} rows={rows} columns={columns} onOpen={onOpen} editing={editing} onSearch={onSearch} matching={matching} />
     case 'kanban':
-      return <KanbanBlock block={block} rows={rows} columns={columns} onOpen={onOpen} editing={editing} />
+      return <KanbanBlock block={block} rows={rows} columns={columns} onOpen={onOpen} editing={editing} laneTotals={laneTotals} />
     case 'gallery':
-      return <GalleryBlock block={block} rows={rows} columns={columns} onOpen={onOpen} editing={editing} />
+      return <GalleryBlock block={block} rows={rows} columns={columns} onOpen={onOpen} editing={editing} matching={matching} onMore={onMore} moreNote={moreNote} />
     case 'number':
       return <NumberTile block={block} rows={rows} loading={loading} total={total} onDrill={onDrill} />
     case 'bar': {
       if (!c.groupBy) return <div className="empty">Choose a "group by" field →</div>
       const agg = c.agg ?? 'count'
-      const data = [...groupRows(rows, c.groupBy)].map(([k, rs]) => [k, aggregate(rs, agg, c.field), rowsCurrency(c.tile, agg, c.field, rs)] as const)
+      const data = chartGroups(rows, c.groupBy, columns.find((x) => x.title === c.groupBy), new Date(), c.sort?.field === c.groupBy && c.sort.dir === 'desc').map(([k, rs]) => [k, aggregate(rs, agg, c.field), rowsCurrency(c.tile, agg, c.field, rs)] as const)
       const max = Math.max(1, ...data.filter((d) => !d[2]?.mixed).map((d) => d[1]))
       const signs = new Set(data.flatMap((d) => (d[2]?.sign ? [d[2].sign] : [])))
       return (

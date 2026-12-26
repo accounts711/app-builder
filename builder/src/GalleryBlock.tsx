@@ -14,14 +14,20 @@ import './css/touch-grid.css'
  * Picture cards in a grid. With a group-by field the cards sit in collapsible sections, one per value, with a count. The picture
  * area is only drawn when a picture field is chosen, so tables without pictures do not show an empty grey box.
  */
-export function GalleryBlock({ block, rows, columns, onOpen }: {
+export function GalleryBlock({ block, rows, columns, onOpen, matching, onMore, moreNote }: {
   block: Block; rows: NcRecord[]; columns: ColumnMeta[]; onOpen: (r: NcRecord) => void; editing?: EditApi
+  matching?: number      // how many cards there are in all, when the table holds more than were read
+  onMore?: () => void    // read more of the table
+  moreNote?: string      // what the rows read are part of, in words (shown once every card read is on screen)
 }) {
   const c = block.config
   const keyField = columns.find((x) => x.pk)?.title
   const sel = useSelection()
   const [closed, setClosed] = useState<Set<string>>(() => new Set())
-  const shown = rows.slice(0, c.limit ?? 24)
+  // With no limit set, 24 cards show first and a button brings the next ones: never a silent cut.
+  const [extra, setExtra] = useState(0)
+  const step = c.limit ?? 24
+  const shown = rows.slice(0, step + extra)
   const bulk = !!c.bulk && !!keyField
   const groupCol = c.groupBy ? columns.find((x) => x.title === c.groupBy) : undefined
   const picked = bulk ? shown.filter((r) => sel.has(r[keyField!])).length : 0
@@ -67,6 +73,13 @@ export function GalleryBlock({ block, rows, columns, onOpen }: {
     <div className="board">
       {bulk && <BulkHead total={shown.length} picked={picked} onAll={() => sel.setAll(shown.map((r) => r[keyField!]))} onNone={sel.clear} />}
       {heightPx(block) ? <div className="fixed-h-scroll" style={{ height: heightPx(block) }}>{body}</div> : body}
+      {(rows.length > shown.length || (matching ?? 0) > shown.length || moreNote) && (
+        <div className="list-part" role="note">
+          <span>{rows.length <= shown.length && moreNote ? moreNote : `Showing ${shown.length.toLocaleString()} of ${Math.max(matching ?? 0, rows.length).toLocaleString()}.`}</span>
+          {/* the next cards: from the rows already read, and from the table once those are all on screen */}
+          {(rows.length > shown.length || onMore) && <button type="button" className="linkbtn" onClick={(e) => { e.stopPropagation(); if (rows.length <= shown.length + step) onMore?.(); setExtra((n) => n + step) }}>Show more</button>}
+        </div>
+      )}
       {bulk && <BulkBar block={block} rows={shown} selected={sel.set} keyField={keyField!} onClear={sel.clear} />}
     </div>
   )

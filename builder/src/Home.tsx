@@ -1,5 +1,6 @@
+import { whoKey } from './apps-memory-core'
 import { useEffect, useState } from 'react'
-import { deleteApp, loadApps, saveApp } from './api'
+import { deleteApp, loadApps, peekApps, saveApp } from './api'
 import { AccountMenu } from './Account'
 import { Popover } from './chrome'
 import { askConfirm } from './dialogs'
@@ -11,7 +12,8 @@ import { go, Link } from './router'
 import type { AppRow, TableMeta } from './types'
 
 export function Home({ role, session, onSignOut, onSwitch }: { role: Role; session: Session; onSignOut: () => void; onSwitch?: () => void }) {
-  const [apps, setApps] = useState<AppRow[]>()
+  const who = whoKey(session)
+  const [apps, setApps] = useState<AppRow[] | undefined>(() => peekApps(who)) // the list as it was last, at once; read again below
   const [err, setErr] = useState('')
   const [tables, setTables] = useState<TableMeta[]>([])
   const [demoOpen, setDemoOpen] = useState(false)
@@ -19,7 +21,7 @@ export function Home({ role, session, onSignOut, onSwitch }: { role: Role; sessi
   const [busy, setBusy] = useState(false)
   const [importing, setImporting] = useState(false)
   const [note, setNote] = useState('')
-  useEffect(() => { loadApps().then(setApps).catch((e) => setErr(String(e.message ?? e))) }, [])
+  useEffect(() => { loadApps(who).then(setApps).catch((e) => setErr(String(e.message ?? e))) }, [who])
   useEffect(() => { if (role === 'editor') listTables().then((t) => { setTables(t); setDemoTable(t[0]?.id ?? '') }).catch(() => {}) }, [role])
 
   const createDemo = async () => {
@@ -75,7 +77,7 @@ export function Home({ role, session, onSignOut, onSwitch }: { role: Role; sessi
       {note && <div className="banner">{note} <button className="linkbtn" onClick={() => setNote('')}>Dismiss</button></div>}
       {importing && (
         <ImportDialog existing={(apps ?? []).map((a) => a.layout.name)} onClose={() => setImporting(false)}
-          onDone={(made) => { setImporting(false); setNote(`Imported ${made.map((m) => `“${m.name}”`).join(', ')} as unpublished app${made.length === 1 ? '' : 's'}. Open it in Edit, check it, then publish.`); loadApps().then(setApps).catch((e) => setErr(String(e.message ?? e))) }} />
+          onDone={(made) => { setImporting(false); setNote(`Imported ${made.map((m) => `“${m.name}”`).join(', ')} as unpublished app${made.length === 1 ? '' : 's'}. Open it in Edit, check it, then publish.`); loadApps(who).then(setApps).catch((e) => setErr(String(e.message ?? e))) }} />
       )}
       {!apps && !err && <p className="hint pad">Loading…</p>}
       {apps?.length === 0 && <p className="hint pad">No apps yet.{role === 'editor' ? ' Create one with “New app”.' : ' You have no apps yet. Ask an admin to give you access.'}</p>}

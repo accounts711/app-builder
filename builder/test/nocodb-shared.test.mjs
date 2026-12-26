@@ -27,16 +27,16 @@ function fake(rows, answer) {
 const many = (n) => Array.from({ length: n }, (_, i) => ({ Id: i + 1, UpdatedAt: 'x' }))
 const P = '/nocodb/api/v2/tables/t/records'
 
-test('without fields the requests are as they always were', async () => {
+test('without fields the request carries only what was asked; the rows come in one request, not a hundred at a time', async () => {
   const log = fake(() => many(150))
   await N.getRecords('t', 200, { viewId: 'v', sort: { field: 'Item', dir: 'desc' } })
-  assert.deepEqual(log, [`${P}?limit=100&offset=0&viewId=v&sort=-Item`, `${P}?limit=100&offset=100&viewId=v&sort=-Item`])
+  assert.deepEqual(log, [`${P}?limit=200&offset=0&viewId=v&sort=-Item`])
 })
 
 test('fields are sent on every page, unless a name can’t be carried', async () => {
   const log = fake(() => many(150))
   await N.getRecords('t', 200, { fields: ['Id', 'Item'] })
-  assert.deepEqual(log, [`${P}?limit=100&offset=0&fields=Id,Item`, `${P}?limit=100&offset=100&fields=Id,Item`])
+  assert.deepEqual(log, [`${P}?limit=200&offset=0&fields=Id,Item`])
   for (const bad of ['Size, cm', 'Size (cm)']) {
     log.length = 0
     await N.getRecords('t', 10, { fields: ['Id', bad] })
@@ -64,7 +64,7 @@ test('a refused list of fields (one was renamed) is read again without it, and t
 test('elements asking for the same rows together share one series; each gets a list of its own', async () => {
   const log = fake(() => many(150))
   const [a, b, c] = await Promise.all([N.getRecords('t', 200), N.getRecords('t', 200), N.getRecords('t', 200, { fields: ['Id'] })])
-  assert.equal(log.length, 4)   // two pages each for the two different requests
+  assert.equal(log.length, 2)   // one request each for the two different questions
   a.length = 0
   assert.equal(b.length, 150)
   assert.equal(c.length, 150)
@@ -134,4 +134,40 @@ test('fullRow asks for the record itself when its key can’t be written in filt
   const log = fake(() => [], (u) => (/\/records\/./.test(u.pathname) ? Response.json({ Id: 'a~or(b' }) : undefined))
   assert.deepEqual(await N.fullRow('t', 'Id', 'a~or(b'), { Id: 'a~or(b' })
   assert.ok(log.at(-1).endsWith('/records/a~or(b'))
+})
+
+test('a server that gives 100 rows at a time is read on from what it really sent, in order, and the total comes along', async () => {
+  const all = many(350)
+  const log = []
+  globalThis.fetch = async (url) => {
+    const u = new URL('http://x' + url)
+    log.push(decodeURIComponent(u.pathname + u.search))
+    const limit = Math.min(100, +u.searchParams.get('limit')), offset = +(u.searchParams.get('offset') ?? 0)
+    return Response.json({ list: all.slice(offset, offset + limit), pageInfo: { totalRows: all.length, isLastPage: offset + limit >= all.length } })
+  }
+  const page = await N.getPage('capped', 1000)
+  assert.equal(page.total, 350)
+  assert.deepEqual(page.rows.map((r) => r.Id), all.map((r) => r.Id))
+  assert.equal(log[0], '/nocodb/api/v2/tables/capped/records?limit=1000&offset=0')
+  assert.equal(log.length, 4)
+  // a limit below the table's size stops there, and still says how many rows there are
+  const some = await N.getPage('capped', 250)
+  assert.equal(some.rows.length, 250)
+  assert.equal(some.total, 350)
+})
+
+test('a big table is read 1,000 rows a request', async () => {
+  const log = fake(() => many(2500))
+  const rows = await N.getRecords('big', 5000)
+  assert.equal(rows.length, 2500)
+  assert.deepEqual(rows.map((r) => r.Id).slice(998, 1002), [999, 1000, 1001, 1002])
+  assert.equal(log.length, 3)
+})
+
+test('one more condition (the filters people set, the search) is added to the element’s own filters', async () => {
+  const log = fake(() => many(3))
+  await N.getPage('t', 5, { filters: [{ field: 'Item', op: 'eq', value: 'Mug' }], extra: { t: 'or', kids: [{ t: 'cond', field: 'Notes', op: 'like', value: 'blue' }, { t: 'cond', field: 'Item', op: 'like', value: 'blue' }] } })
+  assert.equal(log.at(-1), `${P}?limit=5&offset=0&where=((Notes,like,blue)~or(Item,like,blue))~and(Item,eq,Mug)`)
+  await N.countRecords('t', { extra: { t: 'cond', field: 'Item', op: 'like', value: 'blue' } })
+  assert.equal(log.at(-1), `${P}/count?where=(Item,like,blue)`)
 })

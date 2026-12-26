@@ -1,10 +1,12 @@
-import { cellText } from './data'
-import { presetRange, resolveDay } from './filter-core'
+import { cellText } from './data.ts'
+import { presetRange, resolveDay } from './filter-core.ts'
+import { parseDateTime } from './format-core.ts'
+import { textHas } from './search-core.ts'
 
 /** The people's bar always called today + the next 7 days "next_week" (fixed filters use that id for the calendar week). */
 export const barPeriod = (id?: string) => (id === 'next_week' ? 'next_wk' : id ?? '')
 const periodOf = (id: string) => presetRange(barPeriod(id))
-import type { BarFilter, CondOp, ColumnMeta, NcRecord } from './types'
+import type { BarFilter, CondOp, ColumnMeta, Filter, NcRecord } from './types'
 
 /** Like Airtable, the operators on offer depend on what kind of field is being filtered. */
 export type FieldKind = 'text' | 'number' | 'select' | 'multi' | 'date' | 'checkbox' | 'attachment'
@@ -79,9 +81,15 @@ export function isActive(c: Cond, kind: FieldKind): boolean {
 const empty = (v: unknown) => v == null || v === '' || (Array.isArray(v) && v.length === 0)
 const items = (v: unknown): string[] => (Array.isArray(v) ? v.map(cellText) : cellText(v).split(',').map((x) => x.trim())).filter(Boolean)
 const day = (d: Date) => new Date(d.getFullYear(), d.getMonth(), d.getDate())
+/**
+ * The day a value falls on, here. A date and time with its zone (as the database sends them: 2026-07-01 23:30:00+00:00) is the
+ * day it is on this screen, the one the list shows, not the first ten characters (the day in UTC).
+ */
 function toDay(v: unknown): Date | undefined {
   const s = String(v ?? '').trim()
   if (!s) return undefined
+  const at = parseDateTime(s)
+  if (at) return day(at.date)
   const m = s.match(/^(\d{4})-(\d{2})-(\d{2})/)
   const d = m ? new Date(+m[1], +m[2] - 1, +m[3]) : new Date(s)
   return Number.isNaN(+d) ? undefined : day(d)
@@ -95,8 +103,8 @@ export function matches(row: NcRecord, c: Cond, kind: FieldKind): boolean {
   const vals = (c.values ?? []).map((x) => x.toLowerCase())
 
   switch (c.op) {
-    case 'contains': return txt.includes(val)
-    case 'ncontains': return !txt.includes(val)
+    case 'contains': return textHas(txt, val)   // (a phone number typed as digits finds it however it is spaced)
+    case 'ncontains': return !textHas(txt, val)
     case 'is':
       if (kind === 'date') { const a = toDay(v), b = toDay(resolveDay(c.value)); return !!a && !!b && +a === +b }
       return txt === val
@@ -133,4 +141,40 @@ export function choices(col: ColumnMeta | undefined, field: string, rows: NcReco
   const set = new Set<string>()
   for (const r of rows) for (const x of items(r[field])) set.add(x)
   return [...set].sort((a, b) => a.localeCompare(b, undefined, { numeric: true }))
+}
+
+// ---- a list's own (fixed) filters, as far as they pin one field to some values ----
+/** The values a list's fixed filters leave open for a field: `only` these, and none of `never`. (Only plain "is" / "any of" / "is not" / "none of" count.) */
+function pinned(field: string, fixed: Filter[] | undefined): { only?: Set<string>; never: Set<string> } {
+  let only: Set<string> | undefined
+  const never = new Set<string>()
+  for (const f of fixed ?? []) {
+    if (f.any || f.field !== field || f.date) continue
+    const vals = f.op === 'eq' && f.value != null && f.value !== '' ? [f.value] : f.op === 'anyof' && f.values?.length ? f.values : undefined
+    if (vals) only = new Set(only ? vals.filter((v) => only!.has(v)) : vals)
+    if (f.op === 'neq' && f.value) never.add(f.value)
+    if (f.op === 'noneof') for (const v of f.values ?? []) never.add(v)
+  }
+  return { only, never }
+}
+/** The choices worth offering in a filter: without the ones the list's own filters rule out (they could only ever give an empty list). */
+export function openChoices(options: string[], field: string, fixed: Filter[] | undefined, kind?: FieldKind): string[] {
+  if (kind === 'multi') return options   // a record with several choices can hold others beside the ones the list asks for
+  const { only, never } = pinned(field, fixed)
+  if (!only && !never.size) return options
+  const left = options.filter((o) => (!only || only.has(o)) && !never.has(o))
+  return left.length ? left : options
+}
+/**
+ * Why a filter handed over by a tile can never match a list: both pin the same field, to different values. In plain words, or
+ * undefined when they can both be true (or it can't be told).
+ */
+export function clashText(incoming: Filter | undefined, fixed: Filter[] | undefined): string | undefined {
+  if (!incoming || incoming.any || incoming.date) return undefined
+  const asks = incoming.op === 'eq' && incoming.value ? [incoming.value] : incoming.op === 'anyof' && incoming.values?.length ? incoming.values : undefined
+  if (!asks) return undefined
+  const { only, never } = pinned(incoming.field, fixed)
+  if (asks.some((v) => (!only || only.has(v)) && !never.has(v))) return undefined
+  const said = only?.size ? `only shows ${incoming.field} = ${[...only].join(' or ')}` : `never shows ${incoming.field} = ${asks.join(' or ')}`
+  return `This list ${said}, so nothing here can match ${incoming.field} = ${asks.join(' or ')}.`
 }

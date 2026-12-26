@@ -68,8 +68,9 @@ export function GroupLabel({ name, count, color, open, onToggle }: { name: strin
  * field gets a lane even when empty. With editing on for that field, cards can be dragged to another lane, which saves the value.
  * With a finger the same people get a "Move to…" button on every card, because most tablets do not start a drag by touch.
  */
-export function KanbanBlock({ block, rows, columns, onOpen, editing }: {
+export function KanbanBlock({ block, rows, columns, onOpen, editing, laneTotals }: {
   block: Block; rows: NcRecord[]; columns: ColumnMeta[]; onOpen: (r: NcRecord) => void; editing?: EditApi
+  laneTotals?: Record<string, number>   // each lane's count in the whole table, when only part of the table is loaded
 }) {
   const c = block.config
   const groupBy = c.groupBy
@@ -122,7 +123,9 @@ export function KanbanBlock({ block, rows, columns, onOpen, editing }: {
               onDrop={canDrag ? (e) => { e.preventDefault(); e.stopPropagation(); void drop(k) } : undefined}>
               <div className={'lane-h' + (sh ? ' tinted' : '')} style={sh ? { background: sh.bg, color: sh.fg } : undefined}>
                 <span className="lane-name">{k}</span>
-                <span className="lane-count" title={`${rs.length} ${rs.length === 1 ? 'record' : 'records'}`}>{rs.length}</span>
+                {(laneTotals?.[k] ?? 0) > rs.length
+                  ? <span className="lane-count" title={`${rs.length.toLocaleString()} of this lane’s ${laneTotals![k].toLocaleString()} records are loaded`}>{rs.length.toLocaleString()} of {laneTotals![k].toLocaleString()}</span>
+                  : <span className="lane-count" title={`${rs.length} ${rs.length === 1 ? 'record' : 'records'}`}>{rs.length}</span>}
               </div>
               {rs.map((r, i) => {
                 const key = keyField ? r[keyField] : i

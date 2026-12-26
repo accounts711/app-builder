@@ -6,9 +6,12 @@ import { ConnContext, firstImage } from './attachments'
 import { ActionCtx, canEditBlock, EditCtx, makeEditApi, sourceAsBlock } from './editing'
 import type { EditApi } from './editing'
 import { startLive } from './live'
-import { getColumns, getRecords, getSignature } from './nocodb'
+import { getColumns, getPage, getSignature } from './nocodb'
+import { barNode, searchNode } from './bar-where'
+import { textHas } from './search-core'
+import type { WhereNode } from './where'
 import { RecordHistory } from './RecordHistory'
-import { applyBar, emptyBar, FilterBar } from './FilterBar'
+import { applyBar, emptyBar, FilterBar, liveConds } from './FilterBar'
 import type { BarState } from './FilterBar'
 import type { HistoryCtx } from './RecordHistory'
 import { RecordButtons, RecordSheet, RecordView, resolveRecord, saidValue, useTopKeys } from './RecordView'
@@ -20,7 +23,16 @@ import { OverCtx, useTouch, useUpright } from './touch'
 import type { Block, ColumnMeta, NcRecord, PopupView, ReviewSource } from './types'
 import { saved, savedText } from './undo'
 
-interface Loaded { rows: NcRecord[]; cols: ColumnMeta[]; err?: string; from?: number /* when its reading began */ }
+interface Loaded {
+  rows: NcRecord[]; cols: ColumnMeta[]; err?: string; from?: number /* when its reading began */
+  // how many records the table has (`total`) and how many of them were read (`read`); with a search or filters: how many match
+  // (`found`) and how many of those were read (`foundRead`); `local` = the database could not be asked, so only the records read were looked through
+  total?: number; read?: number; found?: number; foundRead?: number; local?: boolean
+  about?: boolean   // the database was asked a little more than the search and filters mean, so `found` is only "about"
+  asked?: string    // the search and filters this answers
+}
+/** The most records of one table a review reads, however often "Load more" is pressed. */
+const MOST = 10000
 interface Item {
   key: string
   src: ReviewSource
@@ -57,6 +69,18 @@ export function ReviewBlock({ block, popupViews }: { block: Block; popupViews: P
   const [histOpen, setHistOpenRaw] = useState(() => { try { return localStorage.getItem('rv-history') === '1' } catch { return false } }) // remembered on this device
   const setHistOpen = (v: boolean) => { setHistOpenRaw(v); try { localStorage.setItem('rv-history', v ? '1' : '0') } catch { /* ignore */ } }
   const [synced, setSynced] = useState<Date>()
+  // The search and the filters are asked of the database too, a moment after the last change: a review only reads the newest
+  // few hundred records of each table, and what someone is looking for is often older than that.
+  const [asking, setAsking] = useState<{ bar: BarState; query: string }>({ bar: emptyBar, query: '' })
+  useEffect(() => { const t = window.setTimeout(() => setAsking({ bar, query }), 300); return () => window.clearTimeout(t) }, [bar, query])
+  const [more, setMore] = useState(0)   // "Load more" was pressed this many times
+  const askKey = JSON.stringify([asking.bar, asking.query.trim()])
+  useEffect(() => { setMore(0) }, [askKey])
+  // (the filters people can change, as the builder set them up: a change there is a new question too)
+  const barKey = JSON.stringify([block.config.filterBar, block.config.filterMatch, block.config.filterMatchLocked])
+  const now = useRef({ asking, more, sources, config: block.config, askKey })
+  now.current = { asking, more, sources, config: block.config, askKey }
+  const turn = useRef<Record<string, number>>({})   // only the last answer asked for counts
   const listRef = useRef<HTMLDivElement>(null)
   const sec = block.config.refreshSec
   const ctx = useContext(EditCtx)
@@ -91,21 +115,50 @@ export function ReviewBlock({ block, popupViews }: { block: Block; popupViews: P
 
   const loadOne = useCallback(async (s: ReviewSource) => {
     const from = Date.now()
+    const n = (turn.current[s.id] = (turn.current[s.id] ?? 0) + 1), mine = () => turn.current[s.id] === n
+    const { asking, more, sources: every, config, askKey: asked } = now.current
+    const limit = Math.min(MOST, clampLimit(s.limit) * (1 + more))
+    const q = { viewId: s.viewId, filters: s.filters, sort: s.sort, conn: s.connectionId }
     try {
-      const [cols, rows] = await Promise.all([
-        getColumns(s.tableId!, s.connectionId),
-        getRecords(s.tableId!, clampLimit(s.limit), { viewId: s.viewId, filters: s.filters, sort: s.sort, conn: s.connectionId }),
-      ])
-      setData((d) => ({ ...d, [s.id]: { rows, cols, from } }))
+      const cols = await getColumns(s.tableId!, s.connectionId)
+      // The filters stand for the same thing in every table of the review (see mergeColumns), so they are read against all of them.
+      const merged = mergeColumns(await Promise.all(every.map((x) => (x.id === s.id ? cols : getColumns(x.tableId!, x.connectionId).catch(() => [] as ColumnMeta[])))))
+      const { live, any } = liveConds(config, asking.bar, merged)
+      const fromBar = live.length ? barNode(live, any, cols) : {}
+      const text = asking.query.trim()
+      const wanted = live.length > 0 || !!text
+      const tries: WhereNode[] = []
+      for (const safe of [false, true]) {
+        const kids = [fromBar.node, text ? searchNode(text, cols, safe) : undefined].filter((x): x is WhereNode => !!x)
+        if (!kids.length || (text && kids.length < (fromBar.node ? 2 : 1))) continue
+        const node: WhereNode = kids.length === 1 ? kids[0] : { t: 'and', kids }
+        if (!tries.some((t) => JSON.stringify(t) === JSON.stringify(node))) tries.push(node)
+      }
+      const narrowed = async () => {
+        if (fromBar.none) return { rows: [] as NcRecord[], total: 0 }   // a filter on a field this table does not have: none of its records pass
+        for (const node of tries) {
+          try { return await getPage(s.tableId!, limit, { ...q, extra: node }) } catch (e) { if ([401, 403].includes((e as { status?: number }).status ?? 0)) throw e }
+        }
+        return undefined
+      }
+      const [base, found] = await Promise.all([getPage(s.tableId!, limit, q), wanted ? narrowed() : undefined])
+      // the records that match come first; the ones read anyway follow, so nothing that was listed before is lost
+      // (told apart by their key, or by everything in them when the table has none)
+      const pks = cols.filter((c) => c.pk).map((c) => c.title)
+      const id = (r: NcRecord) => (pks.some((k) => r[k] != null) ? JSON.stringify(pks.map((k) => r[k])) : JSON.stringify(r))
+      const seen = found ? new Set(found.rows.map(id)) : undefined
+      const rows = found ? [...found.rows, ...base.rows.filter((r) => !seen!.has(id(r)))] : base.rows
+      if (mine()) setData((d) => ({ ...d, [s.id]: { rows, cols, from, asked, total: base.total, read: base.rows.length, found: found?.total, foundRead: found?.rows.length, about: !!fromBar.wide || !!text, local: wanted && !found } }))
     } catch (e) {
-      setData((d) => ({ ...d, [s.id]: { rows: [], cols: [], from, err: String((e as Error).message ?? e) } }))
+      if (mine()) setData((d) => ({ ...d, [s.id]: { rows: [], cols: [], from, asked, err: String((e as Error).message ?? e) } }))
     }
-    setSynced(new Date())
+    if (mine()) setSynced(new Date())
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [])
 
   useEffect(() => { sources.forEach((s) => { void loadOne(s) }) },
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [keyAll, loadOne])
+    [keyAll, askKey, barKey, more, loadOne])
 
   // Live updates: the server tells us when a table changes (or we check every `refreshSec` seconds); only that table is reloaded.
   useEffect(() => startLive(
@@ -146,8 +199,27 @@ export function ReviewBlock({ block, popupViews }: { block: Block; popupViews: P
     if (hidden.has(it.src.id)) return false
     if (passing && !passing.has(it.row)) return false
     if (!q) return true
-    return it.title.toLowerCase().includes(q) || searchText(it.row).includes(q)
+    return textHas(it.title.toLowerCase(), q) || textHas(searchText(it.row), q)   // (a phone number typed as digits finds it however it is spaced)
   }), [all, hidden, q, passing])
+
+  // What the list is part of: said under it, with a button to read more, so 1,000 bookings never pass for all of them.
+  const narrowing = !!q || !!passing || liveConds(block.config, bar, barCols).live.length > 0
+  // (true from the first key typed until every table has answered that very question)
+  const searching = narrowing && (asking.bar !== bar || asking.query !== query || sources.some((s) => !hidden.has(s.id) && !!data[s.id] && data[s.id].asked !== askKey))
+  const rest = useMemo(() => {
+    let left = 0, unsearched = 0, canMore = false, about = false
+    for (const s of sources) {
+      const d = data[s.id]
+      if (!d || d.err || hidden.has(s.id)) continue
+      const all = narrowing && !d.local ? d.found : d.total, got = narrowing && !d.local ? d.foundRead : d.read
+      if (all === undefined || got === undefined || all <= got) continue
+      if (narrowing && d.local) unsearched += all - got; else { left += all - got; if (narrowing && d.about) about = true }
+      if (got < MOST) canMore = true
+    }
+    const n = (x: number) => x.toLocaleString()
+    if (unsearched) return { text: `${n(unsearched)} older record${unsearched === 1 ? ' was' : 's were'} not looked through.`, more: canMore }
+    return left ? { text: `${about ? 'About ' : ''}${n(left)} more ${narrowing ? (about ? 'that may match' : 'that match') : `record${left === 1 ? '' : 's'}`} not ${about ? 'looked through' : 'listed'} yet.`, more: canMore } : undefined
+  }, [sources, data, hidden, narrowing])
 
   // Keep a valid record selected: the first one in the list when nothing (or something that is no longer listed) is chosen.
   // When the chosen record leaves the list (an edit made it fail a filter, say), the one that took its place is chosen, not the top.
@@ -288,8 +360,14 @@ export function ReviewBlock({ block, popupViews }: { block: Block; popupViews: P
               </div>
             )
           })}
-          {items.length === 0 && <div className="empty">{sources.some((s) => s.tableId && !data[s.id]) ? 'Loading…' : q && passing ? 'No records match your search and filters.' : q ? 'No records match your search.' : passing ? 'No records match these filters.' : 'No records.'}</div>}
+          {items.length === 0 && <div className="empty">{sources.some((s) => s.tableId && !data[s.id]) ? 'Loading…' : searching ? 'Looking through every record…' : q && passing ? 'No records match your search and filters.' : q ? 'No records match your search.' : passing ? 'No records match these filters.' : 'No records.'}</div>}
         </div>
+        {(searching || rest) && (
+          <div className="list-part rv-part" role="note">
+            <span>{searching ? 'Looking through every record…' : rest!.text}</span>
+            {!searching && rest!.more && <button type="button" className="linkbtn" onClick={() => setMore((m) => m + 1)}>Load more</button>}
+          </div>
+        )}
         <div className="rv-foot">
           {items.length} record{items.length === 1 ? '' : 's'}
           {sec !== 0 && errors.length === 0 && <span className="live" title={`Live: ${sec === undefined ? 'updates as soon as the database changes' : `checks every ${sec}s`}${synced ? ` · last loaded ${synced.toLocaleTimeString()}` : ''}`}> ●</span>}

@@ -24,18 +24,22 @@ import { DateRangeCtx, useToday } from './daterange-ctx'
 import { daysOf, FILTERED_TYPES, rowsOfDays, scopeFilters, widerFilters } from './datescope-core'
 import { ActionCtx, canEditBlock, EditCtx, makeEditApi } from './editing'
 import type { EditApi } from './editing'
-import { applyBar, emptyBar, FilterBar } from './FilterBar'
+import { applyBar, emptyBar, FilterBar, liveConds } from './FilterBar'
+import { barNode, searchNode } from './bar-where'
+import { clashText } from './filters'
+import { wideFields, wideFieldsKey } from './wide-core'
 import type { BarState } from './FilterBar'
 import type { HistoryCtx } from './RecordHistory'
 import { RecordSheet, RecordView, resolveRecord, saidValue } from './RecordView'
 import { RelatedEditCtx } from './RelatedRecords'
 import { startLive } from './live'
-import { groupRows } from './data'
+import { groupRows, resolveColumns } from './data'
 import { rowsWarning } from './supersum-dates-core'
 import { filterMatches } from './filter-core'
 import { NavCtx } from './navctx'
 import { EVERY_FIELD, gridFields, gridFieldsKey, isSlim, markSlim, waitingRow, wholeRow } from './grid-fields'
-import { countRecords, fullRow, getColumns, getRecords, getSignature, getTableTitle } from './nocodb'
+import { countRecords, fullRow, getAllRecords, getColumns, getPage, getSignature, getTableTitle } from './nocodb'
+import type { WhereNode } from './where'
 import { TimelineBlock } from './TimelineBlock'
 import { isKnownBlockType, OP_LABELS } from './types'
 import type { Block, ColumnMeta, Filter, NcRecord, PopupView } from './types'
@@ -193,6 +197,17 @@ function KnownLiveBlock({ block, pageName, popupViews, edit, onRows, getRows, se
   const sideOf = (e: React.DragEvent<HTMLElement>) => { const r = e.currentTarget.getBoundingClientRect(); return sideAt(e.clientX - r.left, e.clientY - r.top, r.width, r.height) }
   useEffect(() => { if (!dropTarget) setOver(undefined) }, [dropTarget])   // a drag that ended elsewhere leaves no marker behind
   const [bar, setBar] = useState<BarState>(emptyBar)
+  const [search, setSearch] = useState('')   // what is typed in a table's search box
+  // The filters people set above the list and what they type in the search box are asked of the database too (a moment after
+  // the last change), so a record far down a big table is found. The browser keeps filtering the rows it holds, as before.
+  const [asking, setAsking] = useState<{ bar: BarState; search: string }>({ bar: emptyBar, search: '' })
+  useEffect(() => { const t = window.setTimeout(() => setAsking({ bar, search }), 300); return () => window.clearTimeout(t) }, [bar, search])
+  const [more, setMore] = useState(0)        // "Load more" was pressed this many times
+  // What the rows on screen are part of: how many rows there are in all, how many match the filters and the search, and whether
+  // the database could be asked those at all.
+  // (`foundRows` = how many of the matching rows were read)
+  const [info, setInfo] = useState<{ total?: number; baseRows?: number; found?: number; foundRows?: number; local?: boolean; all?: boolean; cap?: number }>({})
+  const [laneTotals, setLaneTotals] = useState<{ key: string; counts: Record<string, number> }>()
   const [synced, setSynced] = useState<Date>()
   // A filter handed over by a tile on another page ("open Pieces with Stage = Painted"): once the columns show this table has
   // that field, the rows are asked for again with it, so the database does the filtering (not just the 200 rows loaded).
@@ -211,10 +226,41 @@ function KnownLiveBlock({ block, pageName, popupViews, edit, onRows, getRows, se
   const sort = block.config.sort ?? (block.type === 'timeline' && block.config.timeline?.startField ? { field: block.config.timeline.startField, dir: 'desc' as const } : undefined)
   // fields a table's rows need from outside its own settings: the filter a tile hands over; all of them when a page button sends them
   const extra = [...(nav.incoming ? [nav.incoming.field] : []), ...(sent ? [EVERY_FIELD] : [])]
-  const qkey = JSON.stringify([block.connectionId, block.tableId, block.viewId, filters, sort, block.config.limit, gridFieldsKey(block, extra)])
+  // The filters in force and the search text as conditions for the database: the first try, and a second one that leaves out
+  // fields the database works out itself, for when the first is refused.
+  const narrow = useMemo(() => {
+    if (!cols.length || !['grid', 'gallery', 'kanban', 'timeline', 'number', 'bar'].includes(block.type)) return { wanted: false, about: false, none: false, tries: [] as WhereNode[], key: '' }
+    const { live, any } = liveConds(block.config, asking.bar, cols)
+    const asked = live.length ? barNode(live, any, cols) : {}
+    const fromBar = asked.node
+    const text = block.type === 'grid' && block.config.style?.search ? asking.search.trim() : ''
+    const shownCols = text ? resolveColumns(block.config, cols).flatMap((k) => { const c = cols.find((x) => x.title === k.field); return c ? [c] : [] }) : []
+    const tries: WhereNode[] = []
+    for (const safe of [false, true]) {
+      const kids = [fromBar, text ? searchNode(text, shownCols, safe) : undefined].filter((x): x is WhereNode => !!x)
+      // (when the search can't be asked at all, the filters alone would find rows the search then hides: not asked either)
+      if (!kids.length || (text && kids.length < (fromBar ? 2 : 1))) continue
+      const node: WhereNode = kids.length === 1 ? kids[0] : { t: 'and', kids }
+      if (!tries.some((t) => JSON.stringify(t) === JSON.stringify(node))) tries.push(node)
+    }
+    // (the same key as before the fields were known when nothing is asked, so a page that opens reads its rows once)
+    // (`none`: a filter on a field the table does not have, which no row passes)
+    return { wanted: live.length > 0 || !!text, about: !!asked.wide || !!text, none: !!asked.none, tries, key: live.length > 0 || text ? JSON.stringify([tries[0] ?? null, live.length > 0, text, !!asked.none]) : '' }
+  }, [cols, block.type, block.config, asking])
+  const narrowKey = narrow.key
+  useEffect(() => { setMore(0) }, [narrowKey])
+  const baseLimit = block.config.limit ?? 200
+  const limit = Math.min(Math.max(baseLimit, 5000), baseLimit * (1 + more))
+  // A bar chart, and a tile that adds up or averages, are worked out from every row (only the fields they use), unless the
+  // element has a row limit of its own. So is a tile that counts while filters above it are in force (the database counts the
+  // unfiltered ones itself). Not when a page button sends this element's rows: those are read whole.
+  const countTile = block.type === 'number' && (block.config.agg ?? 'count') === 'count'
+  const everyRow = (block.type === 'bar' || (block.type === 'number' && (!countTile || narrow.wanted))) && block.config.limit == null && !sent
+  const wideExtra = [...(nav.incoming ? [nav.incoming.field] : []), ...(scope?.field ? [scope.field] : [])]
+  // (every row is filtered here, so a change of filter is no new question; a change of the fields it needs is)
+  const qkey = JSON.stringify([block.connectionId, block.tableId, block.viewId, filters, sort, limit, everyRow ? wideFieldsKey(block, wideExtra) : false, gridFieldsKey(block, extra), everyRow ? '' : narrowKey])
   const sec = block.config.refreshSec   // undefined = follow the database connection's rate (instant)
   const q = { viewId: block.viewId, filters, sort, conn: block.connectionId }
-  const countTile = block.type === 'number' && (block.config.agg ?? 'count') === 'count'
 
   // Answers can land out of order when the dates are changed quickly: only the ones for the current question count, and among
   // those never an older one over a newer one.
@@ -229,29 +275,79 @@ function KnownLiveBlock({ block, pageName, popupViews, edit, onRows, getRows, se
     const n = ++asked.current.n
     const mine = () => asked.current.key === qkey && n > asked.current.landed
     const landed = () => { asked.current.landed = n; setLoading(false) }
-    const limit = block.config.limit ?? 200
     let cut = false   // the days were cut here, at midnight here (see rowsOfDays)
-    const read = (fields?: string[]) => {
-      const ask = (filters?: Filter[]) => getRecords(tableId, limit, { ...q, filters, ...(fields ? { fields } : {}) })
-      return days ? rowsOfDays(ask, filters ?? [], days, limit).then((r) => { cut = r.cut; return r.rows }) : ask(filters)
+    const EVERY = 100000
+    /** The rows asked for, and how many match in all. `node`: also the filters people set and the search (see `narrow`). */
+    const read = async (fields?: string[], node?: WhereNode, all = false) => {
+      let total: number | undefined
+      const ask = async (filters?: Filter[]) => {
+        const opts = { ...q, filters, ...(fields ? { fields } : {}), ...(node ? { extra: node } : {}) }
+        const got = all ? await getAllRecords(tableId, { ...opts, cap: EVERY }) : await getPage(tableId, limit, opts)
+        total = got.total
+        return got.rows
+      }
+      const r = days ? await rowsOfDays(ask, filters ?? [], days, all ? EVERY : limit) : { rows: await ask(filters), cut: false }
+      cut ||= r.cut
+      return { rows: r.rows, total: r.cut ? undefined : total }   // (cut here: the database's count is of other days)
     }
     const columns = getColumns(tableId, block.connectionId)
+    const rowsOf = async () => {
+      const c = await columns
+      // a table element asks only for the fields it uses (known once the table's fields are); so does a chart of every row
+      const fields = block.type === 'grid' ? gridFields(block, c, extra) : everyRow ? wideFields(block, c, wideExtra) : undefined
+      if (everyRow) { const got = await read(fields, undefined, true); return { rows: got.rows, total: got.total, all: true, cap: EVERY } }
+      // The filters and the search: asked of the database, first with every field and then without the worked-out ones. When
+      // neither can be asked, the rows loaded are filtered here as they always were (and the list says so).
+      const narrowed = async () => {
+        if (narrow.none) return { rows: [] as NcRecord[], total: 0 }
+        for (const node of narrow.tries) {
+          try { return await read(fields, node) } catch (e) { if ([401, 403].includes((e as { status?: number }).status ?? 0)) throw e }
+        }
+        return undefined
+      }
+      const [base, found] = await Promise.all([read(fields), narrow.wanted ? narrowed() : undefined])
+      // the rows that match come first; the rows loaded anyway follow, so nothing that showed before is lost
+      // (told apart by their key, or by everything in them when the table has none: both reads ask for the same fields)
+      const pks = c.filter((x) => x.pk).map((x) => x.title)
+      const id = (r: NcRecord) => (pks.some((k) => r[k] != null) ? JSON.stringify(pks.map((k) => r[k])) : JSON.stringify(r))
+      const seen = found ? new Set(found.rows.map(id)) : undefined
+      const list = found ? [...found.rows, ...base.rows.filter((r) => !seen!.has(id(r)))] : base.rows
+      return { rows: block.type === 'grid' ? markSlim(list, fields) : list, total: base.total, baseRows: base.rows.length, found: found?.total, foundRows: found?.rows.length, local: narrow.wanted && !found }
+    }
     Promise.all([
       columns,
-      // a table element asks only for the fields it uses (known once the table's fields are)
-      block.type === 'grid'
-        ? columns.then((c) => { const fields = gridFields(block, c, extra); return read(fields).then((r) => markSlim(r, fields)) })
-        : read(),
+      rowsOf(),
       countTile ? countRecords(tableId, q).catch(() => undefined) : Promise.resolve(undefined), // no count route (old NocoDB, Postgres without it): the rows are counted instead
     ])
-      .then(([c, r, count]) => { if (!mine()) return; landed(); setCols(c); setRows(r); if (follow.current) refreshOpen(c, r); setRowsKey(qkey); setTotal(cut ? undefined : count); setErr(''); setSynced(new Date()) })
+      .then(([c, got, count]) => { if (!mine()) return; landed(); const r = got.rows; setCols(c); setRows(r); { const { rows: _rows, ...about } = got; setInfo(cut ? {} : about) } if (follow.current) refreshOpen(c, r); setRowsKey(qkey); setTotal(cut ? undefined : count); setErr(''); setSynced(new Date()) })
       .catch(async (e) => { const title = await getTableTitle(tableId, block.connectionId).catch(() => undefined); if (!mine()) return; landed(); setErr(friendlyError(e, block, title)); 
         // rows of other dates are not these ('-' = they answer no question at all, also not the one asked before)
-        if (dated && heldKey.current !== qkey) { setRows([]); setTotal(undefined); setRowsKey('-') } })
+        if (dated && heldKey.current !== qkey) { setRows([]); setTotal(undefined); setInfo({}); setRowsKey('-') } })
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [qkey, countTile])
   useEffect(() => { asked.current.key = qkey; load() }, [load])   // eslint-disable-line react-hooks/exhaustive-deps
   const updating = !!dated && !err && !!rowsKey && rowsKey !== qkey   // new dates: what was there stays, faded, until the new rows land
+  const looking = narrow.wanted && !err && (rowsKey !== qkey || (!everyRow && (asking.bar !== bar || asking.search !== search)))   // the database is being asked the filters / the search
+
+  // A board whose table has more rows than were loaded: each lane's own count comes from the database, so "Ready" reads
+  // 40 of 300 instead of passing 40 off as all of them. (Only for a choice field: its lanes are known.)
+  const laneField = block.type === 'kanban' ? block.config.groupBy : undefined
+  const laneOptions = laneField ? cols.find((c) => c.title === laneField && c.uidt === 'SingleSelect')?.options : undefined
+  // (not when the question asked is wider than the filters mean: its counts would be of other cards too)
+  const cutBoard = !!laneOptions?.length && laneOptions.length <= 40 && rowsKey === qkey && !days && !info.local && (narrow.wanted ? !narrow.about && (info.found ?? 0) > (info.foundRows ?? 0) : (info.total ?? 0) > (info.baseRows ?? rows.length))
+  const laneKey = cutBoard ? qkey : ''
+  useEffect(() => {
+    if (!laneKey || !block.tableId || !laneField || !laneOptions) { setLaneTotals(undefined); return }
+    let on = true
+    const node = narrow.tries[0]
+    const count = (f: Filter) => countRecords(block.tableId!, { ...q, filters: [...(filters ?? []), f], ...(node ? { extra: node } : {}) })
+    Promise.all([...laneOptions.map((o) => count({ field: laneField, op: 'eq', value: o })), count({ field: laneField, op: 'blank' })])
+      .then((ns) => { if (on) setLaneTotals({ key: laneKey, counts: Object.fromEntries([...laneOptions.map((o, i) => [o, ns[i]] as const), ['(empty)', ns[ns.length - 1]] as const]) }) })
+      .catch(() => { if (on) setLaneTotals(undefined) })   // no count route: the lanes show what was loaded, and the line under the board says how much that is
+    return () => { on = false }
+    // (counted again whenever the rows were read again: cards moved, by this person or a colleague)
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [laneKey, synced])
 
   // Live updates: the server tells us when the table changes (or we check every `refreshSec` seconds when the block asks for that).
   useEffect(() => {
@@ -341,6 +437,38 @@ function KnownLiveBlock({ block, pageName, popupViews, edit, onRows, getRows, se
   const drawn = useMemo(() => (drillRow && block.config.style?.rowClick === 'none' ? { ...block, config: { ...block.config, style: { ...block.config.style, rowClick: 'detail' as const } } } : block), [block, !!drillRow])   // eslint-disable-line react-hooks/exhaustive-deps
   const drillTile = drillCfg && block.type === 'number' ? () => { const w = sel ? daysOf(sel, today) : undefined; setDrill({ title: block.title || 'Rows', ...(w ? { start: w.start, end: w.end } : {}) }) } : undefined
 
+  // What the rows on screen are part of, said under the list: "200 of 12,000", with a button to load more.
+  const listed = ['grid', 'gallery', 'kanban', 'timeline'].includes(block.type)
+  const part = (() => {
+    if (err || loading || rowsKey !== qkey) return undefined
+    const n = (x: number) => x.toLocaleString()
+    const loaded = info.baseRows ?? rows.length
+    if (info.all) return info.total !== undefined && info.cap !== undefined && info.total > info.cap ? { text: `Worked out from ${n(info.cap)} of ${n(info.total)} rows.` } : undefined
+    const canMore = limit < Math.max(baseLimit, 5000)
+    if (!listed) {
+      // a chart or tile with a row limit of its own: said when it is worked out from part of the rows
+      if (block.config.limit == null || !(block.type === 'bar' || block.type === 'number') || (countTile && !narrow.wanted)) return undefined
+      if (narrow.wanted && !info.local) {
+        const found = info.found, got = info.foundRows
+        return found !== undefined && got !== undefined && found > got ? { text: `Worked out from ${n(got)} of ${narrow.about ? 'about ' : ''}${n(found)} rows that ${narrow.about ? 'may ' : ''}match (this element’s row limit).` } : undefined
+      }
+      return info.total !== undefined && info.total > loaded ? { text: `Worked out from ${n(loaded)} of ${n(info.total)} rows (this element’s row limit).` } : undefined
+    }
+    if (narrow.wanted) {
+      if (info.local) return info.total !== undefined && info.total > loaded ? { text: `Only the first ${n(loaded)} of ${n(info.total)} rows could be looked through.`, more: canMore } : undefined
+      const found = info.found, got = info.foundRows
+      if (found === undefined || got === undefined || found <= got) return undefined
+      // the count is exact only when the database was asked just what the filters mean (see bar-where.ts)
+      return narrow.about ? { text: `The first ${n(got)} of about ${n(found)} that may match were looked through.`, more: canMore, of: undefined } : { text: `Showing ${n(got)} of ${n(found)} that match.`, more: canMore, of: found }
+    }
+    return info.total !== undefined && info.total > loaded ? { text: `Showing ${n(loaded)} of ${n(info.total)}.`, more: canMore, of: info.total } : undefined
+  })()
+  const loadMore = useCallback(() => setMore((m) => m + 1), [])
+  // (a tile's own count from the database stands only while no filter above it is in force, now or a moment ago)
+  const filtering = useMemo(() => narrow.wanted || (cols.length > 0 && liveConds(block.config, bar, cols).live.length > 0), [narrow.wanted, cols, block.config, bar])
+  // A tile opened this list with a filter the list's own filters can never agree with: said in words, not just "no records".
+  const clash = incoming && !shown.length ? clashText(incoming, block.config.filters) : undefined
+
   // in the editor: a sum that takes euros and pounds together (what people see stays as it was saved)
   const adds = edit && (block.type === 'number' || block.type === 'bar') ? rowsWarning(block.config.tile, block.config.agg ?? 'count', block.config.field, block.type === 'bar' && block.config.groupBy ? [...groupRows(shown, block.config.groupBy).values()] : [shown]) : undefined
   const bare = ['text', 'divider', 'button', 'notes'].includes(block.type)
@@ -405,10 +533,19 @@ function KnownLiveBlock({ block, pageName, popupViews, edit, onRows, getRows, se
           {adds && <div className="dr-note warn">{adds}</div>}
           {edit && sel && <DateHint field={scope?.field} columns={cols} />}
           {incoming && <div className="incoming-filter" title="Filtered by the tile you clicked. Choose a page in the side bar to clear it.">Showing: {filterText(incoming)}</div>}
-          {block.config.filterBar?.length || block.config.allowFilters ? <FilterBar block={block} columns={cols} rows={rows} state={bar} onChange={setBar} /> : null}
+          {clash && <div className="dr-note warn" role="note">{clash}</div>}
+          {block.config.filterBar?.length || block.config.allowFilters ? <FilterBar block={block} columns={cols} rows={rows} state={bar} onChange={setBar} fixed={block.config.filters} /> : null}
+          {looking && <div className="dr-note" role="status">Looking through the whole table…</div>}
           {block.type === 'timeline'
             ? <TimelineBlock block={block} rows={shown} columns={cols} onOpen={setOpen} />
-            : <BlockView block={drawn} rows={shown} columns={cols} onOpen={drillRow ?? setOpen} onDrill={drillTile} editing={editing} loading={loading} total={bar.adhoc.length || Object.keys(bar.preset).length ? undefined : total} />}
+            : <BlockView block={drawn} rows={shown} columns={cols} onOpen={drillRow ?? setOpen} onDrill={drillTile} editing={editing} loading={loading} total={filtering ? undefined : total}
+                onSearch={setSearch} matching={part && 'of' in part ? part.of : undefined} onMore={part && 'more' in part && part.more && !edit ? loadMore : undefined} moreNote={part?.text} laneTotals={laneTotals?.key === qkey ? laneTotals.counts : undefined} />}
+          {part && block.type !== 'gallery' && (
+            <div className="list-part" role="note">
+              <span>{part.text}</span>
+              {'more' in part && part.more && !edit && <button type="button" className="linkbtn" onClick={(e) => { e.stopPropagation(); loadMore() }}>Load more</button>}
+            </div>
+          )}
         </>}
     </section>
     </ActionCtx.Provider>

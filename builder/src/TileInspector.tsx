@@ -1,3 +1,4 @@
+import { clashText } from './filters'
 import { useId } from 'react'
 import { HexInput } from './chrome'
 import type { Block, ColumnMeta, SSColorRule, TileConfig } from './types'
@@ -51,13 +52,20 @@ export function TileMoney({ block, columns, onChange }: { block: Block; columns:
  * A number tile's look and what a click does. Sits under the Summarise / Field controls in the inspector. `pages` are the
  * app's pages, for "when clicked, open…".
  */
-export function TileInspector({ block, columns, pages, onChange }: { block: Block; columns: ColumnMeta[]; pages: { id: string; name: string }[]; onChange: (b: Block) => void }) {
+export function TileInspector({ block, columns, pages, onChange }: { block: Block; columns: ColumnMeta[]; pages: { id: string; name: string; blocks?: Block[] }[]; onChange: (b: Block) => void }) {
   const t: TileConfig = block.config.tile ?? {}
   const set = (p: Partial<TileConfig>) => {
     const next: TileConfig = { ...t, ...p }
     for (const k of Object.keys(next) as (keyof TileConfig)[]) if (next[k] === undefined || next[k] === '') delete next[k]
     onChange({ ...block, config: { ...block.config, tile: Object.keys(next).length ? next : undefined } })
   }
+  // A list on the page this tile opens that is fixed to other values of the same field would open empty: said here, while it is being set up.
+  const target = t.goto?.filter?.value ? pages.find((p) => p.id === t.goto!.pageId) : undefined
+  const clashes = (target?.blocks ?? []).flatMap((b) => {
+    if (b.tableId !== block.tableId || (b.connectionId ?? '') !== (block.connectionId ?? '')) return []
+    const why = clashText(t.goto!.filter, b.config?.filters)
+    return why ? [`“${b.title || 'An element'}” on that page: ${why.replace(/^This list /, 'it ')}`] : []
+  })
   const rules = t.colors ?? []
   const updRule = (i: number, p: Partial<SSColorRule>) => set({ colors: rules.map((r, j) => (j === i ? { ...r, ...p } : r)) })
   const goto = t.goto
@@ -123,6 +131,7 @@ export function TileInspector({ block, columns, pages, onChange }: { block: Bloc
               </label>
               {goto.filter?.field && <label>is<input value={goto.filter.value ?? ''} placeholder="this value" onChange={(e) => setGoto({ value: e.target.value })} /></label>}
               <small className="hint">The filter is applied to the elements on that page whose table has that field.</small>
+              {clashes.map((c) => <small key={c} className="hint warn" role="alert">⚠ {c}</small>)}
             </>
           )}
         </fieldset>

@@ -1,5 +1,5 @@
 import { currencyCode, currencySign } from './currency-core.ts'
-import { filterMatches } from './filter-core.ts'
+import { filterMatches, objectText } from './filter-core.ts'
 import { displayDateTime, parseDateTime } from './format-core.ts'
 import { MON, WDS } from './timechart-core.ts'
 import type { Agg, ColumnMeta, CondRule, DateLook, GridColumn, NcRecord } from './types'
@@ -14,10 +14,7 @@ export function resolveColumns(c: { columns?: GridColumn[]; fields?: string[] },
 export function cellText(v: unknown): string {
   if (v == null) return ''
   if (Array.isArray(v)) return v.map(cellText).join(', ')
-  if (typeof v === 'object') {
-    const o = v as Record<string, unknown>
-    return String(o.title ?? o.name ?? o.Title ?? JSON.stringify(v))
-  }
+  if (typeof v === 'object') return objectText(v as Record<string, unknown>)   // a linked record reads as its name
   return String(v)
 }
 
@@ -38,8 +35,9 @@ export function aggregate(rows: NcRecord[], agg: Agg, field?: string): number {
   switch (agg) {
     case 'sum': return nums.reduce((a, b) => a + b, 0)
     case 'avg': return nums.reduce((a, b) => a + b, 0) / nums.length
-    case 'min': return Math.min(...nums)
-    case 'max': return Math.max(...nums)
+    // (not Math.min(...nums): a chart of every row can hold more numbers than a call takes arguments)
+    case 'min': return nums.reduce((a, b) => (b < a ? b : a))
+    case 'max': return nums.reduce((a, b) => (b > a ? b : a))
   }
 }
 
@@ -75,6 +73,25 @@ export function dateLookText(v: unknown, look: DateLook, col?: Pick<ColumnMeta, 
   if (!d) return cellText(v)
   if (look === 'week') d = new Date(d.getFullYear(), d.getMonth(), d.getDate() - ((d.getDay() + 6) % 7))
   return `${look === 'week' ? 'w/c' : WDS[d.getDay()]} ${d.getDate()} ${MON[d.getMonth()]}${d.getFullYear() === now.getFullYear() ? '' : ' ' + d.getFullYear()}`
+}
+
+/**
+ * The rows of a bar chart in groups, one bar each. A date field makes one bar per day, in date order (a date with a time would
+ * otherwise make a bar for every second; `newestFirst` when the element is sorted that way); every other field groups by its
+ * value, in the order the values come.
+ */
+export function chartGroups(rows: NcRecord[], field: string, col?: Pick<ColumnMeta, 'uidt'>, now = new Date(), newestFirst = false): [string, NcRecord[]][] {
+  if (!col || !['Date', 'DateTime', 'CreatedTime', 'LastModifiedTime'].includes(col.uidt)) return [...groupRows(rows, field)]
+  const by = new Map<number, NcRecord[]>(), rest: NcRecord[] = []
+  for (const r of rows) {
+    const d = dayOf(r[field], col)
+    if (!d) { rest.push(r); continue }
+    const list = by.get(+d)
+    if (list) list.push(r); else by.set(+d, [r])
+  }
+  const out = [...by.keys()].sort((a, b) => (newestFirst ? b - a : a - b)).map((t): [string, NcRecord[]] => [dateLookText(by.get(t)![0][field], 'day', col, now), by.get(t)!])
+  // (rows with no date, or something that isn't one, keep the bar they had)
+  return rest.length ? [...out, ...groupRows(rest, field)] : out
 }
 
 /** A value as its column shows it. `row` is only needed for money in each row's own currency. */

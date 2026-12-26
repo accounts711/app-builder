@@ -95,6 +95,8 @@ const DAY_OPS = new Set<FilterOp>(['eq', 'neq', 'lt', 'gt', 'lte', 'gte'])
 export const isDayFilter = (f: Filter) => DAY_OPS.has(f.op) && !!f.date
 
 const DATE_TYPES = new Set(['Date', 'DateTime', 'CreatedTime', 'LastModifiedTime'])
+/** Fields the database works out itself. NocoDB answers "in" on one of these with an error, so a list of choices is asked for one by one. */
+const COMPUTED_TYPES = new Set(['Formula', 'Lookup', 'Rollup'])
 /**
  * Filters (and "or" groups) on the table's date fields get `date: true`; others lose it. Filters on multiple-choice fields get
  * `multi: true` (only for this query), so "is any of" is sent the way NocoDB matches several ticked choices. Unchanged when no
@@ -104,7 +106,8 @@ export function markDateFilters(filters: Filter[] | undefined, cols: { title: st
   if (!filters?.length || !cols.length) return filters
   const dated = new Set(cols.filter((c) => DATE_TYPES.has(c.uidt ?? '')).map((c) => c.title))
   const multi = new Set(cols.filter((c) => c.uidt === 'MultiSelect').map((c) => c.title))
-  const mark = (f: Filter): Filter => f.any ? { ...f, any: f.any.map(mark) } : { ...f, date: dated.has(f.field) || undefined, multi: multi.has(f.field) || undefined }
+  const worked = new Set(cols.filter((c) => COMPUTED_TYPES.has(c.uidt ?? '')).map((c) => c.title))
+  const mark = (f: Filter): Filter => f.any ? { ...f, any: f.any.map(mark) } : { ...f, date: dated.has(f.field) || undefined, multi: multi.has(f.field) || undefined, computed: worked.has(f.field) || undefined }
   return filters.map(mark)
 }
 
@@ -205,7 +208,7 @@ export function filterNode(f: Filter, now = new Date(), nocodb = true): WhereNod
       if (!nocodb) return cond(F, 'in', vals.join(','))
       // NocoDB splits the list at commas, so a choice with a comma in it is asked for on its own. A multiple-choice field
       // needs NocoDB's "has any of" (anyof); everything else is matched exactly with "in".
-      if (vals.some((v) => v.includes(','))) return vals.length > 1 ? { t: 'or', kids: vals.map((v) => cond(F, 'eq', v)) } : cond(F, 'eq', vals[0])
+      if (f.computed || vals.some((v) => v.includes(','))) return vals.length > 1 ? { t: 'or', kids: vals.map((v) => cond(F, 'eq', v)) } : cond(F, 'eq', vals[0])
       return cond(F, f.multi ? 'anyof' : 'in', vals.join(','))
     }
     case 'noneof': {
@@ -242,8 +245,9 @@ function plainWhere(n: WhereNode): string {
  * NocoDB reads it as meant (see nocodb-where.ts), and FilterCodeError (with the code) is thrown when NocoDB can't be given
  * these filters together. `nocodb` false = a Postgres connection: the filters are written plainly and the code added as it is.
  */
-export function filtersWhere(filters: Filter[] = [], code?: string, now = new Date(), nocodb = true): string {
+export function filtersWhere(filters: Filter[] = [], code?: string, now = new Date(), nocodb = true, more?: WhereNode): string {
   const kids = filters.map((f) => filterNode(f, now, nocodb)).filter((x): x is WhereNode => !!x)
+  if (more) kids.push(more)
   const extra = code?.trim()
   if (!nocodb) {
     const built = kids.length ? plainWhere(kids.length === 1 ? kids[0] : { t: 'and', kids }) : ''
@@ -267,10 +271,26 @@ export function filtersWhere(filters: Filter[] = [], code?: string, now = new Da
 }
 export { FilterCodeError }
 
+/**
+ * An object in a cell as text. A linked record comes as its key and its display value ({ Id: 8, "Team Name": "…" }): it
+ * reads as that value. Anything else that has no title or name stays as the code it is.
+ */
+export function objectText(o: Record<string, unknown>): string {
+  const named = o.title ?? o.name ?? o.Title
+  if (named != null) return String(named)
+  const keys = Object.keys(o)
+  const idKey = keys.find((k) => /^(id|ncrecordid)$/i.test(k))
+  if (idKey && keys.length <= 4) {
+    const shown = keys.filter((k) => k !== idKey).map((k) => o[k]).find((x) => x != null && x !== '' && typeof x !== 'object')
+    if (shown !== undefined) return String(shown)
+    if (keys.length === 1) return String(o[idKey] ?? '')
+  }
+  return JSON.stringify(o)
+}
 const text = (v: unknown): string => {
   if (v == null) return ''
   if (Array.isArray(v)) return v.map(text).join(', ')
-  if (typeof v === 'object') { const o = v as Record<string, unknown>; return String(o.title ?? o.name ?? o.Title ?? JSON.stringify(v)) }
+  if (typeof v === 'object') return objectText(v as Record<string, unknown>)
   return String(v)
 }
 const isTicked = (v: unknown) => v === true || v === 1 || v === '1' || v === 'true'

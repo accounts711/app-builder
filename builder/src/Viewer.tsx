@@ -1,5 +1,6 @@
-import { useEffect, useState } from 'react'
-import { loadApps, ROLE_LABELS } from './api'
+import { useEffect, useRef, useState } from 'react'
+import { loadApps, peekApps, ROLE_LABELS } from './api'
+import { whoKey } from './apps-memory-core'
 import type { Role, Session } from './api'
 import { AppFrame } from './AppFrame'
 import { DEMO } from './demo'
@@ -13,16 +14,23 @@ import { useVisit } from './visit'
 
 /** The deployed app: coloured nav, live data, no editing chrome. */
 export function Viewer({ appId, pageId, role, user, displayName, session, onSignOut }: { appId: number; pageId?: string; role: Role; user?: string; displayName?: string; session: Session; onSignOut?: () => void }) {
-  const [app, setApp] = useState<AppRow>()
+  // The app as it was loaded last (in memory, this person only) is drawn at once; it is always read again, and replaced if it changed.
+  const who = whoKey(session)
+  const [app, setApp] = useState<AppRow | undefined>(() => peekApps(who)?.find((x) => x.rowId === appId))
+  const shown = useRef(false)
+  shown.current = !!app
   const [err, setErr] = useState('')
   const [showDraft, setShowDraft] = useState(false)
 
   useEffect(() => {
-    loadApps().then((a) => {
+    let on = true
+    loadApps(who).then((a) => {
+      if (!on) return
       const f = a.find((x) => x.rowId === appId)
-      if (f) setApp(f); else setErr('App not found.')
-    }).catch((e) => setErr(String(e.message ?? e)))
-  }, [appId])
+      if (f) { setApp(f); setErr('') } else { setApp(undefined); setErr('App not found.') } // (taken away since: the remembered one goes too)
+    }).catch((e) => { if (on && !shown.current) setErr(String(e.message ?? e)) }) // with the remembered app on screen its own elements say what is wrong
+    return () => { on = false }
+  }, [appId, who])
   useEffect(() => { if (app) document.title = app.layout.name }, [app])
 
   // Sensitive pages: the server sends them empty until the person's PIN, then the app as they see it during that visit.

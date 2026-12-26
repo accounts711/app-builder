@@ -15,7 +15,9 @@ import { heightOf } from './height-core'
 import { cellText, showText } from './data'
 import { ActionCtx, canEditBlock, EditCtx, makeEditApi, sourceAsBlock } from './editing'
 import { startLive } from './live'
-import { getColumns, getRecords, getSignature } from './nocodb'
+import { ymd } from './filter-core'
+import { isDateColumn } from './timeline-core'
+import { getColumns, getPage, getSignature } from './nocodb'
 import { RecordSheet, RecordView, resolveRecord, saidValue } from './RecordView'
 import { RelatedEditCtx } from './RelatedRecords'
 import { readDateValue } from './timechart-core'
@@ -26,7 +28,10 @@ import type { Block, CalSource, ColumnMeta, NcRecord, PopupView } from './types'
 import { saved, savedText } from './undo'
 
 type View = 'month' | 'week' | 'agenda'
-interface Loaded { rows: NcRecord[]; cols: ColumnMeta[]; err?: string }
+/** What was read of one table: `win` = the weeks it was read for; `newest` = it could only be read the old way (its newest entries, whatever the month); `total` = how many entries there are for those weeks (or in all). */
+interface Loaded { rows: NcRecord[]; cols: ColumnMeta[]; err?: string; win?: string; newest?: boolean; total?: number }
+/** The most entries of one table read for the weeks on screen. */
+const WINDOW_ROWS = 5000
 
 const usable = (s: CalSource) => !!(s.tableId && s.startField)
 /** Entries that point at a main record, with at least one of its fields chosen to be shown. */
@@ -123,26 +128,52 @@ export function CalendarBlock({ block, popupViews }: { block: Block; popupViews:
   useEffect(() => { if (tappedDay) dayList.current?.children[1]?.scrollIntoView({ block: 'nearest', behavior: matchMedia('(prefers-reduced-motion: reduce)').matches ? 'auto' : 'smooth' }) }, [tappedDay])
 
   // What identifies each source's query, so a changed setting reloads only what it must.
-  const keys = sources.map((s) => JSON.stringify([s.id, s.connectionId, s.tableId, s.viewId, s.filters, s.startField, s.limit]))
+  const keys = sources.map((s) => JSON.stringify([s.id, s.connectionId, s.tableId, s.viewId, s.filters, s.startField, s.endField, s.limit]))
   const keyAll = keys.join('|')
 
+  // The entries are read for the month on screen with two weeks either side (every week or month that can be shown while the
+  // calendar stays in that month), and read again when it moves to another month. Before, only the newest 500 entries were
+  // read, whatever the month, so an older month of a busy table looked empty.
+  const winFrom = addDays(new Date(cursor.getFullYear(), cursor.getMonth(), 1), -14)
+  const winTo = addDays(new Date(cursor.getFullYear(), cursor.getMonth() + 1, 0), 14)
+  const winKey = `${ymd(winFrom)}..${ymd(winTo)}`
+  const win = useRef({ key: winKey, from: winFrom, to: winTo })
+  win.current = { key: winKey, from: winFrom, to: winTo }
+  const turn = useRef<Record<string, number>>({})   // answers can land out of order when months are paged quickly: only the last one asked counts
+
   const loadOne = useCallback(async (s: CalSource) => {
+    const w = win.current, n = (turn.current[s.id] = (turn.current[s.id] ?? 0) + 1)
+    const mine = () => turn.current[s.id] === n
+    const q = { viewId: s.viewId, sort: { field: s.startField!, dir: 'desc' as const }, conn: s.connectionId }
     try {
-      const [cols, rows] = await Promise.all([
-        getColumns(s.tableId!, s.connectionId),
-        // newest first, so a busy table keeps the entries around today and later
-        getRecords(s.tableId!, Math.min(s.limit ?? 500, 1000), { viewId: s.viewId, filters: s.filters, sort: { field: s.startField!, dir: 'desc' }, conn: s.connectionId }),
-      ])
-      setData((d) => ({ ...d, [s.id]: { rows, cols } }))
+      const cols = await getColumns(s.tableId!, s.connectionId)
+      let got: Loaded
+      try {
+        const isDate = (f?: string) => { const c = cols.find((x) => x.title === f); return !!c && isDateColumn(c) }
+        if (!isDate(s.startField)) throw new Error('not a date field')   // can't be asked for by date: read the old way, below
+        // Entries that start in these weeks. With an end date: also the ones that started earlier and have not ended before them
+        // (a course, a term), however long ago they began.
+        const from = ymd(w.from), starts = { field: s.startField!, op: 'gte' as const, value: from, date: true }
+        const since = s.endField && isDate(s.endField) ? { field: '', op: 'eq' as const, any: [starts, { field: s.endField, op: 'gte' as const, value: from, date: true }] } : starts
+        const page = await getPage(s.tableId!, WINDOW_ROWS, { ...q, filters: [...(s.filters ?? []), since, { field: s.startField!, op: 'lte', value: ymd(w.to), date: true }] })
+        got = { rows: page.rows, cols, win: w.key, total: page.total }
+      } catch (e) {
+        if ([401, 403].includes((e as { status?: number }).status ?? 0)) throw e
+        // The start field can't be asked for by date (text, or worked out by a formula): the newest entries, as before, and the
+        // calendar says so when an older month is opened.
+        const page = await getPage(s.tableId!, Math.min(s.limit ?? 500, 1000), { ...q, filters: s.filters })
+        got = { rows: page.rows, cols, win: w.key, newest: true, total: page.total }
+      }
+      if (mine()) setData((d) => ({ ...d, [s.id]: got }))
     } catch (e) {
-      setData((d) => ({ ...d, [s.id]: { rows: [], cols: [], err: String((e as Error).message ?? e) } }))
+      if (mine()) setData((d) => ({ ...d, [s.id]: { rows: [], cols: [], win: w.key, err: String((e as Error).message ?? e) } }))
     }
-    setSynced(new Date())
+    if (mine()) setSynced(new Date())
   }, [])
 
   useEffect(() => { sources.forEach((s) => { void loadOne(s) }) },
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [keyAll, loadOne])
+    [keyAll, winKey, loadOne])
 
   // Live updates: the server tells us when a table changes (or we check every `refreshSec` seconds); only that table is reloaded.
   useEffect(() => startLive(
@@ -202,11 +233,6 @@ export function CalendarBlock({ block, popupViews }: { block: Block; popupViews:
     () => sources.flatMap((s, i) => (hidden.has(s.id) && canHide(cfg, s) ? [] : buildEntries(s, i, data[s.id]?.rows ?? [], data[s.id]?.cols ?? [], cfg?.radius))),
     [sources, data, hidden, cfg?.radius, cfg?.allowHide],
   )
-  const counts = useMemo(() => {
-    const m: Record<string, number> = {}
-    sources.forEach((s, i) => { m[s.id] = buildEntries(s, i, data[s.id]?.rows ?? [], data[s.id]?.cols ?? []).length })
-    return m
-  }, [sources, data])
   const errors = sources.filter((s) => data[s.id]?.err)
   const mainErrors = withMain.filter((s) => mains[s.id]?.err)
 
@@ -222,13 +248,27 @@ export function CalendarBlock({ block, popupViews }: { block: Block; popupViews:
     return { from: a, to: addDays(a, weeks * 7 - 1) }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [view, cursor, weekStart])
-  // A calendar moved to an older month by the page's dates may be past the oldest entry that was read: say so, or it looks like nothing happened
-  const older = useMemo(() => (!selKey ? [] : sources.flatMap((s) => {
-    const rows = data[s.id]?.rows ?? []
-    if (rows.length < Math.min(s.limit ?? 500, 1000) || (hidden.has(s.id) && canHide(cfg, s))) return []
+  // How many entries each table has on the days shown. Undefined until that table has answered for these weeks: the legend then
+  // shows "…" and not 0, which looked like "no bookings" while a slow table was still on its way.
+  const counts = useMemo(() => {
+    const m: Record<string, number | undefined> = {}
+    sources.forEach((s, i) => {
+      const d = data[s.id]
+      m[s.id] = !d || (d.win !== winKey && !d.err) ? undefined : buildEntries(s, i, d.rows, d.cols).filter((e) => +e.firstDay <= +range.to && +e.lastDay >= +range.from).length
+    })
+    return m
+  }, [sources, data, winKey, range])
+  const waiting = sources.some((s) => !(hidden.has(s.id) && canHide(cfg, s)) && counts[s.id] === undefined)
+  // Entries that are not on screen although they exist: said in words, or the days just look empty.
+  const older = useMemo(() => sources.flatMap((s) => {
+    const d = data[s.id], rows = d?.rows ?? []
+    if (!d || d.err || (hidden.has(s.id) && canHide(cfg, s))) return []
+    if (!d.newest) return d.total !== undefined && d.total > rows.length ? [`Only ${rows.length.toLocaleString()} of the ${d.total.toLocaleString()} entries of “${s.label}” around this month are loaded, so some days can look emptier than they are.`] : []
+    // read the old way: past the oldest entry that was read there is nothing to show
+    if (rows.length < Math.min(s.limit ?? 500, 1000)) return []
     const first = Math.min(...rows.map((r) => readDateValue(r[s.startField!])).filter((t) => !Number.isNaN(t)))
     return Number.isFinite(first) && first > +range.from ? [`Only the newest ${rows.length.toLocaleString()} entries of “${s.label}” are loaded, so days before ${new Date(first).toLocaleDateString(undefined, { day: 'numeric', month: 'short', year: 'numeric' })} can look empty.`] : []
-  })), [selKey, sources, data, hidden, range, cfg])
+  }), [sources, data, hidden, range, cfg])
   const byDay = useMemo(() => groupByDay(entries, range.from, range.to), [entries, range])
 
   const step = (n: number) => { setTappedDay(undefined); setCursor((c) => view === 'week' ? addDays(c, 7 * n) : new Date(c.getFullYear(), c.getMonth() + n, 1)) }
@@ -351,6 +391,7 @@ export function CalendarBlock({ block, popupViews }: { block: Block; popupViews:
         </div>
       </div>
 
+      {waiting && <div className="dr-note" role="status">Loading this month’s entries…</div>}
       {older.map((t) => <div key={t} className="dr-note warn" role="note">{t}</div>)}
 
       {cfg?.legend !== false && (
@@ -363,7 +404,7 @@ export function CalendarBlock({ block, popupViews }: { block: Block; popupViews:
               <button key={s.id} className={'cal-key' + (off ? ' off' : '')} disabled={!allowed} aria-pressed={touch && allowed ? !off : undefined}
                 onClick={() => setHidden((h) => { const n = new Set(h); if (n.has(s.id)) n.delete(s.id); else n.add(s.id); return n })}
                 title={allowed ? (off ? 'Show on the calendar' : 'Hide from the calendar') : undefined}>
-                <span className="cal-sw" style={swatch} />{s.label}<small>{counts[s.id] ?? 0}</small>
+                <span className="cal-sw" style={swatch} />{s.label}<small aria-label={counts[s.id] === undefined ? 'Loading' : undefined}>{counts[s.id] ?? '…'}</small>
               </button>
             )
           })}

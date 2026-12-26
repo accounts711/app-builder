@@ -41,7 +41,7 @@ interface Props {
   columns: ColumnMeta[]
   views: ViewMeta[]
   siblings: Block[]
-  pages: { id: string; name: string }[]
+  pages: { id: string; name: string; blocks?: Block[] }[]
   popupViews: PopupView[]
   onViewsChange: (v: PopupView[]) => void
   onChange: (b: Block) => void
