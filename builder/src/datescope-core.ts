@@ -34,9 +34,9 @@ export function asCustom(s: RangeSel, now: number): RangeSel {
 }
 
 /** Elements with one table that the page's dates filter. */
-export const FILTERED_TYPES: BlockType[] = ['grid', 'number', 'bar', 'kanban', 'gallery']
+export const FILTERED_TYPES: BlockType[] = ['grid', 'number', 'bar', 'kanban', 'gallery', 'relatedlist']
 /** Every element that can follow the page's dates. */
-export const FOLLOW_TYPES: BlockType[] = [...FILTERED_TYPES, 'calendar', 'supersum', 'timechart', 'summary']
+export const FOLLOW_TYPES: BlockType[] = [...FILTERED_TYPES, 'calendar', 'supersum', 'timechart', 'summary', 'alert']
 export const canFollow = (t: BlockType) => FOLLOW_TYPES.includes(t)
 
 /** The filters an element gets for its dates: none without dates or without a field to put them on. */
@@ -95,7 +95,7 @@ export function guessDateField(columns: ColumnMeta[]): string | undefined {
 }
 
 /** The figures of an element that has some of its own (a super sum, a summary). */
-export const figuresOf = (b: Block): SSFigure[] => (b.type === 'supersum' ? b.config?.supersum?.figures ?? [] : b.type === 'summary' ? b.config?.summary?.figures ?? [] : [])
+export const figuresOf = (b: Block): SSFigure[] => (b.type === 'supersum' ? b.config?.supersum?.figures ?? [] : b.type === 'summary' ? b.config?.summary?.figures ?? [] : b.type === 'alert' ? b.config?.alert?.figures ?? [] : [])
 /** The tables whose fields are needed to make these elements follow the page's dates: [connection, table]. */
 export function followTables(blocks: Block[]): [string | undefined, string][] {
   const out: [string | undefined, string][] = []
@@ -110,7 +110,7 @@ export function needsDateField(b: Block): boolean {
   const s = b.config?.dateScope
   if (s?.mode !== 'page') return false
   if (FILTERED_TYPES.includes(b.type)) return !!b.tableId && !s.field
-  if (b.type === 'supersum' || b.type === 'summary') return figuresOf(b).some((f) => !!f?.tableId && f.dateScope !== 'none' && !(f.dateField ?? s.field))
+  if (b.type === 'supersum' || b.type === 'summary' || b.type === 'alert') return figuresOf(b).some((f) => !!f?.tableId && f.dateScope !== 'none' && !(f.dateField ?? s.field))
   return false
 }
 /** Every element that can, switched to the page's dates. Date fields already chosen stay; a missing one is filled in when `guess` knows it. */
@@ -126,7 +126,7 @@ export function followPage(blocks: Block[], guess: (conn: string | undefined, ta
       const figs = figuresOf(b), own = figs.map((f) => f.dateField ?? (f.tableId ? guess(f.connectionId, f.tableId) : undefined))
       const same = own.every((x) => x && x === own[0]) ? own[0] : undefined   // one field for the element, or one for each figure
       if (same) return { ...b, config: { ...b.config, dateScope: { mode: 'page', field: same } } }
-      return { ...b, config: { ...b.config, dateScope: { mode: 'page' }, [b.type]: { ...b.config[b.type as 'supersum' | 'summary'], figures: figs.map((f, i) => (own[i] ? { ...f, dateField: own[i] } : f)) } } }
+      return { ...b, config: { ...b.config, dateScope: { mode: 'page' }, [b.type]: { ...b.config[b.type as 'supersum' | 'summary' | 'alert'], figures: figs.map((f, i) => (own[i] ? { ...f, dateField: own[i] } : f)) } } }
     }
     return { ...b, config: { ...b.config, dateScope: field ? { mode: 'page', field } : { mode: 'page' } } }
   })

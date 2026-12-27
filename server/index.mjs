@@ -11,9 +11,11 @@ import { Readable } from 'node:stream'
 import { createStore, pollSecondsOf } from './connections.mjs'
 import { appAsks, createVisits, hookKey, lockLayout, namesHook, pageAsks, sectionKey, viewsUsed } from './visits.mjs'
 import { createUndos, landed, sameValue, tooLong } from './undo.mjs'
+import { askedFields, createQueue, movedOn, promptProblems, promptsOf } from './prompts.mjs'
+import { blockedOf, dayOf, joinerOf, patternOf, planDay, sameTimes, splitTimes, timeKey, weekdayOf, filterFields, passes } from './times.mjs'
 import { createLive, createNocoSignature } from './live.mjs'
 import { remember } from './memo.mjs'
-import { belongsTo, findRelatedItem, linkPath, namesOnly, relatedTables } from './related.mjs'
+import { belongsTo, findRelatedItem, membersOf, pageList, linkPath, namesOnly, relatedTables } from './related.mjs'
 import * as pgdb from './pgdb.mjs'
 import { callAllowed, identityHeaders, injectShim, messagePage, normPath, portalCsp, scanHtml } from './portal.mjs'
 import { createUsers, pinProblem } from './users.mjs'
@@ -639,7 +641,7 @@ function tablesOf(apps) {
     for (const s of b.config?.calendar?.sources ?? []) if (s?.tableId) set.add(`${s.connectionId || def}|${s.tableId}`) // calendar blocks read several tables
     for (const f of b.config?.supersum?.figures ?? []) if (f?.tableId) set.add(`${f.connectionId || def}|${f.tableId}`) // super sum blocks read several tables
     for (const s of b.config?.review?.sources ?? []) if (s?.tableId) set.add(`${s.connectionId || def}|${s.tableId}`) // record review blocks read several tables
-    for (const t of [b.config?.calendar?.heat, b.config?.drill, ...(Array.isArray(b.config?.summary?.figures) ? b.config.summary.figures : [])]) if (t?.tableId) set.add(`${t.connectionId || def}|${t.tableId}`) // a heat calendar, the rows behind a number, a summary in words
+    for (const t of [b.config?.calendar?.heat, b.config?.drill, ...(Array.isArray(b.config?.summary?.figures) ? b.config.summary.figures : []), ...(b.type === 'alert' && Array.isArray(b.config?.alert?.figures) ? b.config.alert.figures : []), ...(b.type === 'times' ? [b.config?.times?.weekly, b.config?.times?.blocked] : [])]) if (t?.tableId) set.add(`${t.connectionId || def}|${t.tableId}`) // a heat calendar, the rows behind a number, a summary in words, an alert, the times editor
     for (const k of timechartTables(b, def)) set.add(k) // chart over time blocks read several tables (never the app's field map on its own)
   }
   for (const a of apps) for (const k of relatedTables(a.layout, def)) set.add(k) // tables a popup's "Related records" list reads
@@ -770,8 +772,15 @@ async function tableColumns(conn, table) {
   }))
 }
 
-/** "today" for a date field and "now" for a date-time field, as the server's clock has them. */
-const todayLocal = () => { const d = new Date(), p = (n) => String(n).padStart(2, '0'); return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}` }
+/** The studio's own time zone (STUDIO_TZ, such as Europe/Dublin), so "today" is right on a server that runs in UTC. Unset = the server's own. */
+const dayText = (() => {
+  const make = (timeZone) => new Intl.DateTimeFormat('en-CA', { timeZone, year: 'numeric', month: '2-digit', day: '2-digit' })
+  let f = make(undefined)
+  if (process.env.STUDIO_TZ?.trim()) try { f = make(process.env.STUDIO_TZ.trim()) } catch { log('error', 'STUDIO_TZ is not a time zone (try Europe/Dublin); using the server’s own') }
+  return (d) => { const p = Object.fromEntries(f.formatToParts(d).map((x) => [x.type, x.value])); return `${p.year}-${p.month}-${p.day}` }
+})()
+/** "today" for a date field and "now" for a date-time field, as the studio's clock has them. */
+const todayLocal = () => dayText(new Date())
 const nowIso = () => new Date().toISOString()
 const relativeValue = (col, v) => {
   const s = String(v ?? '').trim().toLowerCase()
@@ -910,9 +919,25 @@ function editRuleFor(block, body, where) {
     if (!src.tableId) throw fail(400, 'That table has not been chosen yet.')
     return { editable: !!src.editable, roles: src.editRoles ?? [], chosen: Array.isArray(src.editFields) ? src.editFields : [], legacyLocked: new Set(), tableId: src.tableId, connectionId: src.connectionId, label: `${block.title} · ${src.label ?? ''}`.trim(), where: 'record' }
   }
-  const chosen = where === 'popup' ? (cfg.popupEditFields ?? cfg.editFields) : cfg.editFields
+  // a related list changes only its linked rows (relatedRule), never the rows they sit under
+  const chosen = block.type === 'relatedlist' ? [] : where === 'popup' ? (cfg.popupEditFields ?? cfg.editFields) : cfg.editFields
   return { editable: !!cfg.editable, roles: cfg.editRoles ?? [], chosen, legacyLocked: new Set((cfg.columns ?? []).filter((c) => c.readOnly).map((c) => c.field)), tableId: block.tableId, connectionId: block.connectionId, label: block.title, where }
 }
+
+/** How the related-list checks follow link fields on a NocoDB connection. */
+const linkDeps = (conn) => ({
+  columns: (t) => columnsFor(conn, t),
+  linkedKeys: async (t, colId, k, pk) => {
+    const out = []
+    for (let offset = 0; out.length < 1000; offset += 100) {
+      const res = await nc(conn, `/api/v2/tables/${encodeURIComponent(t)}/links/${encodeURIComponent(colId)}/records/${encodeURIComponent(String(k))}?limit=100&offset=${offset}&fields=${encodeURIComponent(pk)}`)
+      const list = Array.isArray(res?.list) ? res.list : res && typeof res === 'object' && res[pk] !== undefined ? [res] : []
+      out.push(...list.map((x) => x?.[pk]))
+      if (!Array.isArray(res?.list) || res.pageInfo?.isLastPage || list.length < 100) break
+    }
+    return out
+  },
+})
 
 /**
  * An edit made in a popup's "Related records" list (e.g. ticking Checked In on an attendee). The people who may edit the popup
@@ -924,29 +949,148 @@ async function relatedRule(found, body, rule, conn, key) {
   if (conn.type === 'postgres') throw fail(400, 'Related records lists need a NocoDB connection.')
   const r = body.related
   if (!r || typeof r !== 'object' || r.parentKey === undefined || r.parentKey === null || r.parentKey === '' || typeof r.tableId !== 'string' || !r.tableId) throw fail(400, 'Missing record.')
-  const cfg = block.config ?? {}
-  const holder = body.sourceId !== undefined && body.sourceId !== null
-    ? ((block.type === 'review' ? cfg.review?.sources : block.type === 'calendar' ? cfg.calendar?.sources : undefined) ?? []).find((s) => s && s.id === String(body.sourceId))
-    : cfg
-  const item = findRelatedItem(layout, holder, r.itemId)
+  const item = listOf(block, layout, body.sourceId, r.itemId)
   if (!item) throw fail(404, 'That list was not found in this popup (it may have been changed or removed).')
   const chosen = Array.isArray(item.related.editFields) ? item.related.editFields.filter((f) => typeof f === 'string') : []
   if (!chosen.length) throw fail(403, 'Nothing can be changed in that list.')
-  const deps = {
-    columns: (t) => columnsFor(conn, t),
-    linkedKeys: async (t, colId, k, pk) => {
-      const out = []
-      for (let offset = 0; out.length < 1000; offset += 100) {
-        const res = await nc(conn, `/api/v2/tables/${encodeURIComponent(t)}/links/${encodeURIComponent(colId)}/records/${encodeURIComponent(String(k))}?limit=100&offset=${offset}&fields=${encodeURIComponent(pk)}`)
-        const list = Array.isArray(res?.list) ? res.list : res && typeof res === 'object' && res[pk] !== undefined ? [res] : []
-        out.push(...list.map((x) => x?.[pk]))
-        if (!Array.isArray(res?.list) || res.pageInfo?.isLastPage || list.length < 100) break
-      }
-      return out
-    },
-  }
-  if (!(await belongsTo(deps, rule.tableId, r.parentKey, item.related.paths, r.tableId, key))) throw fail(403, 'That record is not in this list.')
+  if (!(await belongsTo(linkDeps(conn), rule.tableId, r.parentKey, item.related.paths, r.tableId, key))) throw fail(403, 'That record is not in this list.')
   return { ...rule, chosen, legacyLocked: new Set(), tableId: r.tableId, label: `${rule.label} · ${item.related.title || 'related records'}`, where: 'related' }
+}
+
+/** The related list a request means: the element's own, or one in the record layout its popup uses. */
+function listOf(block, layout, sourceId, itemId) {
+  const cfg = block.config ?? {}
+  if (block.type === 'relatedlist') return itemId === 'related' ? pageList(block) : undefined
+  const holder = sourceId !== undefined && sourceId !== null
+    ? ((block.type === 'review' ? cfg.review?.sources : block.type === 'calendar' ? cfg.calendar?.sources : undefined) ?? []).find((s) => s && s.id === String(sourceId))
+    : cfg
+  return findRelatedItem(layout, holder, itemId)
+}
+
+/** Values a list's button writes, checked against the table they go to. */
+function fixedValues(cols, set, where) {
+  const out = {}
+  for (const [f, v] of Object.entries(set && typeof set === 'object' && !Array.isArray(set) ? set : {})) {
+    const col = cols.find((c) => c.name === f)
+    if (!col) throw fail(400, `The button changes “${f}”, which is not in ${where} any more.`)
+    if (col.pk || !EDITABLE_UIDT.has(col.uidt)) throw fail(400, `“${f}” cannot be changed by a button.`)
+    out[f] = coerce(col, relativeValue(col, typeof v === 'string' ? v.trim() : v ?? ''))
+  }
+  return out
+}
+/** The fields a button sets to the moment it is pressed: another moment later they no longer compare, so only "is there one" counts. */
+const momentFields = (set) => new Set(Object.entries(set && typeof set === 'object' ? set : {}).filter(([, v]) => typeof v === 'string' && ['now', 'today'].includes(v.trim().toLowerCase())).map(([f]) => f))
+const holdsValues = (row, values, moments) => Object.entries(values).every(([f, v]) => (moments?.has(f) ? brief(row?.[f] ?? '') !== '' : landed(v, row?.[f]) || String(row?.[f] ?? '').toLowerCase() === String(v ?? '').toLowerCase()))
+/** The day a date value is on, in the studio's time zone (a day by itself is that day). */
+function dayHere(v) {
+  const t = String(v ?? '').trim()
+  if (/^\d{4}-\d{2}-\d{2}$/.test(t)) return t
+  const d = new Date(t.replace(' ', 'T'))
+  return t && !Number.isNaN(+d) ? dayText(d) : undefined
+}
+async function manyRows(conn, table, keys) {
+  const out = []
+  for (let i = 0; i < keys.length; i += 6) out.push(...await Promise.all(keys.slice(i, i + 6).map((k) => nc(conn, `/api/v2/tables/${encodeURIComponent(table)}/records/${encodeURIComponent(String(k))}`).catch(recordGone))))
+  return out
+}
+
+/**
+ * POST /api/related/action: the button of a related list ("Check in"), on one row or on a whole group, or its undo. The saved
+ * list decides what is written; the page names only the rows, which must be rows the list reaches from the record they are under.
+ * `alsoUpdate` changes one matching record of a second table with each row: both are saved, or neither.
+ */
+async function runListAction(who, body) {
+  if (!['editor', 'supervisor', 'floor'].includes(who.role)) throw fail(403, 'You cannot use this button.')
+  const { appId, blockId, sourceId, itemId, rows, on } = body ?? {}
+  if (typeof on !== 'boolean' || !Array.isArray(rows) || !rows.length || rows.length > 100) throw fail(400, 'Choose between 1 and 100 rows.')
+  if (rows.some((r) => !r || typeof r.tableId !== 'string' || [r.key, r.parentKey].some((k) => k === undefined || k === null || k === '' || typeof k === 'object'))) throw fail(400, 'Missing record.')
+  const table = rows[0].tableId
+  if (rows.some((r) => r.tableId !== table)) throw fail(400, 'Those rows are in different tables.')
+  const found = await findBlock(who, Number(appId), String(blockId))
+  if (!found) throw fail(404, 'That block was not found (it may have been changed or removed).')
+  const { block, layout } = found, rule = editRuleFor(block, body, 'popup')
+  if (!rule.editable) throw fail(403, 'Editing is not turned on for this block.')
+  if (who.role !== 'editor' && !listAllows(rule.roles, who)) throw fail(403, 'You are not allowed to use this button.')
+  const conn = store.resolve('database', rule.connectionId)
+  if (!conn) throw fail(503, 'That database connection no longer exists.')
+  if (conn.type === 'postgres') throw fail(400, 'Related records lists need a NocoDB connection.')
+  if (!conn.writable) throw fail(403, 'Editing is switched off for this database connection. An admin can allow it in Settings.')
+  const item = listOf(block, layout, sourceId, itemId), act = item?.related.action
+  if (!act || typeof act !== 'object') throw fail(404, 'That button was not found (it may have been changed or removed).')
+
+  const parents = [...new Set(rows.map((r) => String(r.parentKey)))]
+  for (const p of parents) {
+    const mine = await membersOf(linkDeps(conn), rule.tableId, p, item.related.paths, table)
+    if (rows.some((r) => String(r.parentKey) === p && !mine.has(String(r.key)))) throw fail(403, 'That record is not in this list.')
+  }
+  const cols = await tableColumns(conn, table), pk = cols.find((c) => c.pk)?.name
+  if (!pk || cols.filter((c) => c.pk).length !== 1) throw fail(400, 'This table needs a single primary key column before its records can be changed.')
+  const values = fixedValues(cols, on ? act.set : act.undo, 'the table')
+  if (!Object.keys(values).length) throw fail(400, on ? 'This button does not change any field yet.' : 'This button has no undo.')
+  if (act.notBefore) for (const p of await manyRows(conn, rule.tableId, parents)) { const day = dayHere(p?.[act.notBefore]); if (day && day > todayLocal()) throw fail(409, 'That can only be done on the day itself, or after.') }
+
+  // the second table
+  const also = act.alsoUpdate && typeof act.alsoUpdate === 'object' && act.alsoUpdate.tableId ? act.alsoUpdate : undefined
+  const aCols = also ? await tableColumns(conn, also.tableId) : [], aPk = aCols.find((c) => c.pk)?.name
+  const aSet = also ? fixedValues(aCols, also.set, 'the second table') : {}, aUndo = also ? fixedValues(aCols, also.undo, 'the second table') : {}
+  const match = also ? Object.entries(also.match && typeof also.match === 'object' ? also.match : {}) : [], first = Object.keys(aSet)[0]
+  if (also && (!aPk || !match.length || !first || match.some(([f]) => !aCols.some((c) => c.name === f)))) throw fail(400, 'The second table of this button is not set up yet.')
+  const mine = momentFields(on ? act.set : act.undo), setM = momentFields(also?.set), undoM = momentFields(also?.undo), has = (r) => holdsValues(r, aSet, setM)
+  const from = Array.isArray(also?.onlyFrom) && also.onlyFrom.length ? also.onlyFrom.map((x) => String(x).trim().toLowerCase()).filter(Boolean) : undefined
+  const starts = (r) => !from || from.includes(String(r[first] ?? '').toLowerCase())
+
+  const keys = [...new Map(rows.map((r) => [String(r.key), r.key])).values()]
+  return oneAtATime(`list|${conn.id}|${table}`, async () => {
+    const before = await manyRows(conn, table, keys), notes = [], more = []
+    const setValues = fixedValues(cols, act.set, 'the table'), setMoments = momentFields(act.set)
+    const codes = [...new Set(match.flatMap(([, t]) => [...String(t).matchAll(/\{([^{}]+)\}/g)].map((m) => m[1].trim())))]
+    /** Is another row, not being undone now, still done with the same code? */
+    const shared = async (row) => {
+      const q = new URLSearchParams({ limit: '100', where: codes.filter((f) => String(row[f] ?? '').trim()).map((f) => `(${f},eq,${String(row[f]).trim()})`).join('~and') })
+      if (!q.get('where')) return false
+      const list = (await nc(conn, `/api/v2/tables/${encodeURIComponent(table)}/records?${q}`))?.list ?? []
+      return list.some((r) => !keys.some((k) => String(k) === String(r[pk])) && codes.every((f) => String(r[f] ?? '').trim() === String(row[f] ?? '').trim()) && holdsValues(r, setValues, setMoments))
+    }
+    if (also) for (const row of before) {
+      const want = match.map(([f, t]) => [f, String(t).replace(/\{([^{}]+)\}/g, (_, n) => String(row[n.trim()] ?? '').trim()).trim()])
+      if (want.some(([, v]) => !v)) continue // nothing to look for (no code on this row)
+      const say = want.map(([, v]) => v).join(', ')
+      // only plain codes are looked for: a value with brackets or commas would change what is asked
+      if (want.some(([, v]) => !/^[\p{L}\p{N} _.:#+/@-]{1,120}$/u.test(v))) { notes.push(`“${say}” could not be looked up in the second table.`); continue }
+      const q = new URLSearchParams({ limit: '25', where: want.map(([f, v]) => `(${f},eq,${v})`).join('~and') })
+      const hits = ((await nc(conn, `/api/v2/tables/${encodeURIComponent(also.tableId)}/records?${q}`))?.list ?? []).filter((r) => want.every(([f, v]) => String(r[f] ?? '').trim() === v))
+      const fit = hits.filter((r) => (on ? starts(r) && !has(r) : has(r)))
+      if (fit.length > 1) { notes.push(`More than one record in the second table has “${say}”, so none of them was changed.`); continue }
+      if (!hits.length) { if (on) notes.push(`Nothing in the second table has “${say}”.`); continue }
+      if (fit.length) {
+        // one record can stand for several rows (a code per booking): it is changed once, and taken back with the last of them
+        if (more.some((x) => String(x.row[aPk]) === String(fit[0][aPk])) || (!on && !Object.keys(aUndo).length)) continue
+        if (!on && await shared(row)) { notes.push(`“${say}” is also on a row that is still done, so its record in the second table stays as it is.`); continue }
+        more.push({ row: fit[0], values: on ? aSet : aUndo })
+      }
+      else if (!on && !hits.some((r) => starts(r) || holdsValues(r, aUndo, undoM))) notes.push(`The record in the second table for “${say}” is further along (${brief(hits[0][first]) || 'empty'}), so it stays as it is.`)
+    }
+    const edits = before.filter((r) => !holdsValues(r, values, mine)), path = (t) => `/api/v2/tables/${encodeURIComponent(t)}/records`
+    const pickOf = (row, vals) => Object.fromEntries(Object.keys(vals).map((f) => [f, row[f] ?? null]))
+    if (edits.length) await nc(conn, path(table), { method: 'PATCH', body: JSON.stringify(edits.map((r) => ({ [pk]: r[pk], ...values }))) })
+    if (more.length) {
+      try { await nc(conn, path(also.tableId), { method: 'PATCH', body: JSON.stringify(more.map((x) => ({ [aPk]: x.row[aPk], ...x.values }))) }) }
+      catch (e) {
+        let back = true
+        if (edits.length) await nc(conn, path(table), { method: 'PATCH', body: JSON.stringify(edits.map((r) => ({ [pk]: r[pk], ...pickOf(r, values) }))) }).catch(() => { back = false })
+        live.bump(conn.id, table); live.bump(conn.id, also.tableId)
+        throw fail(502, back ? `Nothing was saved: the second table did not take the change. ${e.message}` : `Only the first table was saved: the second did not take the change, and putting the first back failed too. Look at the list again. ${e.message}`)
+      }
+    }
+    const log = (t, key, row, vals) => audit({ kind: 'record', action: 'edit', via: 'button', button: `${on ? '' : 'Undo: '}${act.label ?? ''}`, who: whoName(who), role: who.role, app: found.app, block: rule.label, connection: conn.name, connectionId: conn.id, table: t, key, changes: Object.fromEntries(Object.entries(vals).map(([f, v]) => [f, { from: brief(row[f]), to: brief(v) }])) })
+    for (const r of edits) log(table, r[pk], r, values)
+    for (const x of more) log(also.tableId, x.row[aPk], x.row, x.values)
+    if (edits.length) live.bump(conn.id, table)
+    if (more.length) live.bump(conn.id, also.tableId)
+    // what the database holds now, not what was sent
+    const after = edits.length ? await manyRows(conn, table, keys) : before
+    return { rows: after.map((row) => ({ tableId: table, key: row[pk], row })), ...(notes.length ? { notes: [...new Set(notes)] } : {}) }
+  })
 }
 
 /** Values as the activity log keeps them: pictures and linked records by name, not as whole objects. */
@@ -1166,7 +1310,7 @@ function buttonAsks(found, body, field, who) {
     ? ((block.type === 'review' ? cfg.review?.sources : cfg.calendar?.sources) ?? []).find((s) => s && s.id === String(body.sourceId)) : cfg
   const view = holder?.recordViewId ? layout?.popupViews?.find((v) => v.id === holder.recordViewId) : undefined
   const all = [...(holder?.actions ?? []), ...(view?.actions ?? [])].filter((a) => a && a.kind === 'update')
-  return all.some((a) => a.prompt?.field === field && listAllows(a.roles, who) && all.find((x) => x.id === a.id) === a)   // the first one with that id is the one that would run
+  return all.some((a) => askedFields(a).includes(field) && listAllows(a.roles, who) && all.find((x) => x.id === a.id) === a)   // the first one with that id is the one that would run
 }
 
 /**
@@ -1248,7 +1392,7 @@ async function buttonTarget(who, body, kind) {
   if (!btn) throw fail(404, 'That button was not found (it may have been changed or removed).')
   if (who.role !== 'editor' && !listAllows(btn.roles, who)) throw fail(403, 'You are not allowed to use this button.')
   const sets = kind === 'update' || kind === 'copy' ? (Array.isArray(btn.set) ? btn.set : []).filter((s) => s && typeof s.field === 'string' && s.field) : []
-  if (kind === 'update' && !sets.length && !btn.prompt?.field) throw fail(400, 'This button does not change any field yet.')
+  if (kind === 'update' && !sets.length && !askedFields(btn).length) throw fail(400, 'This button does not change any field yet.')
   if (!tableId) throw fail(400, 'That table has not been chosen yet.')
   const conn = store.resolve('database', connectionId)
   if (!conn) throw fail(503, 'That database connection no longer exists.')
@@ -1313,6 +1457,7 @@ const recordGone = (e) => { throw /^NocoDB (404|400)\b/.test(e.message) ? fail(4
  * The admin who made the button decided everything: which fields, which values, who may press it and when. The page sends only
  * which button and which record, so nothing it says can widen that. Needs the connection's "Allow editing", like any other write.
  */
+const oneAtATime = createQueue()
 async function runRecordAction(who, body) {
   const { found, block, btn, sets, conn, tableId, cols, keyCol, key, guard } = await buttonTarget(who, body, 'update')
   const clean = {}, links = {}
@@ -1325,8 +1470,34 @@ async function runRecordAction(who, body) {
     if (typeof v === 'string') v = v.trim()
     put(col, relativeValue(col, v ?? ''))
   }
+  // Several questions: only the fields the button asks about, each answer checked against the button's own rules (once the record
+  // has been read, below) and written together with the button's fixed values.
+  const prompts = promptsOf(btn), answers = {}
+  if (prompts.length) {
+    const given = body.input
+    if (!given || typeof given !== 'object' || Array.isArray(given)) throw fail(400, 'This button asks some questions first.')
+    for (const [f, raw] of Object.entries(given)) {
+      if (!prompts.some((p) => p.field === f)) throw fail(403, `This button does not ask for “${f}”.`)
+      const col = cols.find((c) => c.name === f)
+      if (!col) throw fail(400, `The button asks for “${f}”, which is not in the table any more.`)
+      if (col.pk || !(EDITABLE_UIDT.has(col.uidt) || isLink(col))) throw fail(400, `“${f}” cannot be changed by a button.`)
+      const v = typeof raw === 'string' ? raw.trim() : raw
+      if (typeof v === 'object' && v !== null) throw fail(400, 'Type a value.')
+      answers[f] = v ?? ''
+      put(col, answers[f])
+    }
+  }
+  const check = (row) => {
+    // (first: somebody may have moved the record on, and the button's rules then no longer hold either)
+    const moved = movedOn(prompts, body.seen, row)
+    if (moved) throw Object.assign(fail(409, `Nothing was saved: someone else has changed “${moved}” since. It is now ${row?.[moved] === null || row?.[moved] === undefined || row?.[moved] === '' ? 'empty' : `“${brief(row[moved])}”`}.`), { row })
+    guard(row)
+    const wrong = Object.values(promptProblems(prompts, answers, row))[0]
+    if (wrong) throw fail(400, wrong)
+    if (!Object.keys(clean).length && !Object.keys(links).length) throw fail(400, 'Nothing was changed.')
+  }
   // "Prompt for a value": the one value the person typed goes to the one field the button names, and nowhere else.
-  if (btn.prompt && typeof btn.prompt.field === 'string' && btn.prompt.field) {
+  if (!prompts.length && btn.prompt && typeof btn.prompt.field === 'string' && btn.prompt.field) {
     const col = cols.find((c) => c.name === btn.prompt.field)
     if (!col) throw fail(400, `The button asks for “${btn.prompt.field}”, which is not in the table any more.`)
     if (col.pk || !(EDITABLE_UIDT.has(col.uidt) || isLink(col))) throw fail(400, `“${btn.prompt.field}” cannot be changed by a button.`)
@@ -1337,15 +1508,15 @@ async function runRecordAction(who, body) {
     put(col, v ?? '')
   }
   let before, after
-  if (conn.type === 'postgres') ({ before, after } = await pgdb.updateRecord(conn, tableId, keyCol, key, clean, guard))
-  else {
+  if (conn.type === 'postgres') ({ before, after } = await pgdb.updateRecord(conn, tableId, keyCol, key, clean, check))
+  else await oneAtATime(`${conn.id}|${tableId}|${key}`, async () => {
     const rec = `/api/v2/tables/${encodeURIComponent(tableId)}/records`
     before = await nc(conn, `${rec}/${encodeURIComponent(String(key))}`).catch(recordGone)
-    guard(before)
+    check(before)
     if (Object.keys(clean).length) await nc(conn, rec, { method: 'PATCH', body: JSON.stringify({ [keyCol]: key, ...clean }) })
     for (const [f, target] of Object.entries(links)) await setLink(conn, tableId, cols.find((c) => c.name === f), key, target)
     after = await nc(conn, `${rec}/${encodeURIComponent(String(key))}`)
-  }
+  })
   const diff = {}
   for (const f of [...Object.keys(clean), ...Object.keys(links)]) {
     const from = brief(before?.[f]), to = brief(after?.[f])
@@ -1354,7 +1525,7 @@ async function runRecordAction(who, body) {
   if (Object.keys(diff).length) live.bump(conn.id, tableId)
   if (Object.keys(diff).length) audit({ kind: 'record', action: 'edit', via: 'button', button: btn.label, who: whoName(who), role: who.role, app: found.app, block: block.title, connection: conn.name, connectionId: conn.id, table: tableId, key, changes: diff })
   const undo = Object.keys(links).length || btn.webhook ? undefined // the button's workflow has the record by then
-    : canUndo(who, { connId: conn.id, table: tableId, keyCol, key, app: found.app, block: block.title, sent: clean, before, after, again: async (w, fields) => { const t = await buttonTarget(w, body, 'update'); return t.conn.id === conn.id && t.tableId === tableId && fields.every((f) => t.btn.prompt?.field === f || t.sets.some((s) => s.field === f)) } })
+    : canUndo(who, { connId: conn.id, table: tableId, keyCol, key, app: found.app, block: block.title, sent: clean, before, after, again: async (w, fields) => { const t = await buttonTarget(w, body, 'update'); return t.conn.id === conn.id && t.tableId === tableId && fields.every((f) => askedFields(t.btn).includes(f) || t.sets.some((s) => s.field === f)) } })
   return { row: after, changed: Object.keys(diff).length > 0, ...(undo ? { undo } : {}) }
 }
 
@@ -1654,6 +1825,129 @@ async function createRecord(who, body) {
   audit({ kind: 'record', who: whoName(who), role: who.role, app: found.app, block: block.title, connection: conn.name, connectionId: conn.id, table, action: 'create', key: row?.[keyCol] ?? null, created })
   live.bump(conn.id, table)
   return { row }
+}
+
+// ---------- available times ----------
+/** Every row of a small table, only the fields named. A table too big to read whole is refused: a day could then be missed. */
+const TIMES_ROWS = 20000
+async function wholeTable(conn, table, fields) {
+  const out = []
+  for (;;) {
+    const q = new URLSearchParams({ limit: '1000', offset: String(out.length), fields: fields.join(',') }), path = `api/v2/tables/${encodeURIComponent(table)}/records`
+    const page = conn.type === 'postgres' ? await pgdb.handleApi(conn, path, q) : await nc(conn, `/${path}?${q}`)
+    const list = page?.list ?? []
+    out.push(...list)
+    if (!list.length || (page?.pageInfo?.isLastPage ?? list.length < 1000)) return out
+    if (out.length >= TIMES_ROWS) throw fail(400, 'The table of blocked times is too big for this element.')
+  }
+}
+/** Tells the workflow that keeps the website's own copy of the times. What was saved stays saved whatever it answers. */
+async function rebuildTimes(who, cfg, block, days) {
+  if (!String(cfg.webhook ?? '').trim()) return undefined
+  let sub = String(cfg.webhook).trim(), status = 0
+  try { const u = new URL(sub); sub = u.pathname + u.search } catch { if (!sub.startsWith('/')) sub = '/' + sub }
+  const conn = store.resolve('n8n', cfg.webhookConnectionId)
+  try {
+    if (!conn) throw new Error('there is no n8n connection')
+    if (!/^\/webhook(-test)?\//.test(sub)) throw new Error('its address is not an n8n webhook')
+    const r = await fetch(conn.url + sub, {
+      method: 'POST', signal: AbortSignal.timeout(20000),
+      headers: { 'content-type': 'application/json', ...(conn.headerName && conn.secret ? { [conn.headerName]: conn.secret } : {}) },
+      body: JSON.stringify({ source: 'nocodb-app-builder', block: { id: block.id, title: block.title, type: block.type }, tableId: cfg.blocked.tableId, days, triggeredAt: nowIso() }),
+    })
+    status = r.status
+    await r.body?.cancel()
+    if (!r.ok) throw new Error(`it answered ${r.status}`)
+    return { ok: true }
+  } catch (e) {
+    return { ok: false, message: e.name === 'TimeoutError' ? 'it did not answer in time' : e instanceof TypeError ? 'it could not be reached' : e.message }
+  } finally { audit({ kind: 'n8n', who: whoName(who), role: who.role, connection: conn?.name, method: 'POST', path: sub, status }) }
+}
+/**
+ * POST /api/times: blocks and opens times on some days. The element's saved settings decide the tables and the fields; the page
+ * sends only days, times and a reason. A time must be one the weekly table has for that weekday, or be blocked there already.
+ * If somebody changed one of the days since it was read, nothing is saved.
+ */
+async function saveTimes(who, body) {
+  if (!['editor', 'supervisor', 'floor'].includes(who.role)) throw fail(403, 'You cannot change the times.')
+  const found = await findBlock(who, Number(body?.appId), String(body?.blockId))
+  if (!found || found.block.type !== 'times') throw fail(404, 'That element was not found (it may have been changed or removed).')
+  const { block } = found, cfg = block.config?.times ?? {}, w = cfg.weekly ?? {}, b = cfg.blocked ?? {}
+  if (who.role !== 'editor' && !listAllows(cfg.roles, who)) throw fail(403, 'You are not allowed to change the times.')
+  if (!w.tableId || !w.dayField || !w.timeField || !b.tableId || !b.dateField || !b.timeField) throw fail(400, 'This element is not set up yet.')
+  const days = body.days
+  if (body.rebuild === true && days === undefined) return { saved: 0, website: await rebuildTimes(who, cfg, block, []) }
+  if (!Array.isArray(days) || !days.length || days.length > 100) throw fail(400, 'Save between 1 and 100 days at a time.')
+  const texts = (v) => Array.isArray(v) && v.length <= 300 && v.every((t) => typeof t === 'string' && t.length <= 60)
+  const from = new Date(Date.now() - 36 * 3600000).toISOString().slice(0, 10), to = new Date(Date.now() + 800 * 86400000).toISOString().slice(0, 10)
+  const changes = days.map((d) => {
+    if (!d || dayOf(d.day) !== d.day || !texts(d.times) || !texts(d.seen) || (d.reason !== undefined && (typeof d.reason !== 'string' || d.reason.length > 500))) throw fail(400, 'That change is not complete.')
+    if (d.day < from || d.day > to) throw fail(400, `${d.day} cannot be changed: it is over, or too far ahead.`)
+    return { day: d.day, times: splitTimes(d.times), seen: d.seen, reason: (d.reason ?? '').trim() }
+  })
+  if (new Set(changes.map((c) => c.day)).size !== changes.length) throw fail(400, 'Each day can be sent once.')
+
+  const conn = store.resolve('database', b.connectionId), weekConn = store.resolve('database', w.connectionId)
+  if (!conn || !weekConn) throw fail(503, 'That database connection no longer exists.')
+  if (!conn.writable) throw fail(403, 'Editing is switched off for this database connection. An admin can allow it in Settings.')
+  const cols = await tableColumns(conn, b.tableId), pks = cols.filter((c) => c.pk), col = (f) => cols.find((c) => c.name === f)
+  if (pks.length !== 1) throw fail(400, 'The table of blocked times needs a single primary key column.')
+  const dateCol = col(b.dateField), timeCol = col(b.timeField), reasonCol = b.reasonField ? col(b.reasonField) : undefined, shape = b.shape === 'time' ? 'time' : 'day', pk = pks[0].name
+  if (!dateCol || !timeCol || (b.reasonField && !reasonCol)) throw fail(400, 'A field this element uses is not in the table any more.')
+  if (dateCol.pk || !['Date', 'SingleLineText'].includes(dateCol.uidt)) throw fail(400, `“${b.dateField}” must be a date field.`)
+  if (timeCol.pk || !['SingleLineText', 'LongText', ...(shape === 'time' ? ['SingleSelect', 'Time'] : ['MultiSelect'])].includes(timeCol.uidt)) throw fail(400, `“${b.timeField}” cannot hold ${shape === 'time' ? 'a time' : 'a day’s times'}.`)
+  if (reasonCol && (reasonCol.pk || !TEXTY.includes(reasonCol.uidt))) throw fail(400, `“${b.reasonField}” must be a text field.`)
+
+  const weekly = await wholeTable(weekConn, w.tableId, [...new Set([w.dayField, w.timeField, ...filterFields(w.filters)])])
+  const pattern = patternOf(weekly.filter((x) => passes(x, w.filters)), w.dayField, w.timeField)
+  return oneAtATime(`times|${conn.id}|${b.tableId}`, async () => {
+    const rows = await wholeTable(conn, b.tableId, [pk, b.dateField, b.timeField, ...(reasonCol ? [b.reasonField] : [])])
+    const now = blockedOf(rows, b, pk).days, join = joinerOf(rows.map((r) => r[b.timeField])), plan = []
+    for (const c of changes) {
+      const d = now.get(c.day)
+      if (!sameTimes(c.seen, d?.times ?? [])) throw Object.assign(fail(409, `Nothing was saved: someone else has changed ${c.day} since.`), { code: 'moved' })
+      const known = new Map([...(d?.times ?? []), ...pattern[weekdayOf(c.day)]].map((t) => [timeKey(t), t]))
+      const odd = c.times.find((t) => !known.has(timeKey(t)))
+      if (odd !== undefined) throw fail(400, `${odd} is not one of the times on ${c.day}.`)
+      plan.push(...planDay({ ...c, times: c.times.map((t) => known.get(timeKey(t))), reason: reasonCol ? c.reason : '' }, d, shape))
+    }
+    if (!plan.length) return { saved: 0 }
+    const cell = (times) => {
+      if (!times.length) return TEXTY.includes(timeCol.uidt) ? '' : null
+      if (['MultiSelect', 'SingleSelect'].includes(timeCol.uidt) && timeCol.options?.length) { const no = times.find((t) => !timeCol.options.includes(t)); if (no !== undefined) throw fail(400, `“${no}” is not one of the choices of “${b.timeField}”.`) }
+      if (timeCol.uidt === 'Time') { const k = Number(timeKey(times[0]).slice(1)); if (!Number.isFinite(k)) throw fail(400, `“${times[0]}” is not a time.`); return `${String(Math.floor(k / 60)).padStart(2, '0')}:${String(k % 60).padStart(2, '0')}:00` }
+      return timeCol.uidt === 'MultiSelect' ? times.join(',') : join(times)
+    }
+    const values = (x) => ({ [b.timeField]: cell(x.times), ...(reasonCol ? { [b.reasonField]: x.reason } : {}) })
+    const edits = plan.filter((x) => x.was).map((x) => ({ x, v: values(x) })), adds = plan.filter((x) => !x.was).map((x) => ({ x, v: { [b.dateField]: x.day, ...values(x) } }))
+    const log = (e) => audit({ kind: 'record', via: 'times', who: whoName(who), role: who.role, app: found.app, block: block.title, connection: conn.name, connectionId: conn.id, table: b.tableId, ...e })
+    const wrote = new Set()
+    let failed
+    try {
+      const rec = `/api/v2/tables/${encodeURIComponent(b.tableId)}/records`
+      for (let i = 0; i < edits.length; i += 50) {
+        const some = edits.slice(i, i + 50)
+        if (conn.type === 'postgres') for (const { x, v } of some) await pgdb.updateRecord(conn, b.tableId, pk, x.key, v)
+        else await nc(conn, rec, { method: 'PATCH', body: JSON.stringify(some.map(({ x, v }) => ({ [pk]: x.key, ...v }))) })
+        for (const { x, v } of some) {
+          wrote.add(x.day)
+          log({ action: 'edit', key: x.key, changes: { [b.timeField]: { from: x.was.times.join(', '), to: brief(v[b.timeField]) }, ...(reasonCol && x.was.reason !== x.reason ? { [b.reasonField]: { from: x.was.reason, to: x.reason } } : {}) } })
+        }
+      }
+      for (let i = 0; i < adds.length; i += 50) {
+        const some = adds.slice(i, i + 50)
+        let made = []
+        if (conn.type === 'postgres') for (const { v } of some) made.push(await pgdb.insertRecord(conn, b.tableId, v))
+        else made = [].concat(await nc(conn, rec, { method: 'POST', body: JSON.stringify(some.map(({ v }) => v)) }))
+        some.forEach(({ x, v }, n) => { wrote.add(x.day); log({ action: 'create', key: made[n]?.[pk] ?? null, created: v }) })
+      }
+    } catch (e) { failed = e }
+    if (!wrote.size && failed) throw failed
+    live.bump(conn.id, b.tableId)
+    const website = await rebuildTimes(who, cfg, block, changes.filter((c) => wrote.has(c.day)).map((c) => ({ date: c.day, blocked: c.times })))
+    if (failed) { log({ action: 'edit', key: null, changes: {}, note: 'only some days were saved' }); throw fail(502, `Only some of the days were saved (${[...wrote].join(', ')}). Look at the calendar and save the rest again. ${failed.message}`) }
+    return { saved: changes.length, ...(website ? { website } : {}) }
+  })
 }
 
 // ---------- proxy ----------
@@ -2438,6 +2732,8 @@ const server = createServer(async (req, res) => {
           throw e
         }
       }
+      if (p === '/api/related/action' && req.method === 'POST') return json(res, 200, await runListAction(who, await readJson(req)))
+      if (p === '/api/times' && req.method === 'POST') return json(res, 200, await saveTimes(who, await readJson(req)))
       if (p === '/api/records/undo' && req.method === 'POST') return json(res, 200, await undoRecord(who, await readJson(req)))
       const press = { '/api/records/action': runRecordAction, '/api/records/duplicate': runDuplicate, '/api/records/duplicate/plan': duplicatePlan, '/api/records/copy': runCopy }[p]
       if (press && req.method === 'POST') {
@@ -2553,7 +2849,7 @@ const server = createServer(async (req, res) => {
   } catch (e) {
     const status = e.status || 500
     if (status >= 500 && !e.status) log('error', 'unhandled', { p, error: e.message, stack: String(e.stack).split('\n').slice(0, 4).join(' | ') })
-    if (!res.headersSent) json(res, status, { error: e.status ? e.message : 'Server error' }) // internal details stay in the log
+    if (!res.headersSent) json(res, status, { error: e.status ? e.message : 'Server error', ...(e.status === 409 && e.row ? { row: e.row } : {}), ...(e.status === 409 && e.code === 'moved' ? { code: e.code } : {}) }) // internal details stay in the log
     else res.end()
   }
 })

@@ -31,7 +31,10 @@ export function presetsOf(d: PageDateRange | undefined): TcRange[] {
   const list = Array.isArray(d?.presets) ? [...new Set(d.presets.map(rangeKey).filter((k): k is TcRange => !!k))] : []
   return list.length ? list : PAGE_PRESETS
 }
-export const defaultSel = (d: PageDateRange | undefined): RangeSel => cleanSel(d?.default, d?.from, d?.to) ?? { range: 'last12w' }
+export const defaultSel = (d: PageDateRange | undefined): RangeSel => (d?.look === 'day' ? { range: 'today' } : undefined) ?? cleanSel(d?.default, d?.from, d?.to) ?? { range: 'last12w' }
+
+/** The one day a range stands for, or undefined when it is several. */
+export const singleDay = (s: RangeSel, now: Date | number): string | undefined => (s.range === 'today' ? ymd(now) : s.range === 'custom' && s.from && s.from === s.to && parseYMD(s.from) != null ? s.from : undefined)
 
 /** The range in a page address (?range=last7, or ?from=…&to=…), or undefined. */
 export function readSearch(search: string): RangeSel | undefined {

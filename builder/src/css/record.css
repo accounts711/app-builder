@@ -110,3 +110,11 @@ button.link-chip:hover { background: color-mix(in srgb, var(--accent) 18%, var(-
 .rel-path select { min-width: 0; flex: 1 1 120px; }
 .rel-arrow { color: var(--mute); }
 .rel-path .x { padding: 0 6px; }
+
+/* a button that asks several questions */
+.dialog.ask-form { width: min(440px, calc(100vw - 24px)); max-height: calc(100dvh - 32px); display: flex; flex-direction: column; box-sizing: border-box; }
+.ask-form .ask-fields { display: grid; gap: 14px; overflow: auto; min-height: 0; padding: 2px; }
+.ask-form h3 small { font-weight: 400; color: var(--mute); }
+.pq { border: 1px solid var(--line); border-radius: 8px; padding: 8px; display: grid; gap: 6px; }
+.pq-opt { display: grid; gap: 4px; padding-left: 8px; border-left: 2px solid var(--line); }
+.pq .frow > * { min-width: 0; }

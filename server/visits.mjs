@@ -47,7 +47,7 @@ export function lockLayout(layout, openPage) {
     if (pageSensitive(layout, p)) { locked = true; return { id: p.id, name: p.name, ...(p.group !== undefined ? { group: p.group } : {}), sensitive: true, locked: true, blocks: [] } }
     if (!blocksOf(p).some((b) => on(b?.sensitive))) return p
     locked = true
-    return { ...p, blocks: p.blocks.map((b) => (on(b?.sensitive) ? { id: b.id, type: b.type, title: b.title, span: b.span, ...(b.newRow ? { newRow: b.newRow } : {}), sensitive: true, locked: true, config: {} } : b)) }
+    return { ...p, blocks: p.blocks.map((b) => (on(b?.sensitive) ? { id: b.id, type: b.type, title: b.title, span: b.span, ...(b.newRow ? { newRow: b.newRow } : {}), ...(b.under ? { under: b.under } : {}), sensitive: true, locked: true, config: {} } : b)) }
   })
   if (!locked) return layout
   const out = { ...layout, pages }

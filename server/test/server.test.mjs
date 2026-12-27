@@ -865,6 +865,33 @@ test('date & time, pictures, links, copies, prompts and several conditions: the 
   dayRows.splice(dayRows.findIndex((d) => d.Name === 'Monday'), 2)
 })
 
+test('a button that asks several questions: one write, its rules held, never twice, and refused when somebody was quicker', async () => {
+  const row = { Id: 900, Item: 'Vase', Qty: 1, Status: 'New' }
+  rows.push(row)
+  const grid = { id: 'gq', type: 'grid', title: 'Pieces', span: 12, connectionId: connId, tableId: 'orders', config: { actions: [
+    { id: 'move', kind: 'update', label: 'Move', webhook: '', roles: ['supervisor'], set: [], prompts: [{ field: 'Status', options: [{ value: 'Ready', from: ['New'] }, 'New'], required: true }, { field: 'Item', requiredWhen: { field: 'Status', op: 'eq', value: 'Ready' } }] }] } }
+  const pub = await admin('PUT', '/api/apps', { mode: 'publish', layout: { version: 2, name: 'Questions app', pages: [{ id: 'p', name: 'P', blocks: [grid] }], popupViews: [] } })
+  const id = pub.json.Id ?? pub.json.rowId ?? pub.json.id
+  const press = (input, extra = {}, who = sup) => who('POST', '/api/records/action', { appId: id, blockId: 'gq', buttonId: 'move', key: 900, input, ...extra })
+  assert.equal((await press(undefined)).status, 400)
+  assert.equal((await press('Ready')).status, 400)
+  assert.equal((await press({ Status: 'Gone' })).status, 400)
+  assert.equal((await press({ Status: 'Ready', Item: '' })).status, 400, 'needed with this answer')
+  assert.equal((await press({ Qty: 5 })).status, 403, 'a field it does not ask for')
+  assert.equal((await press({ Status: 'Ready' }, {}, floor)).status, 403)
+  assert.deepEqual([row.Status, row.Item, row.Qty], ['New', 'Vase', 1], 'nothing was written')
+  const n = hits.patch, seen = { Status: 'New', Item: 'Vase' }
+  const two = await Promise.all([press({ Status: 'Ready', Item: 'Tall vase' }, { seen }), press({ Status: 'Ready', Item: 'Tall vase' }, { seen })])
+  assert.deepEqual(two.map((r) => r.status).sort(), [200, 409], 'two presses at once save once')
+  assert.equal(hits.patch, n + 1, 'both answers in one write')
+  assert.deepEqual([row.Status, row.Item], ['Ready', 'Tall vase'])
+  const late = two.find((r) => r.status === 409)
+  assert.match(late.json.error, /someone else has changed “Status”/); assert.equal(late.json.row.Status, 'Ready')
+  const undo = two.find((r) => r.status === 200).json.undo
+  assert.equal((await sup('POST', '/api/records/undo', { undo })).status, 200); assert.deepEqual([row.Status, row.Item], ['New', 'Vase'])
+  rows.splice(rows.indexOf(row), 1)
+})
+
 test('specific people: pages, apps, edits, buttons and forms can name a person, not just a role', async () => {
   assert.equal((await admin('POST', '/api/users', { username: 'pat', password: 'pat-pass', role: 'floor', apps: [] })).status, 200)       // floor staff, no apps given in People
   assert.equal((await admin('POST', '/api/users', { username: 'quinn', password: 'quinn-pass', role: 'supervisor', apps: [] })).status, 200)

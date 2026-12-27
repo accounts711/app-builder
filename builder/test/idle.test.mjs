@@ -22,3 +22,10 @@ test('the message names the time in plain words', () => {
   assert.equal(minutesText(5), '5 minutes'); assert.equal(minutesText(1), '1 minute'); assert.equal(minutesText(60), '60 minutes')
   assert.equal(minutesText(0.5), '30 seconds'); assert.equal(minutesText(0.1), '6 seconds')
 })
+
+test('a portal page that is being used counts as activity', async () => {
+  const { usedEvent, USED_REAL, USED_ANY } = await import('../src/idle-core.ts')
+  assert.equal(usedEvent({ __portal: 1, type: 'used', real: true }), USED_REAL)
+  assert.equal(usedEvent({ __portal: 1, type: 'used', real: false }), USED_ANY)
+  for (const x of [null, 'used', { type: 'used', real: true }, { __portal: 1, type: 'fetch' }]) assert.equal(usedEvent(x), undefined)
+})

@@ -10,6 +10,8 @@ export const demoTables: TableMeta[] = [
   { id: 'orders', title: 'Orders' },
   { id: 'members', title: 'Members' },
   { id: 'classes', title: 'Classes' },
+  { id: 'pickup_times', title: 'Weekly pick-up times' },
+  { id: 'pickup_blocked', title: 'Blocked pick-up times' },
 ]
 
 export const demoColumns: Record<string, ColumnMeta[]> = {
@@ -34,12 +36,26 @@ export const demoColumns: Record<string, ColumnMeta[]> = {
     { title: 'Colour', uidt: 'SingleLineText' },
     { title: 'Border colour', uidt: 'SingleLineText' },
     { title: 'Room', uidt: 'SingleLineText' },
+    { title: 'Places', uidt: 'Number' },
     { title: 'Attendees', uidt: 'Links', id: 'demo_cls_att', linkTo: 'members', linkType: 'mm' },
+  ],
+  pickup_times: [
+    { title: 'Id', uidt: 'ID', pk: true },
+    { title: 'Day', uidt: 'SingleLineText' },
+    { title: 'Times', uidt: 'LongText' },
+  ],
+  pickup_blocked: [
+    { title: 'Id', uidt: 'ID', pk: true },
+    { title: 'Date', uidt: 'Date' },
+    { title: 'Times', uidt: 'LongText' },
+    { title: 'Reason', uidt: 'SingleLineText' },
   ],
   members: [
     { title: 'Id', uidt: 'ID', pk: true },
     { title: 'Name', uidt: 'SingleLineText' },
     { title: 'Plan', uidt: 'SingleSelect', options: ['Monthly', 'Annual'] },
+    { title: 'Party', uidt: 'SingleLineText' },
+    { title: 'Arrived', uidt: 'SingleSelect', options: ['No', 'Yes'] },
     { title: 'Photo', uidt: 'Attachment' },
     { title: 'Website', uidt: 'URL' },
     { title: 'Picture link', uidt: 'SingleLineText' },
@@ -94,7 +110,7 @@ function demoClasses(): NcRecord[] {
     ['No colour set (uses the table colour)', 'Aoife', 5, 12, 0, 'Open studio', '', '', 'Main room'],
   ] as const
   const rows: NcRecord[] = t.map((x, i) => ({
-    Id: i + 1, Class: x[0], Teacher: x[1], Starts: day(x[2], x[3], x[4]), Ends: null, Type: x[5], Colour: x[6], 'Border colour': x[7], Room: x[8],
+    Id: i + 1, Class: x[0], Teacher: x[1], Starts: day(x[2], x[3], x[4]), Ends: null, Type: x[5], Colour: x[6], 'Border colour': x[7], Room: x[8], Places: 4 + (i % 3) * 2,
   }))
   // multi-day: the raku weekend and teacher training
   rows[5].Ends = date(8)
@@ -115,8 +131,13 @@ export const demoRows: Record<string, NcRecord[]> = {
     'Collect by': new Date(Date.now() + (i * 2 - 6) * 86400000).toISOString().slice(0, 10),
   })),
   classes: demoClasses(),
+  pickup_times: [
+    ...['Tuesday', 'Wednesday', 'Thursday', 'Friday'].map((d, i) => ({ Id: i + 1, Day: d, Times: '11:00, 11:30, 12:00, 16:00, 16:30' })),
+    { Id: 5, Day: 'Saturday', Times: '10:00, 10:30, 11:00' },
+  ],
+  pickup_blocked: [3, 9, 16].map((n, i) => ({ Id: i + 1, Date: new Date(Date.now() + n * 86400000).toISOString().slice(0, 10), Times: ['11:00, 11:30', '16:00, 16:30', ''][i], Reason: ['Kiln repair', 'Short of staff', ''][i] })),
   members: ['Aoife', 'Ciarán', 'Niamh', 'Seán', 'Orla'].map((n, i) => ({
-    Id: i + 1, Name: n, Plan: i % 2 ? 'Monthly' : 'Annual', Photo: photos(i + 2, n),
+    Id: i + 1, Name: n, Plan: i % 2 ? 'Monthly' : 'Annual', Party: ['Ciarán’s booking', 'Ciarán’s booking', 'Ciarán’s booking', 'Seán’s booking', 'Seán’s booking'][i], Arrived: 'No', Photo: photos(i + 2, n),
     // web links: a page (shown as a short link) and a picture address (shown as the picture itself)
     Website: `https://example.com/members/${i + 1}`,
     'Picture link': i === 4 ? '' : `https://picsum.photos/seed/pottery-${i + 1}/400/300.jpg`,

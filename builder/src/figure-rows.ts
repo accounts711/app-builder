@@ -10,8 +10,8 @@ import type { Filter, NcRecord, SSFigure } from './types'
 /** What identifies the rows a figure reads: changing agg / field / formula never needs another request. */
 const queryKey = (f: SSFigure) => JSON.stringify([f.id, f.connectionId, f.tableId, f.viewId, f.filters, f.where, Math.min(f.limit ?? FIGURE_LIMIT, FIGURE_LIMIT_MAX)])
 /** One thing to read: a figure (with its date condition), or the same figure over the earlier days a change is compared with. */
-export interface FigureRead { id: string; fig: SSFigure; key: string; days?: ScopeDays }
-export const figureRead = (id: string, fig: SSFigure, days?: ScopeDays): FigureRead => ({ id, fig, days, key: queryKey(fig) })
+export interface FigureRead { id: string; fig: SSFigure; key: string; days?: ScopeDays; fields?: string[] /* only these are read */ }
+export const figureRead = (id: string, fig: SSFigure, days?: ScopeDays, fields?: string[]): FigureRead => ({ id, fig, days, key: queryKey(fig) + (fields ? fields.join() : ''), ...(fields ? { fields } : {}) })
 /** The id under which a figure's earlier days are kept. */
 export const before = (id: string) => id + '~before'
 export type FigureData = Record<string, { rows: NcRecord[]; err?: string; key: string }>
@@ -24,7 +24,7 @@ export function useFigureRows(reads: FigureRead[], sec: number | undefined): Fig
   // of order, and an older one must never replace a newer one.
   const wanted = useRef<Record<string, string>>({})
   const order = useRef<{ n: number; landed: Record<string, number> }>({ n: 0, landed: {} })
-  const loadOne = useCallback(async ({ id, fig: f, key, days }: FigureRead) => {
+  const loadOne = useCallback(async ({ id, fig: f, key, days, fields }: FigureRead) => {
     const n = ++order.current.n
     const land = (d: { rows: NcRecord[]; err?: string }) => {
       if (wanted.current[id] !== key || n < (order.current.landed[id] ?? 0)) return
@@ -32,7 +32,7 @@ export function useFigureRows(reads: FigureRead[], sec: number | undefined): Fig
       setData((all) => ({ ...all, [id]: { ...d, key } }))
     }
     try {
-      const limit = Math.min(f.limit ?? FIGURE_LIMIT, FIGURE_LIMIT_MAX), ask = (filters?: Filter[]) => getRecords(f.tableId!, limit, { viewId: f.viewId, filters, where: f.where, conn: f.connectionId })
+      const limit = Math.min(f.limit ?? FIGURE_LIMIT, FIGURE_LIMIT_MAX), ask = (filters?: Filter[]) => getRecords(f.tableId!, limit, { viewId: f.viewId, filters, where: f.where, conn: f.connectionId, ...(fields ? { fields } : {}) })
       land({ rows: days ? (await rowsOfDays(ask, f.filters ?? [], days, limit)).rows : await ask(f.filters) })
     } catch (e) {
       land({ rows: [], err: String((e as Error).message ?? e) })

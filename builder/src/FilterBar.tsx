@@ -298,7 +298,7 @@ function FilterPanel({ block, columns, rows, state, onChange, fixed, items, allo
   const [table, setTable] = useState('')
   useEffect(() => { let live = true; if (block.tableId) getTableTitle(block.tableId, block.connectionId).then((t) => { if (live) setTable(t) }).catch(() => {}); return () => { live = false } }, [block.tableId, block.connectionId])
   // a filter handed over by a tile on another page is applied to the list as well (LiveBlock), so it counts here too
-  const { incoming } = useContext(NavCtx), n = incoming && columns.some((x) => x.title === incoming.field) ? count.filter((r) => filterMatches(r, incoming)).length : count.length
+  const { incoming, only } = useContext(NavCtx), n = incoming && (!only || only === block.id) && columns.some((x) => x.title === incoming.field) ? count.filter((r) => filterMatches(r, incoming)).length : count.length
   const canTwo = items.length >= 2 || (!!c.allowFilters && items.length >= 1)
   const match = (c.filterMatchLocked ? c.filterMatch : state.match ?? c.filterMatch) ?? 'all'
   const start = itemsOf({ block, columns, rows, state: emptyBar, onChange }, allowed)

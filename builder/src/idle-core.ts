@@ -18,3 +18,12 @@ export function minutesText(m: number): string {
   const r = Math.round(m)
   return `${r} minute${r === 1 ? '' : 's'}`
 }
+
+// Taps and keys inside a portal page's frame never reach the app's window. The script in the page says when it is used, and the
+// frame passes that on as one of these events, which the time-out screen and the screen lock listen to.
+export const USED_REAL = 'app-used', USED_ANY = 'app-moved'
+/** The event for a message from a portal page saying it is being used; nothing for any other message. */
+export const usedEvent = (d: unknown): string | undefined => {
+  const m = d as { __portal?: unknown; type?: unknown; real?: unknown } | null
+  return m && typeof m === 'object' && m.__portal === 1 && m.type === 'used' ? (m.real === true ? USED_REAL : USED_ANY) : undefined
+}

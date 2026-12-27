@@ -92,6 +92,8 @@ Prompts that work well:
 | `sensitive` | `true` = asks for the person's PIN every time they open it |
 | `dateRange` | One date choice at the top that elements can follow (Part 5) |
 | `blocks` | The elements, in reading order |
+| `search` | `{ "enabled": true, "placeholder": "Name, phone or number" }` = one search box for every list on the page, linked rows too. A list opts out with `config.pageSearch: false`; `config.searchFields` adds fields that are not shown |
+| `print` | `{ "enabled": true, "breaks": "lists" }` = a Print button. `lists` starts every list on a new sheet, `marked` only elements with `config.printBreak: true`. `config.printHide: true` leaves an element off the paper |
 | `portal` | Set = the page is your own HTML instead of elements. Don't add elements to it |
 
 ### An element (called a block in the file)
@@ -106,6 +108,7 @@ Prompts that work well:
 | `title` | Shown above it. `""` = no title |
 | `span` | Width, 1 to 12 (Part 4) |
 | `newRow` | `true` = starts a new row |
+| `under` | `true` = sits below the element before it, in the same column. That element's `span` is the column's width |
 | `connectionId`, `tableId`, `viewId` | Where the rows come from |
 | `sensitive` | `true` = only its title shows until the person enters their PIN |
 | `config` | Everything else |
@@ -117,6 +120,8 @@ Prompts that work well:
 - A page is **12 columns wide**. Elements fill it left to right, then wrap: `span` 6 + 6 is two halves, 4 + 4 + 4 thirds, 3 × 4 quarters, 8 + 4 a main part and a side part.
 - An element that doesn't fit in what is left of a row goes to the next row and leaves a gap. **Make each row add up to 12**, or put `"newRow": true` on the first element of the next row.
 - Elements in one row share its height, so a short tile beside a tall list has empty space under it. Give tiles a `height` or put them in a row of their own.
+- For a long list with a stack beside it: the list at `span` 7, the first of the stack at `span` 5, and `"under": true` on the others of the stack.
+- `config.accent` (a hex colour) gives an element a coloured heading bar, and a number tile a coloured edge. Use the same colour for a tile and the part it goes to.
 - **Narrower than 800 px, every element takes the full width**, one under the other, in the order of the list. That covers phones **and most tablets held upright**. So the order in `blocks` matters more than the widths: put the thing people came for first. (`theme.stackOnPhone: false` keeps the widths. Rarely a good idea.)
 
 ### Heights
@@ -154,6 +159,9 @@ Pick by the question the screen answers:
 | “Work through these one by one” | `review` |
 | “Add a new one” | `form` |
 | “What happened, in a sentence?” | `summary` |
+| “Who belongs to each of these?” (sessions and their people) | `relatedlist` |
+| “Is something wrong today?” | `alert` |
+| “Which times can people book?” | `times` |
 
 These settings work on any element with rows: `filters`, `sort` (`{ "field": "Due", "dir": "asc" }`), `limit`, `filterBar`, `allowFilters`, `record` or `recordViewId`, `actions`, `editable`.
 
@@ -163,7 +171,10 @@ These settings work on any element with rows: `filters`, `sort` (`{ "field": "Du
 
 **`gallery`**: `imageField`, `titleField`, `subtitleFields`, `imageFit` = cover / contain.
 
-**`number`**: `agg` = count / sum / avg / min / max, `field` (not for count), `tile` (`caption`, `icon`, `format`, `prefix`, `decimals`, `colors`, `goto` = `{ "pageId": "…" }` opens a page on a click).
+**`number`**: `agg` = count / sum / avg / min / max, `field` (not for count), `tile` (`caption`, `icon`, `format`, `prefix`, `decimals`, `colors`, `goto` = `{ "pageId": "…" }` opens a page on a click; with `"blockId"` it goes to that element, also on the same page; with a `filter` the lists there show only those, and `"only": true` filters just that element).
+
+- `tile.sub` is a second, smaller line: `{ "text": "{count piece/pieces} not ready", "filters": [ … ], "empty": "all ready", "warn": true }`. Its filters come on top of the tile's own.
+- `tile.from`: `{ "blockId": "…", "what": "count" }` takes the number from a `relatedlist` on the same page (`what` = count / lists / done / left), so tile and list always agree. `"more": [{ "blockId": "…" }]` adds other lists to it. Its `sub.text` can use `{lists}`, `{count}`, `{done}`, `{left}` and `{next}`. Such a tile needs no `tableId`.
 
 **`bar`**: `groupBy`, `agg`, `field`.
 
@@ -183,7 +194,62 @@ These settings work on any element with rows: `filters`, `sort` (`{ "field": "Du
 
 **`text`**: `text` with `markdown: true`, `callout` = info / warning / success. **`divider`** is a line. **`notes`** shows only in the builder: a good place to explain your design.
 
+**`relatedlist`**: rows of `tableId`, each opening to the rows linked to it.
+
+```json
+{
+  "titleTemplate": "{Starts At|time} · {Title}", "lineFields": ["Room"], "startField": "Starts At", "endField": "Ends At",
+  "open": "first-upcoming", "finishedLast": true, "countLabel": "people",
+  "editable": true, "editRoles": ["supervisor", "floor"],
+  "related": {
+    "paths": [[{ "linkField": "Listings", "tableId": "tbl_listings" }, { "linkField": "Attendees", "tableId": "tbl_people" }]],
+    "fields": ["Name", "Ticket Type"], "filters": [{ "field": "Ticket Status", "op": "neq", "value": "Cancelled" }],
+    "groupBy": "Order ID", "groupHeading": "{first:Name} · party of {count}", "expandable": true,
+    "countBy": { "step": 0, "field": "Active Tickets" },
+    "action": {
+      "label": "Check in", "groupLabel": "Check in all {count}", "restLabel": "Check in the rest", "doneLabel": "Checked in",
+      "progress": "{done} of {count} checked in", "doneWhen": { "field": "Checked In", "op": "eq", "value": "Yes" },
+      "set": { "Checked In": "Yes" }, "undo": { "Checked In": "No" }, "notBefore": "Starts At",
+      "alsoUpdate": { "tableId": "tbl_pieces", "match": { "Ticket Code": "{Barcode}" }, "onlyFrom": ["In System"], "set": { "Stage": "Checked In" }, "undo": { "Stage": "In System" } }
+    }
+  }
+}
+```
+
+- `open` = none / first / first-upcoming / all. Without `endField` a row is over `lasts` minutes after its start (missing = 120). `sameHeading: true` shows rows with the same heading as one.
+- `countBy` adds up a number field at a step of the path (0 = the first) and is never less than the rows listed. If that number can lag behind a refund, add `"issued"`: the field with how many there were before refunds. Rows your `filters` leave out that the count still includes are then taken off.
+- `placesField` (a number field of the parent) shows “9 of 12” and a bar. `soonMin` marks a row as on now that many minutes early. `gapNote` warns when more are counted than listed: `"{missing ticket/tickets} sold without a name here"`.
+- `action` is a button on every row and every group. It needs `editable`, and works for `editRoles`. `notBefore` is a date field of the parent row. `alsoUpdate` changes one matching record of a second table with it: both are saved or neither. Rule 7 covers it: don't change what it sets.
+- The same `related` settings work in a popup's “Related records” element.
+
+**`alert`**: a banner shown only when a number says so. `alert.figures` like super sum's, `alert.showWhen` (`[{ "figure": "people", "count": "gt", "value": 0 }]`; `count` = gt / gte / lt / lte / eq / neq), `alert.match` = any / all, `alert.template` (`"Closed today, but {people} people are booked"`), `alert.texts` (other words for a case: `[{ "when": { … }, "template": "…" }]`, the first that holds wins), `alert.tone` = danger / warning / info / success. A figure that can't be read is said, never taken for 0.
+
+**`times`**: a calendar to block days and times. `times.weekly` (`tableId`, `dayField`, `timeField`, `filters`), `times.blocked` (`tableId`, `shape` = day / time, `dateField`, `timeField`, `reasonField`), `times.daysAhead` (missing = 30), `times.webhook`, `times.roles`. Change only `daysAhead` and the title.
+
 **`timechart`**: see the charts guide. To restyle, change only `chartType` (auto / line / bars / stacked / table), `period`, `compare`, `lines`, `headline`, `targets`, `maxGroups`, `splitExclude`, `labels`, `legendOrder`, `startShown`, `autoSummary`, `gapFill` inside `config.timechart` (part 6 of the charts guide). Department colours are app-wide: `departmentColours` beside `pages`. Leave `sources` and `measures` alone.
+
+### Beside an element's name
+
+`headNote` writes numbers at the right of the name of a `grid`, `gallery`, `kanban`, `timeline` or `relatedlist`: `"{count piece/pieces} · {unique:Email|customer/customers}"`. A `relatedlist` uses its own numbers: `"{lists session/sessions} · {count person/people}"`. Write both words, for one and for many.
+
+### Lists: headings, many numbers, hidden rows
+
+These work on `grid`, `gallery` and `kanban`.
+
+- `groupHeading`: what a group's heading says: `"{name} · {count} · from {earliest:Time|time} · {list:Item}"`. The marks are `{name}`, `{count}`, `{earliest:Field}`, `{latest:Field}`, `{sum:Field}`, `{list:Field}` and `{first:Field}`; add `|time` or `|date`. `groupFallback` is the field used when the first is empty.
+- `paste`: `{ "fields": ["Tracking Number"], "label": "Paste many numbers" }` adds a box for up to 100 numbers, matched exactly in any upper or lower case. Those not found are listed.
+- `startHidden`: `{ "filters": [ … ], "label": "Show collected ones too" }` hides rows until the box is ticked or their number is pasted.
+
+### Looks: cards, people, three-part headings
+
+- `cards` on a `grid` shows rows as cards: `{ "photo": "Photo", "photoSize": "medium", "title": "#{Id} {Item}", "lines": "{Customer} · ordered {Ordered|date}", "pill": "Status", "tag": "Box", "across": 2 }`. `photo`, `pill` and `tag` are field names; `title` and `lines` are words with fields in curly brackets, each new line on its own line. `across` is 1 to 4. With `groupBy`, each group is one card and `groupLead` (left), `groupSub` (under the heading) and `groupNote` (right) fill its top. The heading itself is `groupHeading`.
+- `related.people` on a `relatedlist` shows linked people instead of a table: `{ "title": "{Name}", "under": "{list:Plan}", "side": "Paid €{sum:Price|money}", "each": "{Plan}", "notes": ["Notes"], "openWords": "Check in one at a time" }`. A group shows ×3 beside the name. `related.action.color` colours its button.
+- `headLead` and `headSub` on a `relatedlist` put large words (a time) and small words under them at the left of each heading. `titleTemplate` is then the middle.
+- `toolsPanel: true` puts the filter boxes, the pasted numbers and the hidden rows' tick box in one panel.
+- `tile.align: "left"` starts a tile's number at the left, with a bold caption.
+- A button's `shape`: `outline`, `pill` or `outline-pill`. An update button's `look`: `inline` puts its questions beside it, with no window.
+- On a page: `dateRange: { "enabled": true, "look": "day" }` for one day at a time, and `oneRow: true` for dates and search on one row that stays in view.
+- `|time12` gives "2:30 PM" and `|money` gives "15.00".
 
 ### Filters
 
@@ -200,6 +266,10 @@ A list where every entry must match: `{ "field": "Status", "op": "neq", "value":
 ### Buttons on records (`config.actions`)
 
 Each has `id`, `label`, `color`, and where it shows: `inGrid`, `inRecord`, `inBulk`. You may change the label, colour, order and place. Leave what it does alone (rule 7).
+
+A button that changes the record can ask several questions first, saved in one go: `"prompts": [{ "field": "Stage", "options": ["In Storage", { "value": "Sent Home", "from": ["Ready"], "confirm": "Are you sure?" }], "required": true }, { "field": "Box", "requiredWhen": { "field": "Stage", "op": "eq", "value": "In Storage" }, "scan": true }]`. `from` offers a choice only when the record holds one of those now. If someone else changed the record meanwhile, nothing is saved.
+
+`"look": "dropdown"` draws such a button as a coloured dropdown showing what the first question's field is now. A choice is saved straight away, with an Undo; the window opens only when that choice needs another answer. Each option can have a `label` (“✓ Ready”) and a `color`.
 
 ---
 
@@ -311,8 +381,8 @@ The table and field names above are examples. Use the ones in the file you were 
 - [ ] The JSON parses, and the outer wrapper is as it was.
 - [ ] Every `tableId`, `connectionId`, `viewId` and field name you used is in the original file, spelled the same.
 - [ ] Every page and element has an `id`, and no two elements on a page share one.
-- [ ] Every `recordViewId`, `buttonId`, `group`, `sendFrom` and `goto.pageId` still points at something that exists.
-- [ ] Each row of elements adds up to 12.
+- [ ] Every `recordViewId`, `buttonId`, `group`, `sendFrom` and `goto.pageId` and `goto.blockId` still points at something that exists.
+- [ ] Each row of elements adds up to 12 (elements with `under` don't count).
 - [ ] Popup items don't overlap or go past column 12.
 - [ ] Compared with the original: nobody can see, edit or press more than before, no filter was loosened, and `sensitive` is still everywhere it was.
 - [ ] No element, button or field was dropped without saying so.

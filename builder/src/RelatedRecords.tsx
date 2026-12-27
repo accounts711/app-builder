@@ -3,9 +3,9 @@
 import { createContext, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import type { ReactNode, SyntheticEvent } from 'react'
 import { createPortal } from 'react-dom'
-import { updateRelatedRecord } from './api'
+import { runListAction, updateRelatedRecord } from './api'
 import { ConnContext, Thumbs, attachments, pictureItems } from './attachments'
-import { showText } from './data'
+import { cellText, showText } from './data'
 import { CellEditor, EditCtx, QuickSelect, TouchEditor, clickFor, editClickOf, editKind, editTip, isEditableType, isTicked } from './editing'
 import { FiltersEditor } from './FilterEditor'
 import { LINKABLE_TYPES } from './link-core'
@@ -14,7 +14,13 @@ import { isSlim, WAITING } from './grid-fields'
 import { getColumns, getLinked, getRecord } from './nocodb'
 import { RecordSheet, RecordView, linkText, saidValue } from './RecordView'
 import { RELATED_LIMIT, cleanPaths, isLinkCol, loadRelated, pathTables } from './related-core'
-import type { RelatedRow } from './related-core'
+import type { Related, RelatedRow } from './related-core'
+import { actionState, tooEarly } from './relatedlist-core'
+import { filterMatches } from './filter-core'
+import { headingText, sectionsOf } from './heading-core'
+import { linesOf, wordsOf } from './card-core'
+import './css/cards.css'
+import { ListActionSettings } from './ListActionSettings'
 import { oneTap, SAME } from './one-tap'
 import { useTouch } from './touch'
 import type { Block, ColumnMeta, EditClick, NcRecord, PopupView, RecordItem, RecordLayout, RelatedHop, RelatedSetup } from './types'
@@ -167,15 +173,10 @@ export const relatedEditable = (c?: ColumnMeta) => !!c && isEditableType(c) && !
 export function RelatedList({ it, row, cols, block, preview, click: popupClick }: { it: RecordItem; row: NcRecord; cols: ColumnMeta[]; block?: Block; preview?: boolean; click?: EditClick }) {
   const r = it.related
   const conn = useContext(ConnContext)
-  const edit = useContext(RelatedEditCtx)
-  const app = useContext(EditCtx)
   const tableId = block?.tableId
   const pk = cols.find((c) => c.pk)?.title
   const parentKey = pk ? row[pk] : undefined
-  const touch = useTouch() && !preview
-  const [state, setState] = useState<{ rows: RelatedRow[]; total: number; problems: string[]; truncated: boolean; err?: string; loading: boolean }>({ rows: [], total: 0, problems: [], truncated: false, loading: true })
-  const [open, setOpen] = useState<RelatedRow>()
-  const [ed, setEd] = useState<{ key: string; field: string }>()
+  const [state, setState] = useState<RelatedState>({ rows: [], total: 0, problems: [], truncated: false, loading: true })
   const setup = JSON.stringify(r ?? {})
   const which = `${tableId}|${String(parentKey)}|${setup}`
   const shownFor = useRef(which)
@@ -188,17 +189,41 @@ export function RelatedList({ it, row, cols, block, preview, click: popupClick }
     const fresh = shownFor.current !== which
     shownFor.current = which
     setState((s) => (fresh ? { rows: [], total: 0, problems: [], truncated: false, loading: true } : { ...s, loading: true }))
-    if (fresh) setEd(undefined)   // (only the same list again: what is being typed stays)
     loadRelated(tableId, parentKey, r, { columns: columnsOf(conn), linked: (t, c, k, fields) => getLinked(t, c, k, { fields, conn, limit: 1000 }) })
       .then((res) => {
         if (!on) return
         setState({ ...res, loading: false })
-        // with a mouse the editor is in the row: gone with it (a finger's is a sheet, which keeps what is being typed)
-        if (!touch) setEd((e) => (e && res.rows.some((x) => `${x.tableId}|${String(x.key)}` === e.key) ? e : undefined))
       }, (e: Error) => on && setState({ rows: [], total: 0, problems: [], truncated: false, err: e.message, loading: false }))
     return () => { on = false }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [setup, tableId, String(parentKey), conn, seen.n])
+  if (!r) return null
+  return <RelatedTable it={it} state={state} which={which} parentKeyOf={() => parentKey} block={block} preview={preview} click={popupClick} early={!!r.action?.notBefore && tooEarly(row[r.action.notBefore], Date.now())}
+    onRow={(x, now) => setState((s) => ({ ...s, rows: patched(s.rows, x, now) }))} />
+}
+
+export interface RelatedState extends Related { err?: string; loading: boolean }
+/** The rows with one of them changed. */
+export const patched = (rows: RelatedRow[], x: RelatedRow, now: NcRecord) => rows.map((y) => (y.tableId === x.tableId && y.key === x.key ? { ...y, row: { ...y.row, ...now } } : y))
+
+/**
+ * The rows of a related list as a table, wherever they were read: in a popup (RelatedList) or on a page (RelatedListBlock).
+ * `which` = whose list this is (another one starts afresh); `parentKeyOf` = the record a row is linked to, for the server's check.
+ */
+export function RelatedTable({ it, state, which, parentKeyOf, onRow, block, preview, click: popupClick, bare, early, spread }: { it: RecordItem; state: RelatedState; which: string; parentKeyOf: (x: RelatedRow) => unknown; onRow: (x: RelatedRow, now: NcRecord) => void; block?: Block; preview?: boolean; click?: EditClick; bare?: boolean; early?: boolean /* the button is for a day still to come */; spread?: boolean /* every group open: found by a search, or printing */ }) {
+  const r = it.related
+  const conn = useContext(ConnContext)
+  const edit = useContext(RelatedEditCtx)
+  const app = useContext(EditCtx)
+  const touch = useTouch() && !preview
+  const [open, setOpen] = useState<RelatedRow>()
+  const [ed, setEd] = useState<{ key: string; field: string }>()
+  useEffect(() => { setEd(undefined) }, [which])   // (only the same list again: what is being typed stays)
+  // with a mouse the editor is in the row: gone with it (a finger's is a sheet, which keeps what is being typed)
+  useEffect(() => { if (!touch) setEd((e) => (e && state.rows.some((x) => `${x.tableId}|${String(x.key)}` === e.key) ? e : undefined)) }, [state.rows, touch])
+  const rowId = (x: RelatedRow) => `${x.tableId}|${String(x.key)}`
+  const busyNow = useRef(new Set<string>()), [busy, setBusy] = useState<ReadonlySet<string>>(() => new Set()), [bad, setBad] = useState('')
+  const [groups, setGroups] = useState<ReadonlySet<string>>(() => new Set())   // groups opened by hand
   const [ticking, setTicking] = useState<Record<string, boolean>>({})   // for a finger: ticks shown at once, while they are being saved
   const kept = useRef<RelatedRow>(undefined)
   const wish = useRef(new Map<string, boolean | undefined>())   // per tick box being saved: what was tapped meanwhile (the last tap counts)
@@ -211,8 +236,8 @@ export function RelatedList({ it, row, cols, block, preview, click: popupClick }
   const click: EditClick = popupClick ?? (block ? editClickOf(block.config, 'popup') : 'double')
   const save = async (x: RelatedRow, field: string, value: unknown) => {
     try {
-      const res = await updateRelatedRecord(app.appId!, { blockId: edit.blockId!, sourceId: edit.sourceId }, { itemId: it.id, parentKey, tableId: x.tableId }, x.key, { [field]: value })
-      const show = (now: NcRecord) => setState((s) => ({ ...s, rows: s.rows.map((y) => (y.tableId === x.tableId && y.key === x.key ? { ...y, row: { ...y.row, ...now } } : y)) }))
+      const res = await updateRelatedRecord(app.appId!, { blockId: edit.blockId!, sourceId: edit.sourceId }, { itemId: it.id, parentKey: parentKeyOf(x), tableId: x.tableId }, x.key, { [field]: value })
+      const show = (now: NcRecord) => onRow(x, now)
       show(res.row)
       if (touch) saved(savedText(field, saidValue(x.cols.find((c) => c.title === field), value)), res.undo, show)
     } catch (e) { notify((e as Error).message, 'error') }
@@ -226,7 +251,57 @@ export function RelatedList({ it, row, cols, block, preview, click: popupClick }
     wish.current.delete(id)
     setTicking((t) => { const n = { ...t }; delete n[id]; return n })
   }
-  const title = r.title ?? ''
+  // ---------- the button on rows and groups ----------
+  const act = r.action?.label && r.action.set && Object.keys(r.action.set).length && r.action.doneWhen?.field ? r.action : undefined
+  const mayPress = !!act && !preview && !!edit.allowed && app.appId != null && !!edit.blockId
+  const press = async (xs: RelatedRow[], on: boolean) => {
+    const todo = xs.filter((x) => !busyNow.current.has(rowId(x)) && filterMatches(x.row, act!.doneWhen) !== on)
+    if (!todo.length) return
+    todo.forEach((x) => busyNow.current.add(rowId(x))); setBusy(new Set(busyNow.current)); setBad('')
+    const names = todo.map((x) => showText(x.row[fields[0]], x.cols.find((c) => c.title === fields[0]))).filter(Boolean).join(', ') || 'That row'
+    try {
+      const res = await runListAction(app.appId!, { blockId: edit.blockId!, sourceId: edit.sourceId }, it.id, act!, on, todo.map((x) => ({ tableId: x.tableId, key: x.key, parentKey: parentKeyOf(x) })))
+      for (const n of res.rows) { const x = todo.find((y) => y.tableId === n.tableId && String(y.key) === String(n.key)); if (x) onRow(x, n.row) }
+      if (res.notes?.length) setBad(`${names}: ${res.notes.join(' ')}`)
+    } catch (e) { setBad(`${names}: ${on ? `“${act!.label}” was not saved.` : 'the undo was not saved.'} ${(e as Error).message}`) }
+    finally { todo.forEach((x) => busyNow.current.delete(rowId(x))); setBusy(new Set(busyNow.current)) }
+  }
+  const buttons = (xs: RelatedRow[]) => {
+    const st = actionState(act!, xs.map((x) => x.row)), saving = xs.some((x) => busy.has(rowId(x))), undo = !!act!.undo && Object.keys(act!.undo).length > 0
+    return (
+      <div className="rel-act" onClick={(e) => e.stopPropagation()} onKeyDown={(e) => e.stopPropagation()}>
+        {st.left ? <button type="button" className="rel-do" style={act!.color ? { ['--do' as string]: act!.color } : undefined} disabled={!mayPress || early || saving} title={early ? 'This opens on the day itself' : undefined} onClick={() => void press(xs, true)}>{saving ? 'Saving…' : st.label}</button>
+          : <span className="rel-done">{saving ? 'Saving…' : `✓ ${act!.doneLabel?.trim() || 'Done'}`}</span>}
+        {undo && !st.left && mayPress && !saving && <button type="button" className="rel-undo" onClick={() => void press(xs, false)}>Undo</button>}
+      </div>
+    )
+  }
+  /** One party (or one person) in the people look. */
+  const party = (g: { key: string; name: string; rows: RelatedRow[] }) => {
+    const p = r.people!, rs = g.rows.map((x) => x.row), cols = g.rows[0].cols, many = g.rows.length > 1, own = fields[0] ? cellText(rs[0][fields[0]]) : '', st = act && actionState(act, rs)
+    const shut = many && !spread && !groups.has(g.key), noted = (xs: NcRecord[]) => (Array.isArray(p.notes) ? p.notes : []).flatMap((f) => [...new Set(xs.map((x) => showText(x[f], cols.find((c) => c.title === f)).trim()).filter(Boolean))].map((t) => ({ f, t })))
+    const notes = (xs: NcRecord[]) => noted(xs).map((n) => <span key={n.f + n.t} className="pp-note"><span className="sr-only">{n.f}: </span>{n.t}</span>), side = linesOf(p.side, g.name, rs, cols)
+    const name = (words: string, x: RelatedRow) => <button type="button" className="pp-name" title="Open this record" onClick={(e) => { e.stopPropagation(); setOpen(x) }}>{words || '(no name)'}</button>
+    return (
+      <div key={g.key} className={'pp' + (st && !st.left ? ' done' : '') + (side.length ? ' has-side' : '')}>
+        <div className="pp-main">
+          {name(wordsOf(p.title, g.name, rs, cols, own), g.rows[0])}{many && <span className="pp-count">×{g.rows.length}</span>}
+          {linesOf(p.under, g.name, rs, cols).map((l, n) => <p key={n}>{l}</p>)}
+          {many && !spread && <button type="button" className="pp-open" aria-expanded={!shut} onClick={(e) => { e.stopPropagation(); setGroups((o) => { const n = new Set(o); if (n.has(g.key)) n.delete(g.key); else n.add(g.key); return n }) }}><span className="group-chev" aria-hidden="true">▾</span>{(typeof p.openWords === 'string' && p.openWords.trim()) || 'Show each one'}</button>}
+          {notes(rs)}
+        </div>
+        {side.length > 0 && <div className="pp-side">{side.map((l, n) => <p key={n}>{l}</p>)}</div>}
+        {act && <div className="pp-act">{buttons(g.rows)}{many && st?.progress && st.done > 0 && st.left > 0 && <span className="rel-progress">{st.progress}</span>}</div>}
+        {many && !shut && <ul className="pp-each">{g.rows.map((x) => (
+          <li key={rowId(x)} className={act && filterMatches(x.row, act.doneWhen) ? 'done' : undefined}>
+            <div className="pp-main">{name(wordsOf(p.title, '', [x.row], x.cols, fields[0] ? cellText(x.row[fields[0]]) : ''), x)}{linesOf(p.each, '', [x.row], x.cols).map((l, n) => <p key={n}>{l}</p>)}</div>
+            {act && <div className="pp-act">{buttons([x])}</div>}
+          </li>
+        ))}</ul>}
+      </div>
+    )
+  }
+  const title = bare ? '' : r.title ?? ''
   // the value being changed with a finger: its editor is a sheet over the list, not a box in the cell
   // (kept while it is open, also when the list was read again without that record)
   const idOf = (x?: RelatedRow) => x && `${x.tableId}|${String(x.key)}`
@@ -235,20 +310,31 @@ export function RelatedList({ it, row, cols, block, preview, click: popupClick }
   const edRow = found ?? (touch && ed && idOf(kept.current) === ed.key ? kept.current : undefined), edCol = edRow?.cols.find((c) => c.title === ed!.field)
   // with a mouse: when every column shown takes the click itself (dropdowns, tick boxes), the row gets a button to open its record by
   const taken = (x: RelatedRow, f: string) => { const c = x.cols.find((y) => y.title === f); return canEdit && !!r.editFields?.includes(f) && relatedEditable(c) && (editKind(c) === 'check' || clickFor(click, c) === 'single') }
+  // rows of one party or order sit together, under a heading
+  const byRow = new Map(state.rows.map((x) => [x.row, x]))
+  const sections = r.groupBy ? sectionsOf(state.rows.map((x) => x.row), r.groupBy, state.rows[0]?.cols.find((c) => c.title === r.groupBy)).map((g) => ({ ...g, rows: g.rows.map((x) => byRow.get(x)!) })) : undefined
   const openBtn = !touch && state.rows.some((x) => fields.every((f) => taken(x, f)))
   return (
     <div className="rel-list">
-      {(title || r.showCount) && <div className="rel-title">{title}{r.showCount && !state.loading && <small> ({state.total})</small>}</div>}
+      {!bare && (title || r.showCount) && <div className="rel-title">{title}{r.showCount && !state.loading && <small> ({state.total})</small>}</div>}
       {!paths.length ? <p className="hint">Choose which link fields to follow (in the designer).</p>
-        : !fields.length ? <p className="hint">Choose the columns to show (in the designer).</p>
+        : !fields.length && !r.people?.title ? <p className="hint">Choose the columns to show (in the designer).</p>
         : state.err ? <p className="err">{state.err}</p>
         : (
           <div className="rel-scroll">
-            <table className="rel-table">
-              <thead><tr>{fields.map((f) => <th key={f}>{f}</th>)}{(touch || openBtn) && <th className={openBtn ? 'open-cell' : undefined} aria-label="Open" />}</tr></thead>
+            {early && act && state.rows.length > 0 && <p className="hint">“{act.label}” opens on the day itself.</p>}
+            {r.people ? <div className="pps">{(sections ?? state.rows.map((x) => ({ key: rowId(x), name: '', rows: [x] }))).map(party)}</div>
+            : <table className={'rel-table' + (act ? ' has-act' : '')}>
+              <thead><tr>{fields.map((f) => <th key={f}>{f}</th>)}{act && <th aria-label={act.label} />}{(touch || openBtn) && <th className={openBtn ? 'open-cell' : undefined} aria-label="Open" />}</tr></thead>
               <tbody>
-                {state.rows.map((x) => (
-                  <tr key={`${x.tableId}|${String(x.key)}`} onClick={() => !ed && setOpen(x)} title="Open this record">
+                {(sections ?? [{ key: '', name: '', rows: state.rows }]).map((g) => {
+                  const solo = !!r.expandable && g.rows.length === 1, folds = !!r.expandable && !solo, shut = !!sections && folds && !spread && !groups.has(g.key), st = act && actionState(act, g.rows.map((x) => x.row))
+                  const says = sections && (r.groupHeading?.trim() ? headingText(r.groupHeading, g.name, g.rows.map((x) => x.row), g.rows[0].cols) : g.name)
+                  return [sections && !solo && <tr key={'g|' + g.key} className={'rel-group' + (st && !st.left ? ' done' : '')}><td colSpan={fields.length + (touch || openBtn ? 1 : 0)}>
+                    {folds && !spread ? <button type="button" className="rel-fold" aria-expanded={!shut} onClick={() => setGroups((o) => { const n = new Set(o); if (n.has(g.key)) n.delete(g.key); else n.add(g.key); return n })}><span className="group-chev" aria-hidden="true">▾</span>{says}</button> : says}
+                    {st?.progress && <span className="rel-progress">{st.progress}</span>}
+                  </td>{act && <td className="rel-actcell">{buttons(g.rows)}</td>}</tr>, ...(shut ? [] : g.rows).map((x) => (
+                  <tr key={`${x.tableId}|${String(x.key)}`} className={[act && filterMatches(x.row, act.doneWhen) ? 'done' : '', sections && !solo ? 'in-group' : ''].filter(Boolean).join(' ') || undefined} onClick={() => !ed && setOpen(x)} title="Open this record">
                     {fields.map((f) => {
                       const col = x.cols.find((c) => c.title === f)
                       const can = canEdit && !!r.editFields?.includes(f) && relatedEditable(col)
@@ -256,7 +342,7 @@ export function RelatedList({ it, row, cols, block, preview, click: popupClick }
                       if (can && touch) {
                         const id = `${x.tableId}|${String(x.key)}|${f}`, on = ticking[id] ?? isTicked(v)
                         return (
-                          <td key={f} className="rel-ed" onClick={(e) => e.stopPropagation()}>
+                          <td key={f} data-label={f} className="rel-ed" onClick={(e) => e.stopPropagation()}>
                             {col!.uidt === 'Checkbox' ? <label className="rel-tick"><input type="checkbox" checked={on} aria-label={f} onChange={() => void tick(x, f, !on)} /></label>
                               : <button type="button" className="rel-go" data-ed={editKind(col)} aria-label={`Change ${f}`} onClick={() => setEd({ key: `${x.tableId}|${String(x.key)}`, field: f })}>{cellOf(v, col, conn) || <i>Add</i>}</button>}
                           </td>
@@ -264,32 +350,35 @@ export function RelatedList({ it, row, cols, block, preview, click: popupClick }
                       }
                       if (can && col!.uidt === 'Checkbox') {
                         const on = v === true || v === 1 || v === 'true'
-                        return <td key={f} className="rel-check" onClick={(e) => e.stopPropagation()}><input type="checkbox" checked={on} aria-label={f} onChange={() => { setEd(undefined); void save(x, f, !on) }} /></td>
+                        return <td key={f} data-label={f} className="rel-check" onClick={(e) => e.stopPropagation()}><input type="checkbox" checked={on} aria-label={f} onChange={() => { setEd(undefined); void save(x, f, !on) }} /></td>
                       }
                       const me = ed && ed.key === `${x.tableId}|${String(x.key)}` && ed.field === f
                       const pick = can && me && editKind(col) === 'select'   // a dropdown lies over its cell, so nothing in the list moves
-                      if (can && me) return <td key={f} className={pick ? 'ed-cell one picking' : 'editing'} data-ed={pick ? 'select' : undefined} onClick={(e) => e.stopPropagation()}>{pick && cellOf(v, col, conn)}<CellEditor col={col!} value={v} onCancel={() => setEd(undefined)} onCommit={(nv) => { setEd(undefined); void save(x, f, nv) }} /></td>
+                      if (can && me) return <td key={f} data-label={f} className={pick ? 'ed-cell one picking' : 'editing'} data-ed={pick ? 'select' : undefined} onClick={(e) => e.stopPropagation()}>{pick && cellOf(v, col, conn)}<CellEditor col={col!} value={v} onCancel={() => setEd(undefined)} onCommit={(nv) => { setEd(undefined); void save(x, f, nv) }} /></td>
                       const how = clickFor(click, col)
                       const start = (e: React.MouseEvent) => { e.stopPropagation(); setEd({ key: `${x.tableId}|${String(x.key)}`, field: f }) }
                       return (
-                        <td key={f} className={can ? 'ed-cell' + (how === 'single' ? ' one' : '') : undefined} data-ed={can ? editKind(col) : undefined} title={can ? editTip(how) : undefined}
+                        <td key={f} data-label={f} className={can ? 'ed-cell' + (how === 'single' ? ' one' : '') : undefined} data-ed={can ? editKind(col) : undefined} title={can ? editTip(how) : undefined}
                           onClick={can && how === 'single' ? start : undefined} onDoubleClick={can ? start : undefined}>
                           {cellOf(v, col, conn)}{can && <QuickSelect col={col} value={v} onPick={(nv) => void save(x, f, nv)} />}
                         </td>
                       )
                     })}
+                    {act && <td className="rel-actcell">{buttons([x])}</td>}
                     {openBtn && <td className="open-cell" onClick={(e) => e.stopPropagation()}><button type="button" className="row-open" title="Open this record" aria-label="Open this record" onClick={() => setOpen(x)}>⤢</button></td>}
                     {touch && <td className="row-go"><button type="button" aria-label="Open this record" onClick={(e) => { e.stopPropagation(); setOpen(x) }}>›</button></td>}
                   </tr>
-                ))}
+                ))]
+                })}
               </tbody>
-            </table>
+            </table>}
             {state.loading && !state.rows.length && <p className="hint">Loading…</p>}
-            {!state.loading && !state.rows.length && !state.problems.length && <p className="hint">{preview && parentKey == null ? 'Rows appear here for a real record.' : 'None yet.'}</p>}
+            {!state.loading && !state.rows.length && !state.problems.length && <p className="hint">{preview && which.split('|')[1] === 'undefined' ? 'Rows appear here for a real record.' : 'None yet.'}</p>}
             {state.total > state.rows.length && <p className="hint">Showing {state.rows.length} of {state.total}.</p>}
             {state.truncated && <p className="hint">Only the first 200 linked records at each step were followed.</p>}
           </div>
         )}
+      {bad && <p className="rel-bad" role="alert"><span>{bad}</span><button type="button" onClick={() => setBad('')}>OK</button></p>}
       {state.problems.map((p) => <p key={p} className="hint warn">{p}</p>)}
       {edRow && edCol && <TouchEditor col={edCol} value={edRow.row[edCol.title]} onCommit={(v) => { setEd(undefined); void save(edRow, edCol.title, v) }} onClose={() => setEd(undefined)} />}
       {open && <StackedRecord tableId={open.tableId} recordKey={open.key} viewId={r.recordViewId} onClose={() => setOpen(undefined)} />}
@@ -339,7 +428,7 @@ function HopSelect({ tableId, conn, value, first, onChange }: { tableId?: string
 }
 
 /** The builder's settings for a "Related records" element (in the popup designer's side panel). */
-export function RelatedSetupPanel({ it, rootTable, conn, popupViews, onChange }: { it: RecordItem; rootTable?: string; conn?: string; popupViews: PopupView[]; onChange: (r: RelatedSetup) => void }) {
+export function RelatedSetupPanel({ it, rootTable, conn, popupViews, onChange, onPage }: { it: RecordItem; rootTable?: string; conn?: string; popupViews: PopupView[]; onPage?: boolean /* a list on a page has its own headings */; onChange: (r: RelatedSetup) => void }) {
   const r: RelatedSetup = it.related ?? { paths: [], fields: [] }
   // fields people may change are always among the columns shown (a column taken off stops being changeable)
   const set = (p: Partial<RelatedSetup>) => {
@@ -367,8 +456,8 @@ export function RelatedSetupPanel({ it, rootTable, conn, popupViews, onChange }:
   const missing = shown.filter((f) => endCols.length > 0 && !endCols.some((c) => c.title === f))
   return (
     <div className="stack rel-setup">
-      <label>Name above the list<input value={r.title ?? ''} placeholder="e.g. Attendees" onChange={(e) => set({ title: e.target.value || undefined })} /></label>
-      <label className="check"><input type="checkbox" checked={!!r.showCount} onChange={(e) => set({ showCount: e.target.checked || undefined })} />Show how many, e.g. “Attendees (12)”</label>
+      {!onPage && <><label>Name above the list<input value={r.title ?? ''} placeholder="e.g. Attendees" onChange={(e) => set({ title: e.target.value || undefined })} /></label>
+      <label className="check"><input type="checkbox" checked={!!r.showCount} onChange={(e) => set({ showCount: e.target.checked || undefined })} />Show how many, e.g. “Attendees (12)”</label></>}
       <fieldset><legend>Which records</legend>
         <small className="hint">Follow link fields from this record. Two steps reach records linked to the linked ones (a session's listings, then their attendees). Add more paths to list several tables together.</small>
         {(r.paths ?? []).map((p, i) => (
@@ -401,6 +490,17 @@ export function RelatedSetupPanel({ it, rootTable, conn, popupViews, onChange }:
               </label>
             )}
           </div>
+          <label>Put rows together by
+            <select value={r.groupBy ?? ''} onChange={(e) => set({ groupBy: e.target.value || undefined, ...(e.target.value ? {} : { groupHeading: undefined }) })}>
+              <option value="">— one list —</option>
+              {endCols.filter((c) => !c.pk).map((c) => <option key={c.title}>{c.title}</option>)}
+            </select>
+          </label>
+          {r.groupBy && <label>Heading of each group
+            <input value={r.groupHeading ?? ''} placeholder="{name}" onChange={(e) => set({ groupHeading: e.target.value || undefined })} />
+            <small className="hint">e.g. <code>{'{first:Attendee Name} · party of {count}'}</code>. Empty = the value itself.</small>
+          </label>}
+          {r.groupBy && <label className="check"><input type="checkbox" checked={!!r.expandable} onChange={(e) => set({ expandable: e.target.checked || undefined })} />A group is one line that opens to its rows (a group of one is just its row)</label>}
           <FiltersEditor filters={r.filters ?? []} columns={endCols} onChange={(f) => set({ filters: f.length ? f : undefined })} legend="Only rows where (all must match)" hint="e.g. Ticket Status is not Cancelled." />
           <label>Most rows shown
             <input type="number" min={1} max={1000} value={r.limit ?? RELATED_LIMIT} onChange={(e) => set({ limit: Math.max(1, Math.min(1000, +e.target.value || RELATED_LIMIT)) })} />
@@ -413,7 +513,7 @@ export function RelatedSetupPanel({ it, rootTable, conn, popupViews, onChange }:
           </label>
           {shown.some((f) => relatedEditable(endCols.find((c) => c.title === f))) && (
             <fieldset><legend>People can change right in the list</legend>
-              <small className="hint">Only people who may edit in this popup (its block's or table's Editing section), only on records in this list. A tick box changes with one click.</small>
+              <small className="hint">Only people who may edit {onPage ? 'here (under Editing below)' : 'in this popup (its block\'s or table\'s Editing section)'}, only on records in this list. A tick box changes with one click.</small>
               {shown.filter((f) => relatedEditable(endCols.find((c) => c.title === f))).map((f) => (
                 <label key={f} className="check"><input type="checkbox" checked={!!r.editFields?.includes(f)} onChange={(e) => set({ editFields: (() => { const n = toggle(r.editFields ?? [], f, e.target.checked); return n.length ? n : undefined })() })} />{f}</label>
               ))}
@@ -421,6 +521,7 @@ export function RelatedSetupPanel({ it, rootTable, conn, popupViews, onChange }:
           )}
         </>
       )}
+      {ends.length > 0 && <ListActionSettings r={r} cols={endCols} rootTable={rootTable} conn={conn} onChange={(action) => set({ action })} />}
       <small className="hint">Needs a NocoDB connection. People who use the app can read the tables these steps lead to.</small>
     </div>
   )

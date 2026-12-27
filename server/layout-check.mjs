@@ -2,12 +2,12 @@
 // the element and the setting. Only the kind is checked: unknown settings and element types are left alone, because a newer
 // builder may have made them, and parts that are merely missing are filled in when the element is drawn (normalize-core.ts).
 const isObj = (x) => !!x && typeof x === 'object' && !Array.isArray(x)
-const LISTS = ['actions', 'filterBar', 'editRoles', 'editFields', 'popupEditFields', 'allowFilterFields', 'columns', 'rules', 'filters', 'fields', 'laneOrder', 'hiddenLanes', 'subtitleFields', 'sources']
-const OBJECTS = ['record', 'style', 'sort', 'button', 'tile', 'calendar', 'timeline', 'supersum', 'form', 'review', 'timechart', 'dateScope', 'drill', 'summary']
+const LISTS = ['actions', 'filterBar', 'editRoles', 'editFields', 'popupEditFields', 'allowFilterFields', 'columns', 'rules', 'filters', 'fields', 'laneOrder', 'hiddenLanes', 'subtitleFields', 'sources', 'searchFields', 'lineFields']
+const OBJECTS = ['record', 'style', 'sort', 'button', 'tile', 'calendar', 'timeline', 'supersum', 'form', 'review', 'timechart', 'dateScope', 'drill', 'summary', 'related', 'alert', 'times', 'paste', 'startHidden', 'cards']
 /** Lists of objects inside an element's own settings: [settings key, list key]. */
-const INNER = [['calendar', 'sources'], ['supersum', 'figures'], ['supersum', 'terms'], ['supersum', 'colors'], ['review', 'sources'], ['timechart', 'sources'], ['timechart', 'measures'], ['timechart', 'targets'], ['summary', 'figures'], ['drill', 'filters']]
+const INNER = [['calendar', 'sources'], ['supersum', 'figures'], ['supersum', 'terms'], ['supersum', 'colors'], ['review', 'sources'], ['timechart', 'sources'], ['timechart', 'measures'], ['timechart', 'targets'], ['summary', 'figures'], ['drill', 'filters'], ['alert', 'figures'], ['alert', 'showWhen'], ['alert', 'texts'], ['startHidden', 'filters'], ['related', 'filters'], ['related', 'sort']]
 /** Settings inside a group that must be a list, a group or some text: [group, setting, kind]. */
-const PARTS = [['drill', 'columns', 'list'], ['calendar', 'heat', 'group'], ['supersum', 'spark', 'group'], ['supersum', 'breakdown', 'group'], ['summary', 'template', 'text']]
+const PARTS = [['drill', 'columns', 'list'], ['calendar', 'heat', 'group'], ['supersum', 'spark', 'group'], ['supersum', 'breakdown', 'group'], ['summary', 'template', 'text'], ['related', 'paths', 'list'], ['related', 'fields', 'list'], ['related', 'editFields', 'list'], ['related', 'searchFields', 'list'], ['related', 'countBy', 'group'], ['tile', 'from', 'group'], ['tile', 'sub', 'group'], ['alert', 'template', 'text'], ['paste', 'fields', 'list'], ['times', 'weekly', 'group'], ['times', 'blocked', 'group'], ['times', 'roles', 'list'], ['related', 'people', 'group'], ['cards', 'photo', 'text'], ['cards', 'title', 'text'], ['cards', 'lines', 'text'], ['cards', 'pill', 'text'], ['cards', 'tag', 'text'], ['cards', 'groupLead', 'text'], ['cards', 'groupSub', 'text'], ['cards', 'groupNote', 'text']]
 const KINDS = { list: [Array.isArray, 'a list'], group: [isObj, 'a group of settings ({ … })'], text: [(v) => typeof v === 'string', 'some text'] }
 /** What a super sum's `breakdown` must look like: each setting's test, and how to say it. (The same tests as splitFit in normalize-core.ts.) */
 const SPLIT_SHOW = ['amount', 'share', 'change']
@@ -56,6 +56,9 @@ export function layoutIssues(layout) {
         if (p.dateRange.stepBy !== undefined && p.dateRange.stepBy !== null && !STEPS.includes(p.dateRange.stepBy)) add('dateRange.stepBy', `On ${page}: "dateRange.stepBy" must be one of ${STEPS.join(', ')}.`)
       }
     }
+    const words = (o, k) => o[k] === undefined || o[k] === null || typeof o[k] === 'string'
+    if (p.search !== undefined && p.search !== null && !(isObj(p.search) && words(p.search, 'placeholder'))) add('search', `On ${page}: "search" must be a group such as { "enabled": true, "placeholder": "…" }.`)
+    if (p.print !== undefined && p.print !== null && !(isObj(p.print) && words(p.print, 'label') && [undefined, null, 'lists', 'marked'].includes(p.print.breaks))) add('print', `On ${page}: "print" must be a group such as { "enabled": true, "breaks": "lists" }.`)
     if (p.blocks === undefined && p.portal) return
     if (!Array.isArray(p.blocks)) { add('blocks', `On ${page}: "blocks" must be a list.`); return }
     const ids = new Set()
@@ -69,6 +72,7 @@ export function layoutIssues(layout) {
       else if (ids.has(b.id)) add(`${bk}|same id`, `${at}: another element on the page has the same "id" (${b.id}).`)
       else ids.add(b.id)
       if (typeof b.type !== 'string' || !b.type) bad('type', 'the kind of element, such as "grid"')
+      if (b.under !== undefined && b.under !== null && typeof b.under !== 'boolean') bad('under', 'true or false')
       if (b.sensitive !== undefined && b.sensitive !== null && typeof b.sensitive !== 'boolean') bad('sensitive', 'true or false')
       if (b.config === undefined || b.config === null) return
       if (!isObj(b.config)) { bad('config', 'a group of settings ({ … })'); return }
@@ -77,6 +81,15 @@ export function layoutIssues(layout) {
       for (const k of OBJECTS) if (c[k] !== undefined && c[k] !== null && !isObj(c[k])) bad(k, 'a group of settings ({ … })')
       if (c.emptyState !== undefined && c.emptyState !== null && typeof c.emptyState !== 'string') bad('emptyState', KINDS.text[1])
       if (c.dateNote !== undefined && c.dateNote !== null && !['boolean', 'string'].includes(typeof c.dateNote)) bad('dateNote', 'true, false or some text')
+      for (const k of ['titleTemplate', 'groupHeading', 'groupFallback', 'countLabel', 'startField', 'endField', 'headNote', 'gapNote', 'placesField', 'headLead', 'headSub']) if (c[k] !== undefined && c[k] !== null && typeof c[k] !== 'string') bad(k, KINDS.text[1])
+      if (Array.isArray(c.actions)) c.actions.forEach((a, i) => { if (isObj(a) && a.prompts !== undefined && a.prompts !== null && !(Array.isArray(a.prompts) && a.prompts.every((q) => isObj(q) && typeof q.field === 'string'))) bad(`actions[${i}].prompts`, 'a list such as [{ "field": "Stage", "required": true }]', `actions[${idOf(a, i)}].prompts`) })
+      if (c.accent !== undefined && c.accent !== null && typeof c.accent !== 'string') bad('accent', 'a colour such as "#7c3aed"')
+      const act = isObj(c.related) ? c.related.action : undefined
+      if (act !== undefined && act !== null) {
+        const also = isObj(act) ? act.alsoUpdate : undefined
+        if (!isObj(act) || typeof act.label !== 'string' || !isObj(act.doneWhen) || typeof act.doneWhen.field !== 'string' || !isObj(act.set) || (act.undo !== undefined && !isObj(act.undo))) bad('related.action', 'a group such as { "label": "Check in", "doneWhen": { "field": "Arrived", "op": "eq", "value": "Yes" }, "set": { "Arrived": "Yes" }, "undo": { "Arrived": "No" } }')
+        else if (also !== undefined && !(isObj(also) && isObj(also.match) && isObj(also.set) && (also.onlyFrom === undefined || Array.isArray(also.onlyFrom)))) bad('related.action.alsoUpdate', 'a group with "tableId", "match", "set" and perhaps "onlyFrom" (a list) and "undo"')
+      }
       for (const [g, k, kind] of PARTS) {
         const v = isObj(c[g]) ? c[g][k] : undefined
         if (v !== undefined && v !== null && !KINDS[kind][0](v)) bad(`${g}.${k}`, KINDS[kind][1])

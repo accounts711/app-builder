@@ -13,6 +13,11 @@ import type { ToastAction } from './n8n'
 import { getColumns, listTables } from './nocodb'
 import { oneTap } from './one-tap'
 import { promptAnswer, promptBox, promptStart } from './prompt-core'
+import { usePromptForm } from './PromptForm'
+import { InlineButton, PickButton } from './PickButton'
+import { btnStyle, shapeCls } from './button-look'
+import { PromptsCfg } from './PromptsCfg'
+import { askedFields, promptsOf, seenOf } from './prompts-core'
 import { buzz, useOver, useTouch } from './touch'
 import { isLinkType } from './types'
 import type { ActionButton, Block, BlockConfig, ButtonCondition, ColumnMeta, DaysSetup, NcRecord, TableMeta } from './types'
@@ -25,6 +30,8 @@ const blankButton = (): ActionButton => ({ id: uid(), label: 'Run automation', w
 
 /** Runtime button: "update" changes the record itself, "duplicate" copies it onto days, "copy" makes one new record; any other POSTs the row to n8n. */
 export function ActionBtn(props: { button: ActionButton; block: Block; row: NcRecord; disabled?: boolean }) {
+  if (isUpdate(props.button) && props.button.look === 'dropdown' && promptsOf(props.button).length) return <PickButton {...props} />
+  if (isUpdate(props.button) && props.button.look === 'inline' && promptsOf(props.button).length) return <InlineButton {...props} window={<UpdateBtn {...props} />} />
   return isUpdate(props.button) ? <UpdateBtn {...props} /> : isDuplicate(props.button) ? <DuplicateBtn {...props} /> : isCopy(props.button) ? <CopyBtn {...props} /> : <N8nBtn {...props} />
 }
 
@@ -32,7 +39,6 @@ export function ActionBtn(props: { button: ActionButton; block: Block; row: NcRe
 const titleFor = (button: ActionButton, fits: boolean, appId: number | undefined, does: string) =>
   !fits ? `Only works when ${conditionText(rulesOf(button))}` : appId == null ? 'Works in the finished app and in Preview' : does
 
-const btnStyle = (b: ActionButton) => (b.color ? { background: b.color, borderColor: b.color, color: '#fff' } : undefined)
 
 /**
  * Pressing a button, once. The lock is a ref: a double tap is quicker than the screen, so `disabled` alone lets the second one
@@ -119,7 +125,7 @@ function DuplicateBtn({ button, block, row, disabled }: { button: ActionButton; 
   const title = titleFor(button, fits, ctx.appId, button.copy?.days ? 'Add extra days for this record' : 'Copy this record to other days')
   return (
     <button
-      className={'action-btn' + b.cls}
+      className={'action-btn' + shapeCls(button) + b.cls}
       disabled={b.busy || disabled || !fits}
       title={title}
       style={btnStyle(button)}
@@ -164,7 +170,7 @@ function CopyBtn({ button, block, row, disabled }: { button: ActionButton; block
   const title = titleFor(button, fits, ctx.appId, summary(button))
   return (
     <button
-      className={'action-btn' + b.cls}
+      className={'action-btn' + shapeCls(button) + b.cls}
       disabled={b.busy || disabled || !fits}
       title={title}
       style={btnStyle(button)}
@@ -216,8 +222,9 @@ function UpdateBtn({ button, block, row, disabled }: { button: ActionButton; blo
   const b = usePress('Saving')
   // A link field prompt opens a picker window; this holds the promise waiting for its answer.
   const [linkAsk, setLinkAsk] = useState<{ field: string; resolve: (v?: string) => void }>()
+  const form = usePromptForm({ appId: ctx.appId, block: { ...block, id: scope.blockId ?? block.id }, sourceId: scope.sourceId })
   if (!canPress(button, ctx.role, ctx.user)) return null // the server refuses anyone else; there is no point showing it
-  const fits = holdsAll(button, row)
+  const fits = holdsAll(button, row), several = promptsOf(button)
   const title = titleFor(button, fits, ctx.appId, summary(button))
 
   /** Asks the person for the prompt field's value, shaped like the field. Undefined = they cancelled. */
@@ -230,7 +237,7 @@ function UpdateBtn({ button, block, row, disabled }: { button: ActionButton; blo
   return (
     <>
       <button
-        className={'action-btn' + b.cls}
+        className={'action-btn' + shapeCls(button) + b.cls}
         disabled={b.busy || disabled || !fits}
         title={title}
         style={btnStyle(button)}
@@ -241,21 +248,29 @@ function UpdateBtn({ button, block, row, disabled }: { button: ActionButton; blo
           const cols = await getColumns(block.tableId ?? '', block.connectionId)
           const pk = cols.find((c) => c.pk)?.title
           if (!pk) throw new Error('This table has no primary key, so its records cannot be changed.')
-          let input: string | undefined
-          if (button.prompt?.field) {
+          let input: string | Record<string, string> | undefined
+          if (several.length) {
+            setBusy(false)
+            input = await form.ask(button, cols, row)
+            if (!input) return
+            if (!Object.keys(input).length && !button.set?.length) { notify('Nothing to change: the answers are what the record already has.'); return }
+            setBusy(true)
+          } else if (button.prompt?.field) {
             if (b.touch) setBusy(false) // nothing is being saved while it asks
             input = await askValue(cols.find((c) => c.title === button.prompt!.field))
             if (input === undefined) return
             setBusy(true)
           }
           const key = row[pk]
-          const res = await runRecordAction(ctx.appId, scope.blockId, button, key, block.tableId, scope.sourceId ? { id: scope.sourceId } : undefined, input)
+          const res = await runRecordAction(ctx.appId, scope.blockId, button, key, block.tableId, scope.sourceId ? { id: scope.sourceId } : undefined, input, seenOf(button, row))
+            // somebody else was quicker: nothing was saved, and the record is shown as it is now
+            .catch((e: Error & { row?: NcRecord }) => { if (e.row) scope.applyRow?.(key, e.row); throw e })
           scope.applyRow?.(key, res.row)
           const said = `${button.label || 'Updated'}: saved.`
           if (res.changed && b.touch) saved(said, res.undo, (r) => scope.applyRow?.(key, r))
           else notify(res.changed ? said : 'Nothing to change: the record already has these values.')
           let ran = true
-          if (button.webhook) {
+          if (button.webhook && (res.changed || !several.length)) {
             // the record is saved either way; a failed workflow is reported, not rolled back
             try { notify(await runAction(button, block, res.row)) } catch (err) { ran = false; notify(`Saved, but the workflow did not run: ${String((err as Error).message)}`, 'error') }
           }
@@ -263,6 +278,7 @@ function UpdateBtn({ button, block, row, disabled }: { button: ActionButton; blo
           return res.changed && ran && button.then !== 'next' // (the next record must not show this one's tick)
         })}
       >{b.face(button.label)}</button>
+      {form.window}
       {linkAsk && (
         <LinkPickDialog appId={ctx.appId} block={{ ...block, id: scope.blockId ?? block.id }} field={linkAsk.field} sourceId={scope.sourceId}
           onPick={(o) => { linkAsk.resolve(o.key); setLinkAsk(undefined) }} onCancel={() => { linkAsk.resolve(undefined); setLinkAsk(undefined) }} />
@@ -276,7 +292,7 @@ function N8nBtn({ button, block, row, disabled }: { button: ActionButton; block:
   const b = usePress('Sending')
   return (
     <button
-      className={'action-btn' + b.cls}
+      className={'action-btn' + shapeCls(button) + b.cls}
       disabled={b.busy || disabled}
       style={btnStyle(button)}
       onClick={(e) => void b.press(e, async (setBusy) => {
@@ -314,7 +330,7 @@ export function Toasts() {
 }
 
 /** Pick which n8n instance a button calls (only shown when there is more than one). */
-function N8nPicker({ value, onChange }: { value?: string; onChange: (v?: string) => void }) {
+export function N8nPicker({ value, onChange }: { value?: string; onChange: (v?: string) => void }) {
   const [list, setList] = useState<ConnInfo[]>([])
   useEffect(() => { getConnections().then((c) => setList(c.filter((x) => x.type === 'n8n'))).catch(() => {}) }, [])
   if (list.length < 2) return null
@@ -385,7 +401,7 @@ export const copyable = (c: ColumnMeta) => !c.pk && !COMPUTED.has(c.uidt) && !is
 function SetValues({ a, cols, upd, block, intro }: { a: ActionButton; cols: ColumnMeta[]; upd: (p: Partial<ActionButton>) => void; block?: Block; intro: string }) {
   const set = a.set ?? []
   const usable = cols.filter(settable)
-  const used = new Set([...set.map((x) => x.field), ...(a.prompt?.field ? [a.prompt.field] : [])])
+  const used = new Set([...set.map((x) => x.field), ...askedFields(a)])
   const left = usable.filter((c) => !used.has(c.title))
   const initial = (c: ColumnMeta) => (c.uidt === 'Checkbox' ? 'true' : c.uidt === 'Date' ? 'today' : c.uidt === 'DateTime' ? 'now' : '')
   return (
@@ -409,6 +425,10 @@ function SetValues({ a, cols, upd, block, intro }: { a: ActionButton; cols: Colu
   )
 }
 
+const ShapePick = ({ value, onChange }: { value: ActionButton['shape']; onChange: (v: ActionButton['shape']) => void }) => (
+  <select aria-label="Button style" value={value ?? ''} onChange={(e) => onChange((e.target.value || undefined) as ActionButton['shape'])}><option value="">Filled</option><option value="outline">Outline</option><option value="pill">Filled, rounded</option><option value="outline-pill">Outline, rounded</option></select>
+)
+
 /** What an "update" button does: the fields it sets, a value it asks for, the workflow it runs afterwards, who may press it, when it works. */
 function UpdateCfg({ a, cols, upd, block }: { a: ActionButton; cols: ColumnMeta[]; upd: (p: Partial<ActionButton>) => void; block: Block }) {
   const usable = cols.filter(settable)
@@ -418,7 +438,13 @@ function UpdateCfg({ a, cols, upd, block }: { a: ActionButton; cols: ColumnMeta[
     <div className="stack">
       <SetValues a={a} cols={cols} upd={upd} block={block} intro="Pressing this button sets these fields on that record. Nothing else is needed." />
 
-      <fieldset className="fm-fields"><legend>Ask for a value when pressed (optional)</legend>
+      <PromptsCfg a={a} cols={promptable} upd={upd} />
+      {!!a.prompts?.length && <>
+        <label>Looks like<select value={a.look ?? ''} onChange={(e) => upd({ look: (e.target.value || undefined) as ActionButton['look'] })}><option value="">A button that opens a window</option><option value="inline">The questions beside the button, no window</option><option value="dropdown">A coloured dropdown that saves straight away</option></select></label>
+        {a.look === 'inline' && <small className="hint">Pick an answer, press the button, done. A question with a scan button, a link or a long text still opens the window.</small>}
+        {a.look === 'dropdown' && <small className="hint">It shows “{a.prompts[0].field}” as it is now. Choosing another saves at once, with an Undo. The window only opens when that choice needs one of the other answers.</small>}
+      </>}
+      {!a.prompts?.length && <fieldset className="fm-fields"><legend>Ask for a value when pressed (optional)</legend>
         <select value={a.prompt?.field ?? ''} aria-label="Field to ask for" onChange={(e) => upd({ prompt: e.target.value ? { field: e.target.value, label: a.prompt?.label } : undefined })}>
           <option value="">Don’t ask</option>
           {a.prompt?.field && cols.length > 0 && !promptable.some((c) => c.title === a.prompt!.field) && <option value={a.prompt.field}>{a.prompt.field} (missing)</option>}
@@ -426,7 +452,7 @@ function UpdateCfg({ a, cols, upd, block }: { a: ActionButton; cols: ColumnMeta[
         </select>
         {a.prompt?.field && <input value={a.prompt.label ?? ''} placeholder={`Question shown, e.g. Why is it denied?`} aria-label="Question shown" onChange={(e) => upd({ prompt: { field: a.prompt!.field, label: e.target.value || undefined } })} />}
         <small>A small window asks for it, and the answer is written to that field along with the values above. Handy for a reason or a note.</small>
-      </fieldset>
+      </fieldset>}
 
       <fieldset className="fm-fields"><legend>Then also run an n8n workflow (optional)</legend>
         <input placeholder="Paste n8n webhook URL" value={a.webhook} onChange={(e) => upd({ webhook: e.target.value })} />
@@ -763,6 +789,7 @@ export function ActionsInspector({ block, sample, onChange, noBulk }: { block: B
             </div>
             <div className="row">
               <input type="color" value={a.color || '#2563eb'} onChange={(e) => upd(i, { color: e.target.value })} />
+              {a.look !== 'dropdown' && <ShapePick value={a.shape} onChange={(shape) => upd(i, { shape })} />}
               {!isDuplicate(a) && <input placeholder={confirmHint(a)} value={a.confirm ?? ''} onChange={(e) => upd(i, { confirm: e.target.value || undefined })} />}
             </div>
             <div className="row">
@@ -801,9 +828,9 @@ export function PageButton({ block, getRows, pageName }: { block: Block; getRows
   return (
     <div className="pb-wrap" style={{ display: 'flex', justifyContent: justify }}>
       <button
-        className={'action-btn page-btn' + p.cls}
+        className={'action-btn page-btn' + shapeCls(b) + p.cls}
         disabled={p.busy}
-        style={b.color ? { background: b.color, borderColor: b.color, color: '#fff' } : undefined}
+        style={btnStyle(b)}
         onClick={(e) => void p.press(e, async (setBusy) => {
           if (b.confirm && !(await askConfirm(b.confirm, { ok: b.label || 'Send' }))) return
           setBusy(true)
@@ -844,6 +871,7 @@ export function ButtonInspector({ block, siblings, onChange }: { block: Block; s
       </label>
       <div className="row">
         <input type="color" value={b.color || '#2563eb'} onChange={(e) => setB({ color: e.target.value })} />
+        <ShapePick value={b.shape} onChange={(shape) => setB({ shape })} />
         <input placeholder="Ask before sending (optional)" value={b.confirm ?? ''} onChange={(e) => setB({ confirm: e.target.value || undefined })} />
       </div>
       <button disabled={!b.webhook} onClick={() => runAction(b, block, {}, true, { page: 'test' }).then((m) => notify('Test sent. ' + m)).catch((e) => notify(String(e.message), 'error'))}>Send test</button>

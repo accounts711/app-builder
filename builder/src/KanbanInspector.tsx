@@ -1,5 +1,6 @@
 import { allLanes, moveItem, setHidden } from './kanban-core'
 import { soft } from './select-colors'
+import { HeadingSettings } from './ListInspector'
 import type { Block, BlockConfig, ColumnMeta } from './types'
 import './css/boards.css'
 
@@ -79,6 +80,7 @@ export function GalleryInspector({ block, columns, onChange }: { block: Block; c
             {columns.filter((x) => !x.pk).map((x) => <option key={x.title}>{x.title}</option>)}
           </select>
         </label>
+        <HeadingSettings c={c} setC={setC} columns={columns} />
         <small>Cards sit in sections, one per value, each with a count. Click a heading to fold it away. A dropdown field colours the headings.</small>
         <BulkTick c={c} setC={setC} what="cards" />
       </div>

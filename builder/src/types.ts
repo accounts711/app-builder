@@ -3,7 +3,7 @@ import type { LinkDisplay } from './link-core'
 import type { FieldMap, TcRange, TimeChartConfig } from './timechart-core'
 /** How editing a value starts: a double-click (a single click opens the record) or one click. */
 export type EditClick = 'single' | 'double'
-export type BlockType = 'grid' | 'kanban' | 'gallery' | 'number' | 'bar' | 'text' | 'button' | 'divider' | 'calendar' | 'supersum' | 'review' | 'form' | 'timeline' | 'notes' | 'timechart' | 'summary'
+export type BlockType = 'grid' | 'kanban' | 'gallery' | 'number' | 'bar' | 'text' | 'button' | 'divider' | 'calendar' | 'supersum' | 'review' | 'form' | 'timeline' | 'notes' | 'timechart' | 'summary' | 'relatedlist' | 'alert' | 'times'
 export type Agg = 'count' | 'sum' | 'avg' | 'min' | 'max'
 
 /**
@@ -37,6 +37,24 @@ export interface DuplicateSetup {
   money?: string[]           // fields holding money. Missing = guessed from their names until the builder ticks them
   days?: DaysSetup           // set: add rows for extra days to a table of their own instead of copying the record
 }
+
+/** One question of a button that asks several. An answer left as it was is not written. */
+export interface ButtonPrompt {
+  field: string
+  label?: string                       // the question (missing = the field's name)
+  options?: (string | PromptOption)[]  // the only answers allowed (missing = whatever the field takes)
+  required?: boolean
+  requiredWhen?: PromptRule            // needed only when this holds, e.g. a box when Stage is In Storage
+  scan?: boolean                       // a button that scans a barcode into it (text and number fields)
+}
+export interface PromptOption {
+  value: string
+  from?: string[]                      // only offered when the field holds one of these now
+  label?: string                       // what a dropdown button shows instead of the value
+  color?: string                       // its colour there (missing = the colour of the field's choice)
+  confirm?: string                     // asked before saving when this is chosen, e.g. "The customer gets an email. Go on?"
+}
+export interface PromptRule { field: string; op: 'eq' | 'neq' | 'empty' | 'nempty'; value?: string }
 
 /** The table of extra days (made in the database by its owner) and how it connects to the record it is filled from. */
 export interface DaysSetup {
@@ -72,6 +90,9 @@ export interface ActionButton {
   copy?: DuplicateSetup      // duplicate: which fields change on a copy
   copyFields?: string[]      // copy: the fields taken from this record (the rest start empty, then `set` is applied)
   prompt?: { field: string; label?: string }   // update: ask the person for a value when pressed, and write it to this field
+  prompts?: ButtonPrompt[]   // update: ask several questions in one window and write all the answers in one go (used instead of `prompt`)
+  look?: 'dropdown' | 'inline'   // update with questions. dropdown = coloured, showing the first question's field as it is now; choosing saves straight away. inline = the questions stand beside the button instead of in a window
+  shape?: 'outline' | 'pill' | 'outline-pill'   // how the button is drawn (missing = filled, square corners)
   then?: 'next'              // update: afterwards move the record popup on to the next record
   roles?: Who[]              // update, duplicate, copy: who may press it besides admins: roles and/or named people (the server checks)
   onlyWhen?: ButtonCondition // update, duplicate, copy: only works on records that meet this
@@ -119,6 +140,37 @@ export interface RelatedHop { linkField: string; tableId?: string }
  * is a list of steps (1 step: Attendees; 2 steps: a session's listings, then each listing's Attendees). Several paths are merged,
  * so a record linked to several tables can list them all; fields that a table does not have are left empty.
  */
+/**
+ * The button of a related list, such as "Check in": it writes fixed values to one row, or to every row of a group, and takes them
+ * back with Undo. It works for the people who may edit in the list.
+ */
+export interface RelatedAction {
+  label: string              // "Check in"
+  groupLabel?: string        // on a group; {count} = its rows ("Check in all {count}")
+  restLabel?: string         // on a group where some are done ("Check in the rest"); {count} = how many are left
+  doneLabel?: string         // instead of the button once done ("Checked in")
+  progress?: string          // beside a group: "{done} of {count} checked in"
+  doneWhen: Filter           // a row this holds for is done
+  set: Record<string, string>; undo?: Record<string, string>   // field -> value ("now" and "today" work for dates)
+  color?: string             // the button's colour (default green)
+  notBefore?: string         // a date field of the record the list belongs to: the button works from that day on
+  /** One record of a second table changes with each row; both are saved or neither. */
+  alsoUpdate?: {
+    tableId?: string
+    match: Record<string, string>   // its field -> what it must be, from the row: { "Ticket Code": "{Barcode}" }
+    onlyFrom?: string[]             // only when the first field of `set` is one of these now
+    set: Record<string, string>; undo?: Record<string, string>
+  }
+}
+/** Linked rows drawn as people or parties. Words are templates (heading-core.ts); `under`, `side` and `each` may hold several lines. */
+export interface PeopleLook {
+  title?: string             // the bold name (missing = the first column); a group's own with several rows
+  under?: string             // small lines under the name
+  side?: string              // lines in a column of their own, e.g. price and order
+  each?: string              // small lines under each one's name once a group is opened
+  notes?: string[]           // fields shown as a yellow note when there is something in them
+  openWords?: string         // the words that open a group (default "Show each one")
+}
 export interface RelatedSetup {
   paths: RelatedHop[][]
   fields: string[]           // columns shown, in order
@@ -129,6 +181,13 @@ export interface RelatedSetup {
   limit?: number             // most rows shown (default 200)
   editFields?: string[]      // fields people may change right in the list (needs editing on in this popup, for the same people)
   title?: string             // the element's name above the list (missing = no name row)
+  groupBy?: string           // rows with the same value here sit together under a heading (one party, one order)
+  groupHeading?: string      // what that heading says (heading-core.ts); missing = the value itself
+  searchFields?: string[]    // fields a page's search looks through besides the columns shown
+  expandable?: boolean       // a group of several rows is one line that opens to its rows; a group of one is just its row
+  action?: RelatedAction     // a button on every row and on every group
+  people?: PeopleLook        // the rows as people (a name, how many, small lines, the button at the right) instead of a table
+  countBy?: { step: number; field: string; issued?: string }   // how many: this number field added up over the records at a step of the path (0 = the first), never less than the rows listed. `issued` = the field beside it with how many there were before any refund: linked rows the filters leave out that the count has not taken off yet are then taken off
 }
 export interface RecordField { field: string; label?: string; span?: 1 | 2; hidden?: boolean }
 /** A picture field shown as a thumbnail beside the record's fields (stacks above them when the space is narrow). */
@@ -228,6 +287,7 @@ export interface GridStyle {
 export interface TileConfig {
   caption?: string           // line under the number (default: "count", "sum of Price", ...)
   color?: string             // colour of the number
+  align?: 'left'             // the number and its words start at the left, with a bold caption (default: in the middle)
   icon?: string              // an emoji shown beside the number
   colors?: SSColorRule[]     // colour the number by its value; the first rule that matches wins
   statusDot?: boolean        // a small dot in the matching rule's colour, with what it means in words
@@ -237,8 +297,15 @@ export interface TileConfig {
   suffix?: string
   currency?: CurrencyChoice  // format 'currency': whose sign is shown (missing = the prefix, as before). 'auto' never adds two currencies
   currencyField?: string     // 'auto': the field with each row's currency (default "Currency")
-  goto?: { pageId: string; filter?: Filter }   // clicking the tile opens this page; the filter is applied to its blocks that have that field
+  from?: { blockId: string; what: ListFigure; more?: { blockId: string }[] }   // the number comes from a related list on the same page, so the two always agree (`more` = other lists added to it)
+  sub?: TileSub              // a second, smaller line under the caption
+  goto?: { pageId: string; filter?: Filter; blockId?: string; only?: boolean /* the filter counts for `blockId` alone */ }   // clicking the tile opens this page (and goes to the element `blockId` on it); the filter is applied to its blocks that have that field
 }
+
+/** What a tile can take from a related list: everyone counted, the parents, and how many the list's button has done or still to do. */
+export type ListFigure = 'count' | 'lists' | 'done' | 'left'
+/** A tile's second line. `filters` narrow the tile's own rows for it ("not marked ready"); `empty` is said when none are left. */
+export interface TileSub { text: string; filters?: Filter[]; empty?: string; warn?: boolean }
 
 /** A timeline element: records of one table laid out as bars over days (a week or two at a time). */
 export interface TimelineConfig {
@@ -253,7 +320,22 @@ export interface TimelineConfig {
   weekStart?: 0 | 1          // 0 = Sunday, 1 = Monday (default)
 }
 
+/** A grid's rows as cards. Words are templates (heading-core.ts); `lines` and `groupSub` may hold several lines. */
+export interface CardLook {
+  photo?: string; photoSize?: 'small' | 'medium' | 'large'   // a picture field, at the left
+  title?: string             // the bold words (missing = the first column)
+  lines?: string             // smaller lines under it
+  pill?: string              // a field shown as a coloured label beside the title
+  tag?: string               // a field shown as a dark label at the right, e.g. the storage box
+  across?: number            // how many side by side when there is room, 1 to 4
+  groupLead?: string; groupSub?: string; groupNote?: string   // a grouped card's top: words at the left (a time), small lines under the heading, words at the right (default the count)
+}
+
 export interface BlockConfig {
+  cards?: CardLook           // grid: rows are cards instead of a table
+  toolsPanel?: boolean       // lists: the filters, the box for many numbers and the tick box for hidden rows sit together in one panel
+  headLead?: string          // relatedlist: large words at the left of each heading ("{Starts At|time}"); the heading is then laid out in three parts
+  headSub?: string           // relatedlist: small words under those ("to {Ends At|time}")
   actions?: ActionButton[]   // n8n automation buttons
   actionsPos?: 'first' | 'last'   // grid: where the Actions column sits (default last)
   recordViewId?: string      // use a saved popup view (AppLayout.popupViews) instead of `record`
@@ -288,6 +370,31 @@ export interface BlockConfig {
   groupBy?: string           // kanban / bar: field to group by. grid / gallery: rows are shown in collapsible groups by this field
   laneOrder?: string[]       // kanban: the order of the columns (values not listed come after, in the order they appear)
   hiddenLanes?: string[]     // kanban: values whose column is not shown
+  related?: RelatedSetup     // relatedlist: the rows listed under each parent row
+  titleTemplate?: string     // relatedlist: a parent's heading, e.g. "{Start Time} · {Title}" (heading-core.ts)
+  lineFields?: string[]      // relatedlist: fields of the parent written under its heading
+  open?: 'none' | 'first' | 'first-upcoming' | 'all'   // relatedlist: which parents are open to begin with (default none)
+  finishedLast?: boolean     // relatedlist: what is over moves to the end
+  startField?: string        // relatedlist: when a parent starts (default: the date field of its dates)
+  endField?: string          // relatedlist: when it ends (default: `lasts` minutes after the start)
+  lasts?: number             // relatedlist: minutes, when there is no end field (default 120)
+  sameHeading?: boolean      // relatedlist: parents with the same heading are shown as one
+  countLabel?: string        // relatedlist: the word after the count beside a heading, e.g. "people"
+  placesField?: string       // relatedlist: a number field of the parent with how many there is room for: "9 of 12" and a bar
+  gapNote?: string           // relatedlist: said when the count is higher than the rows listed, e.g. "{missing ticket/tickets} without a name here"
+  soonMin?: number           // relatedlist: shown as on now this many minutes before it starts (default 0)
+  headNote?: string          // written at the right of the element's name: "{count piece/pieces} · {unique:Email|customer/customers}" (heading-core.ts)
+  alert?: AlertConfig        // alert: a banner shown only when its figures say so
+  times?: TimesConfig        // times: the calendar people block days and times in
+  accent?: string            // the element's own colour: its heading bar, or the edge of a number tile
+  groupFallback?: string     // grid / gallery: rows with nothing in the group-by field are grouped by this field instead
+  groupHeading?: string      // grid / gallery: what a group's heading says, e.g. "{name} · {count} pieces · from {earliest:Collection Time|time}" (heading-core.ts)
+  paste?: PasteSearch        // grid / kanban / gallery / timeline: a box to paste many numbers in
+  startHidden?: StartHidden  // grid / kanban / gallery / timeline: rows not shown until a box is ticked (or their number is pasted)
+  pageSearch?: boolean       // false = the search box at the top of the page leaves this element alone
+  searchFields?: string[]    // fields the searches look through besides the ones shown
+  printBreak?: boolean       // starts on a new sheet when the page is printed
+  printHide?: boolean        // left out when the page is printed
   bulk?: boolean             // grid / kanban / gallery: people can tick several records and press a button for all of them
   titleField?: string        // kanban / gallery card title
   imageField?: string        // gallery: attachment field, or a field holding picture links
@@ -311,6 +418,41 @@ export interface BlockConfig {
   emptyState?: string        // number and super sum: shown instead of the number while its tables have no rows, e.g. "Not connected yet"
   timechart?: TimeChartConfig // chart over time block: sales (or anything) from one or more tables over days, weeks and months (see timechart-core.ts)
 }
+
+/** One test of an alert: a figure, by name, compared with a number. */
+export interface AlertTest { figure: string; count: 'gt' | 'gte' | 'lt' | 'lte' | 'eq' | 'neq'; value: number }
+/**
+ * A banner that shows only when its figures say so. `template` holds the figures by name: "Closed today, but {people} people are
+ * booked". `texts`: other words for when a test of their own holds (the first that does wins).
+ */
+export interface AlertConfig {
+  figures: SSFigure[]
+  showWhen: AlertTest[]
+  match?: 'any' | 'all'      // default any
+  template?: string
+  texts?: { when: AlertTest; template: string }[]
+  tone?: 'danger' | 'warning' | 'info' | 'success'   // default danger
+}
+/** A table of the available times editor: where the weekly times are, or where blocked ones are kept. */
+export interface TimesWeekly { connectionId?: string; tableId?: string; dayField?: string; timeField?: string; filters?: Filter[] }
+export interface TimesBlocked {
+  connectionId?: string; tableId?: string
+  shape?: 'time' | 'day'     // one row per blocked time, or one row per day holding all its blocked times (default day)
+  dateField?: string; timeField?: string
+  reasonField?: string       // a note only staff see
+}
+export interface TimesConfig {
+  weekly: TimesWeekly
+  blocked: TimesBlocked
+  daysAhead?: number         // how far ahead customers can book (default 30)
+  roles?: Who[]              // who may block and open times (admins always can)
+  webhook?: string; webhookConnectionId?: string   // called by the server after every save (rebuilds the website's times)
+}
+
+/** Paste many numbers: exact matches in any of these fields, capitals or not; the ones not found are listed. */
+export interface PasteSearch { fields: string[]; label?: string; placeholder?: string }
+/** Rows that pass all of these filters start hidden, behind a tick box. */
+export interface StartHidden { filters: Filter[]; label?: string }
 
 // ---------- super sum ----------
 export type FigAgg = 'count' | 'sum' | 'avg' | 'min' | 'max' | 'distinct'
@@ -417,6 +559,7 @@ export interface PageDateRange {
   compare?: 'none' | 'prev' | 'lastYear'   // what "previous" means for figures that read the comparison dates (default prev)
   note?: string              // a line under the dates: how this page counts
   step?: boolean             // ‹ › arrows beside the dates (missing = yes)
+  look?: 'day'               // one day at a time: the day in large words, arrows, a date box and Today (missing = ranges)
   stepBy?: 'week' | 'month' | 'auto'   // what an arrow moves by (missing or 'auto' = the length of the range picked)
 }
 /** Which dates an element shows. 'page' = the page's date range; 'fixed' = its own `range` (none set = every date); 'none' = never dated. */
@@ -594,6 +737,7 @@ export interface Block {
   title: string
   span: number               // 1..12 columns
   newRow?: boolean           // starts a new row on the page (drawn from column 1), so the rows arranged by drag and drop stay put
+  under?: boolean            // sits below the element before it, in the same column (that element's width counts)
   sensitive?: boolean        // people see only its title until they enter their PIN, on every visit to the page (sensitive-core.ts)
   locked?: boolean           // never saved: set by the server when it sends a sensitive element without its settings
   tableId?: string
@@ -626,7 +770,13 @@ export interface Page {
   blocks: Block[]            // elements on the page (empty on a portal page)
   portal?: PortalConfig      // set = this is a portal page, not a page of elements
   dateRange?: PageDateRange  // a date range at the top of the page that its elements follow (missing = none)
+  search?: PageSearch        // one search box at the top that filters every list on the page (missing = none)
+  print?: PagePrint          // a Print button for the page (missing = none)
+  oneRow?: boolean           // the dates and the search box share one row that stays in view
 }
+export interface PageSearch { enabled: boolean; placeholder?: string }
+/** `breaks`: where a new sheet starts: before each list ('lists'), or only before elements with `printBreak` ('marked', the default). */
+export interface PagePrint { enabled: boolean; breaks?: 'lists' | 'marked'; label?: string }
 
 /** A named record-popup layout that any block can use. Buttons it places are snapshotted in `actions`. */
 export interface PopupView {
@@ -706,6 +856,9 @@ export type NcRecord = Record<string, unknown>
 /** Layouts saved by a newer builder can hold element types this one has never heard of: those are kept, not drawn. */
 export const isKnownBlockType = (t: unknown): t is BlockType => typeof t === 'string' && Object.prototype.hasOwnProperty.call(BLOCK_LABELS, t)
 export const BLOCK_LABELS: Record<BlockType, string> = {
+  relatedlist: 'Related list',
+  alert: 'Alert',
+  times: 'Available times',
   grid: 'Grid',
   kanban: 'Kanban',
   gallery: 'Gallery',
@@ -720,6 +873,6 @@ export const BLOCK_LABELS: Record<BlockType, string> = {
   form: 'Form',
   timeline: 'Timeline',
   notes: 'Editor notes',
-  timechart: 'Chart over time',
+  timechart: 'Chart over time', 
   summary: 'Summary in words',
 }

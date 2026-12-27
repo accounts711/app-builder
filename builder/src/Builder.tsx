@@ -9,6 +9,7 @@ import { AccessMenu, AppAccessMenu, ElementMenu, IdentityPicker, TemplateMenu } 
 import { uid } from './data'
 import { DateRangeCtx, usePageDates } from './daterange-ctx'
 import { DateRangeBar } from './DateRangeBar'
+import { PageToolsMenu } from './ListInspector'
 import { DateRangeMenu } from './DateScopeInspector'
 import { newBlock } from './elements'
 import { AddPartDialog, DuplicateDialog, PageMenu, sharePart } from './PagePart'
@@ -19,7 +20,8 @@ import { PortalFrame } from './PortalFrame'
 import { PortalInspector } from './PortalInspector'
 import { sendsRowsOf } from './grid-fields'
 import { LiveBlock } from './LiveBlock'
-import { dropBlock, moveBlock, removeBlock } from './page-layout-core'
+import { ColumnOf } from './ColumnOf'
+import { columnsOf, dropBlock, moveBlock, removeBlock } from './page-layout-core'
 import { cleanGroup, groupKey, groupNames, moveGroup, movePage, navItems, placePage, renameGroup } from './nav-core'
 import { notify } from './n8n'
 import { SensitiveField, SensitiveMenu } from './Sensitive'
@@ -367,6 +369,7 @@ export function Builder({ appId }: { appId: number | 'new' }) {
               <SectionField value={page.group} names={groupNames(app.layout.pages)} onCommit={(name) => place(page.id, { group: name })} />
               {!page.portal && <DateRangeMenu key={page.id} page={page} onBlocks={editBlocks}
                 onChange={(d) => edit((ps) => ps.map((x) => { if (x.id !== page.id) return x; const { dateRange: _was, ...rest } = x; return d ? { ...rest, dateRange: d } : rest }))} />}
+              {!page.portal && <PageToolsMenu key={'t' + page.id} page={page} onChange={(p) => edit((ps) => ps.map((x) => { if (x.id !== page.id) return x; const n = { ...x, ...p }; for (const k of ['search', 'print', 'oneRow'] as const) if (n[k] === undefined) delete n[k]; return n }))} />}
               <PageMenu layout={app.layout} page={page} onDuplicate={() => setPartDialog('duplicate')} onAdd={() => setPartDialog('add')} />
               <SensitiveMenu layout={app.layout} page={page} tables={tables} onSection={(yes) => changeLayout((l) => setSectionSensitive(l, page.group ?? '', yes))}
                 onPage={(yes) => edit((ps) => ps.map((x) => { if (x.id !== page.id) return x; const { sensitive: _was, ...rest } = x; return yes ? { ...rest, sensitive: true } : rest }))} />
@@ -381,7 +384,7 @@ export function Builder({ appId }: { appId: number | 'new' }) {
               <DateRangeBar range={page.dateRange} />
               <div className="view-canvas editing" onDragOver={(e) => e.preventDefault()} onDrop={(e) => { e.preventDefault(); setDragId(undefined) }}>
                 {page.blocks.length === 0 && <div className="empty big">This page is empty.<br />Use “+ Add element” at the bottom left to start.</div>}
-                {page.blocks.map((b) => (
+                {columnsOf(page.blocks).map((col) => <ColumnOf key={col[0].id} blocks={col}>{col.map((b) => (
                   <LiveBlock key={b.id} block={b} pageName={page.name} popupViews={popupViews} onRows={onRows} getRows={getRows} sent={sendsRowsOf(app.layout.pages.flatMap((p) => p.blocks ?? []), b.id)}
                     edit={{
                       selected: b.id === selId,
@@ -401,7 +404,7 @@ export function Builder({ appId }: { appId: number | 'new' }) {
                       },
                       onDelete: () => { editBlocks((bs) => removeBlock(bs, b.id)); setSelId(undefined) },
                     }} />
-                ))}
+                ))}</ColumnOf>)}
               </div>
               <ElementMenu onPick={add} />
               </DateRangeCtx.Provider>
@@ -414,7 +417,7 @@ export function Builder({ appId }: { appId: number | 'new' }) {
                   onChange={(portal) => edit((ps) => ps.map((x) => (x.id === page.id ? { ...x, portal } : x)))}
                   onReload={() => setReloadKey((k) => k + 1)} onForget={(p) => setBlocked((l) => l.filter((x) => x !== p))} />
               : sel
-              ? <Inspector block={sel} sensitive={<SensitiveField layout={app.layout} page={page} block={sel} tables={tables} onChange={(nb) => editBlocks((bs) => bs.map((b) => (b.id === nb.id ? nb : b)))} />} pageHasRange={hasDates} onTake={(how) => void sharePart(app.layout, page.id, how, sel.id)} tables={tables} columns={selCols} views={selViews} siblings={page.blocks} pages={app.layout.pages.map((p) => ({ id: p.id, name: p.name, blocks: p.blocks }))}
+              ? <Inspector block={sel} sensitive={<SensitiveField layout={app.layout} page={page} block={sel} tables={tables} onChange={(nb) => editBlocks((bs) => bs.map((b) => (b.id === nb.id ? nb : b)))} />} pageHasRange={hasDates} pageHasSearch={!!page.search?.enabled} pageHasPrint={!!page.print?.enabled} onTake={(how) => void sharePart(app.layout, page.id, how, sel.id)} tables={tables} columns={selCols} views={selViews} siblings={page.blocks} pages={app.layout.pages.map((p) => ({ id: p.id, name: p.name, blocks: p.blocks }))}
                   popupViews={popupViews} onViewsChange={setViews}
                   fieldMap={app.layout.fieldMap} onFieldMapChange={(fieldMap) => editLayout({ fieldMap })} colours={app.layout.departmentColours} onColours={(departmentColours) => editLayout({ departmentColours })}
                   onChange={(nb) => { editBlocks((bs) => bs.map((b) => (b.id === nb.id ? nb : b))); syncViewButtons(sel, nb) }} />

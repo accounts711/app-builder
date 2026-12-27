@@ -1,5 +1,7 @@
 import { useState } from 'react'
 import { LINK_DISPLAY_LABELS, LINKABLE_TYPES } from './link-core'
+import { CardInspector } from './CardInspector'
+import { HeadingSettings } from './ListInspector'
 import type { LinkDisplay } from './link-core'
 import { currencyCode } from './currency-core'
 import { currencyFieldOf, dateLookText } from './data'
@@ -44,6 +46,7 @@ export function GridInspector({ block, columns, onChange }: {
 
   return (
     <div className="grid-insp">
+      <CardInspector block={block} columns={columns} onChange={onChange} />
       <div className="tabs">
         {(['columns', 'style', 'rules'] as Tab[]).map((t) => (
           <button key={t} className={tab === t ? 'on' : ''} onClick={() => setTab(t)}>{t}</button>
@@ -164,6 +167,7 @@ export function GridInspector({ block, columns, onChange }: {
               {names.map((n) => <option key={n}>{n}</option>)}
             </select>
           </label>
+          <HeadingSettings c={c} setC={setC} columns={columns} />
           {c.groupBy && <p className="hint">Rows sit in sections, one per value, each with a count. Click a heading to fold it away. A dropdown field colours the headings.</p>}
           <label className="check">
             <input type="checkbox" checked={!!c.bulk} onChange={(e) => setC({ bulk: e.target.checked || undefined })} />

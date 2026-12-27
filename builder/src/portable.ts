@@ -155,6 +155,8 @@ export function rewriteRefs(layout: AppLayout, rw: Rewriter): AppLayout {
         const n = rw.table!(conn, hop.tableId); if (n === undefined) delete hop.tableId; else hop.tableId = n
       }
       // the saved layout its rows open on top shows the same tables' records: it takes this connection
+      const a = it.related.action   // the second table a list's button changes
+      if (isObj(a) && isObj(a.alsoUpdate) && typeof a.alsoUpdate.tableId === 'string') { const n = rw.table!(conn, a.alsoUpdate.tableId); if (n === undefined) delete a.alsoUpdate.tableId; else a.alsoUpdate.tableId = n }
       const rv = it.related.recordViewId
       if (typeof rv === 'string' && viewIds.has(rv) && !viewConn.has(rv)) viewConn.set(rv, conn)
     })
@@ -171,6 +173,8 @@ export function rewriteRefs(layout: AppLayout, rw: Rewriter): AppLayout {
       if (!isObj(b)) continue
       const bc: Obj = isObj(b.config) ? b.config : {}
       holder(bc, typeof b.connectionId === 'string' ? b.connectionId : undefined)
+      // a related list on a page: the same steps, in the element's own settings
+      if (isObj(bc.related)) related({ items: [{ kind: 'related', related: bc.related }] }, typeof b.connectionId === 'string' ? b.connectionId : undefined)
       for (const s of [...(Array.isArray(bc.calendar?.sources) ? bc.calendar.sources : []), ...(Array.isArray(bc.review?.sources) ? bc.review.sources : []), bc.calendar?.heat, bc.drill]) {
         if (isObj(s)) holder(s, typeof s.connectionId === 'string' ? s.connectionId : undefined)
       }
@@ -185,6 +189,8 @@ export function rewriteRefs(layout: AppLayout, rw: Rewriter): AppLayout {
       each(c.review?.sources, (s) => each(s.actions, button))
       each(c.timechart?.sources, db)
       each(c.summary?.figures, db)
+      each(c.alert?.figures, db)
+      if (isObj(c.times)) { db(c.times.weekly); db(c.times.blocked); if (typeof c.times.webhookConnectionId === 'string') { const w: Obj = { connectionId: c.times.webhookConnectionId }; n8n(w); if (w.connectionId === undefined) delete c.times.webhookConnectionId; else c.times.webhookConnectionId = w.connectionId } }
       if (isObj(c.calendar)) db(c.calendar.heat)
       db(c.drill)
     }

@@ -94,7 +94,7 @@ export function DateRangeMenu({ page, onChange, onBlocks }: { page: Page; onChan
   const opening = defaultSel(d), offered = presetsOf(d)
   const patch = (p: Partial<PageDateRange>) => {
     const n: PageDateRange = { enabled: true, ...d, ...p }
-    for (const k of ['from', 'to', 'presets', 'compare', 'note', 'step', 'stepBy'] as const) if (n[k] === undefined) delete n[k]
+    for (const k of ['from', 'to', 'presets', 'compare', 'note', 'step', 'stepBy', 'look'] as const) if (n[k] === undefined) delete n[k]
     onChange(n)
   }
   const tick = (r: TcRange) => {
@@ -121,6 +121,10 @@ export function DateRangeMenu({ page, onChange, onBlocks }: { page: Page; onChan
           <label className="check pop-check"><input type="checkbox" checked={on} onChange={(e) => onChange(switchRange(d, e.target.checked))} />Show a date range at the top of this page</label>
           {!on ? <small className="hint pad-s">People pick the dates once, and every element that follows shows the same days.</small> : (
             <>
+              <label className="pop-field">People choose
+                <select value={d?.look ?? ''} data-date-look="" onChange={(e) => patch({ look: e.target.value === 'day' ? 'day' : undefined })}><option value="">a range of dates</option><option value="day">one day at a time</option></select>
+              </label>
+              {d?.look === 'day' ? <small className="hint pad-s">The page opens on today, with the day in large words, arrows, a date box and a Today button. Days still to come can be picked too.</small> : <>
               <RangePicker label="The page opens on" range={opening.range} from={opening.from} to={opening.to} onChange={(r) => patch({ default: r.range, from: r.from, to: r.to })} />
               <div className="pop-title">People can pick</div>
               <div className="dr-choices">
@@ -134,6 +138,7 @@ export function DateRangeMenu({ page, onChange, onBlocks }: { page: Page; onChan
                   <option value="month">one month</option>
                 </select>
               </label>}
+              </>}
               <label className="pop-field">Figures that read “the period before” use
                 <select value={d?.compare === 'lastYear' ? 'lastYear' : 'prev'} onChange={(e) => patch({ compare: e.target.value === 'lastYear' ? 'lastYear' : undefined })}>
                   <option value="prev">the same length of time just before</option>

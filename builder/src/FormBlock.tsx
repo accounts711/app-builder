@@ -20,8 +20,8 @@ type Values = Record<string, FormValue>
 /** The keyboard an iPad or phone opens for a box. */
 const KEYS = { email: { inputMode: 'email', autoCapitalize: 'off', autoCorrect: 'off', spellCheck: false }, url: { inputMode: 'url', autoCapitalize: 'off', autoCorrect: 'off', spellCheck: false }, tel: { inputMode: 'tel' } } as const
 
-function Field({ f, col, value, error, block, appId, busy, onChange }: {
-  f: FormField; col: ColumnMeta; value: FormValue | undefined; error?: string; block: Block; appId?: number; busy?: boolean; onChange: (v: FormValue) => void
+export function Field({ f, col, value, error, block, appId, sourceId, busy, onChange }: {
+  f: FormField; col: ColumnMeta; value: FormValue | undefined; error?: string; block: Block; appId?: number; sourceId?: string; busy?: boolean; onChange: (v: FormValue) => void
 }) {
   const id = useId()
   const touch = useTouch()
@@ -58,7 +58,7 @@ function Field({ f, col, value, error, block, appId, busy, onChange }: {
     input = <Upload files={files} onFiles={(fs) => onChange(fs)} camera={f.camera} disabled={busy}
       note={appId === undefined ? 'Pictures are uploaded in the finished app and in Preview.' : undefined} />
   } else if (w === 'link') {
-    input = <LinkPicker id={id} label={labelOf(f)} block={block} field={f.field} value={text} appId={appId} placeholder={f.placeholder} invalid={!!error} disabled={busy} onChange={(k) => onChange(k ?? '')} />
+    input = <LinkPicker id={id} label={labelOf(f)} block={block} field={f.field} value={text} appId={appId} sourceId={sourceId} placeholder={f.placeholder} invalid={!!error} disabled={busy} onChange={(k) => onChange(k ?? '')} />
   } else {
     // (read only while it is being added: the form is emptied after that, with whatever was typed meanwhile. Not disabled: it keeps the cursor)
     const box = <input {...common} readOnly={busy} type={w === 'number' ? 'number' : w === 'date' ? 'date' : w === 'datetime' ? 'datetime-local' : w} step={w === 'number' ? stepOf(col) : undefined} value={text} placeholder={f.placeholder} onChange={(e) => onChange(e.target.value)}

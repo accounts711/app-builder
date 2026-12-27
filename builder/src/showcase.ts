@@ -8,7 +8,7 @@ import { USUAL_RULES } from './date-basis-core'
 import { newBlock } from './elements'
 import { fiveBadges, newReviewSource } from './review-core'
 import { newFormField } from './form-core'
-import type { ActionButton, AppLayout, BarFilter, Block, BlockConfig, BlockType, CalSource, ColumnMeta, Filter, FormField, Page, RecordItem, ReviewBadge, ReviewSource, SSFigure, SuperSumConfig, SummaryFigure } from './types'
+import type { ActionButton, AppLayout, BarFilter, Block, BlockConfig, BlockType, CalSource, ColumnMeta, Filter, FormField, Page, RecordItem, ReviewBadge, ReviewSource, SSFigure, SuperSumConfig, SummaryFigure, TileConfig } from './types'
 
 /**
  * A ready-made "Feature demos" app: one page per feature, each with a short "try this" note,
@@ -202,6 +202,40 @@ export function buildShowcase(tableId: string, tableName: string, cols: ColumnMe
         : 'Try: Month / Week / Agenda, click an entry to open it. In Edit, select the block to add another table and change fill, border and text colours.'),
       { ...newBlock('calendar'), title: 'Combined calendar', config: { calendar: { sources, view: 'month', weekStart: 1, legend: true } } },
     ))
+  }
+
+  // 9b. A front desk page: tiles that go to a part, an alert, a list of sessions with the people under each, and blocked times
+  if (DEMO && tableId === 'orders') {
+    const people = mk('relatedlist', 'People attending', 7, {
+      accent: '#7c3aed', titleTemplate: '{Class}', headLead: '{Starts|time}', headSub: '{Starts|date}', lineFields: ['Teacher', 'Room'], startField: 'Starts', open: 'first-upcoming', finishedLast: true, countLabel: 'people', placesField: 'Places', soonMin: 30, headNote: '{lists class/classes} · {count person/people}', editable: true, editRoles: ['supervisor', 'floor'],
+      related: {
+        paths: [[{ linkField: 'Attendees', tableId: 'members' }]], fields: ['Name', 'Plan'], groupBy: 'Party', groupHeading: '{name} · {count} people', expandable: true, people: { title: '{Name}', under: '{list:Plan}', openWords: 'Check in one at a time' }, sort: [{ field: 'Name', dir: 'asc' }],
+        action: { label: 'Check in', groupLabel: 'Check in all {count}', restLabel: 'Check in the rest', doneLabel: 'Checked in', progress: '{done} of {count} checked in', doneWhen: { field: 'Arrived', op: 'eq', value: 'Yes' }, set: { Arrived: 'Yes' }, undo: { Arrived: 'No' } },
+      },
+    })
+    people.tableId = 'classes'
+    const ready = mk('grid', 'Being made and ready', 5, { accent: '#1f4fd1', headNote: '{count order/orders} · {unique:Customer|customer/customers}', filters: [{ field: 'Status', op: 'neq', value: 'Collected' }], groupBy: 'Customer', groupHeading: '{name}', cards: { photo: 'Photo', title: '#{Id} {Item}', lines: 'collect by {Collect by|date}', groupLead: '{earliest:Collect by|date}', groupNote: '{count order/orders}' }, columns: [{ field: 'Item' }, { field: 'Photo', imgSize: 'small' }, { field: 'Collect by' }],
+      actions: [{ id: uid(), kind: 'update', look: 'dropdown', label: 'Status', webhook: '', roles: ['supervisor', 'floor'], prompts: [{ field: 'Status', options: [{ value: 'To make', color: '#b45309' }, { value: 'Firing', color: '#ea580c' }, { value: 'Ready', label: '✓ Ready', color: '#16a34a' }, { value: 'Collected', label: 'Collected', color: '#64748b', confirm: 'Mark this order as collected?' }] }] }] })
+    const find = { ...mk('grid', 'Find many', 5, { accent: '#c2410c', paste: { fields: ['Id'], label: 'Paste many numbers' }, toolsPanel: true, filterBar: [{ field: 'Customer', op: 'contains', lockOp: true }], startHidden: { filters: [{ field: 'Status', op: 'eq', value: 'Collected' }], label: 'Show collected ones too' }, columns: [{ field: 'Id' }, { field: 'Item' }, { field: 'Status' }] }), under: true }
+    const desk = page('Front desk',
+      { ...mk('alert', '', 12), config: { alert: { figures: [{ id: 'fd1', name: 'ready', tableId: 'orders', agg: 'count', filters: [{ field: 'Status', op: 'eq', value: 'Ready' }] }], showWhen: [{ figure: 'ready', count: 'gt', value: 0 }], template: '{ready} orders are ready and waiting', tone: 'warning' } } })
+    const tile = (caption: string, to: Block, color: string, table: string | undefined, filters: Filter[], more: Partial<TileConfig>): Block => ({ ...mk('number', '', 6, { agg: 'count', filters, accent: color, tile: { caption, color, align: 'left', goto: { pageId: desk.id, blockId: to.id }, ...more } }), tableId: table })
+    const notReady: Filter = { field: 'Status', op: 'neq', value: 'Ready' }
+    desk.blocks.push(tile('People booked', people, '#7c3aed', undefined, [], { from: { blockId: people.id, what: 'count' }, sub: { text: '{lists class/classes} · next at {next}', empty: 'nobody booked' } }), tile('Orders on the go', ready, '#1f4fd1', 'orders', [{ field: 'Status', op: 'neq', value: 'Collected' }], { sub: { text: '{count order/orders} not ready (tap to see)', filters: [notReady], empty: 'all ready', warn: true }, goto: { pageId: desk.id, blockId: ready.id, filter: notReady, only: true } }), people, ready, find)
+    desk.search = { enabled: true, placeholder: 'Name, number or class' }
+    desk.oneRow = true
+    desk.print = { enabled: true, breaks: 'lists' }
+    pages.push(desk)
+    // cards with the questions right on them: pick, press, next
+    pages.push(page('Cards', mk('grid', 'Put away', 12, {
+      filters: [{ field: 'Status', op: 'neq', value: 'Collected' }], columns: [{ field: 'Item' }], style: { search: true, pageSize: 20 },
+      cards: { photo: 'Photo', photoSize: 'medium', title: '#{Id} {Item}', lines: '{Customer} · ordered {Ordered|date}', pill: 'Status' },
+      actions: [
+        { id: uid(), kind: 'update', label: 'Move', webhook: '', look: 'inline', roles: ['supervisor', 'floor'], color: '#7c3aed', prompts: [{ field: 'Status', label: 'Pick a stage', required: true, options: ['To make', 'Firing', 'Ready'] }] },
+        { id: uid(), kind: 'update', label: 'Paid', webhook: '', shape: 'outline', color: '#166534', roles: ['supervisor', 'floor'], set: [{ field: 'Paid', value: 'true' }] },
+      ],
+    })))
+    pages.push(page('Block times', { ...newBlock('times'), title: 'Pick-up times', config: { times: { weekly: { tableId: 'pickup_times', dayField: 'Day', timeField: 'Times' }, blocked: { tableId: 'pickup_blocked', shape: 'day', dateField: 'Date', timeField: 'Times', reasonField: 'Reason' }, daysAhead: 30, roles: ['supervisor'] } } }))
   }
 
   // 9a. Record review: records from several tables in a list, the chosen one on the right, five badges per record

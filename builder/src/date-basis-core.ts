@@ -1,6 +1,7 @@
 // Which date an element goes by, said on screen: an order has a day it was placed and a day the class is on, and a number means
 // something else on each. Free of React, so it can be tested on its own.
 import { canFollow, FILTERED_TYPES } from './datescope-core.ts'
+import { alertFigures } from './alert-core.ts'
 import { usedInTemplate } from './summary-core.ts'
 import { figureDateField, usedFigures } from './supersum-dates-core.ts'
 import { dateFieldOf, tcConfig, withScopeDate } from './timechart-core.ts'
@@ -20,6 +21,7 @@ export function datesUsed(b: Block, dated: boolean, fm: FieldMap): DateUse[] {
     const of = (figs: SSFigure[]) => (dated ? figs.filter((f) => f.tableId).map((f) => ({ field: figureDateField(f, scope), who: f.label || f.name })) : [])
     if (b.type === 'supersum') return c.supersum ? of(usedFigures(c.supersum)) : []
     if (b.type === 'summary') return c.summary ? of(usedInTemplate(c.summary).used) : []
+    if (b.type === 'alert') return c.alert ? of(alertFigures(c.alert)) : []
     if (b.type === 'calendar') return c.calendar?.mode === 'heat' ? [{ field: c.calendar.heat?.dateField }] : (c.calendar?.sources ?? []).map((s) => ({ field: s.startField, who: s.label }))
     if (b.type === 'timeline') return [{ field: c.timeline?.startField }]
     if (b.type === 'timechart' && c.timechart) { const cfg = withScopeDate(tcConfig(c.timechart), scope?.field, fm); return cfg.sources.map((s) => ({ field: dateFieldOf(fm, cfg, s)?.field })) }

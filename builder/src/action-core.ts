@@ -1,5 +1,6 @@
 // Pure helpers for buttons that write to the database themselves ("update", "duplicate" and "copy" buttons, no n8n). Only other pure files at run time, so tests can load this file directly.
 import { allows } from './access-core.ts'
+import { askedFields } from './prompts-core.ts'
 import type { ActionButton, ButtonCondition, NcRecord } from './types'
 
 export const OPS: { op: ButtonCondition['op']; label: string; needsValue: boolean }[] = [
@@ -55,7 +56,7 @@ export function workflowName(webhook: string): string {
  */
 export function summary(b: ActionButton): string {
   const parts = (b.set ?? []).filter((s) => s.field).map((s) => `${s.field} → ${s.value === '' ? 'empty' : s.value}`)
-  if (b.prompt?.field) parts.push(`${b.prompt.field} → what you type`)
+  for (const f of askedFields(b)) parts.push(`${f} → what you ${b.prompts?.length ? 'choose' : 'type'}`)
   if (isCopy(b)) {
     const n = (b.copyFields ?? []).length
     parts.unshift(n ? `Copies ${n} ${n === 1 ? 'field' : 'fields'} into a new record` : 'Makes an empty new record')
@@ -91,7 +92,7 @@ export function bulkWarning(b: ActionButton, count: number, skipped = 0): { titl
   let what: string
   if (b.kind === 'update') {
     const parts = sets.map((s) => `${s.field} → ${said(s.value)}`)
-    if (b.prompt?.field) parts.push(`${b.prompt.field} → the value you type next`)
+    for (const f of askedFields(b)) parts.push(`${f} → the value you ${b.prompts?.length ? 'choose' : 'type'} next`)
     what = parts.length ? `This will change ${count} ${noun}:\n${parts.map((p) => '• ' + p).join('\n')}` : `This will update ${count} ${noun}.`
     if (b.webhook) what += '\nEach one is then sent to n8n.'
   } else if (b.kind === 'copy') {

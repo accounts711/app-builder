@@ -1,15 +1,16 @@
 import { useContext, useEffect, useId, useRef, useState } from 'react'
 import type { KeyboardEvent } from 'react'
-import { backLabel, barSpan, defaultSel, presetsOf, stepLabel, stepRange, stepWords } from './daterange-core'
+import { backLabel, barSpan, defaultSel, presetsOf, singleDay, stepLabel, stepRange, stepWords } from './daterange-core'
 import type { RangeSel } from './daterange-core'
 import { DateRangeCtx } from './daterange-ctx'
 import { asCustom, customProblem, daysOf } from './datescope-core'
-import { RANGE_LABELS } from './timechart-core'
+import { addDays, parseYMD, RANGE_LABELS, ymd } from './timechart-core'
 import type { TcRange } from './timechart-core'
 import type { PageDateRange } from './types'
 import { Sheet } from './Sheet'
 import { useTouch } from './touch'
 import './css/daterange.css'
+import './css/cards.css'
 import './css/touch-forms.css'
 
 /**
@@ -58,6 +59,27 @@ function DatesSheet({ from, to, onDone, onClose }: { from?: string; to?: string;
   )
 }
 
+/** One day at a time: its name in large words, arrows, a date box and a way back to today. Days still to come can be picked too. */
+function DayBar({ range, sel, now, setSel }: { range: PageDateRange; sel: RangeSel; now: number | Date; setSel: (s: RangeSel, keep?: boolean) => void }) {
+  const today = ymd(+new Date(now)), only = singleDay(sel, now), day = only ?? today, one = parseYMD(day)!
+  // (a link can open the page on a longer range: the page has only one day at a time)
+  useEffect(() => { if (!only) setSel({ range: 'today' }) }, [only, setSel])
+  const go = (d: string) => { if (parseYMD(d) != null) setSel(d === today ? { range: 'today' } : { range: 'custom', from: d, to: d }, true) }
+  const note = typeof range.note === 'string' ? range.note.trim() : ''
+  return (
+    <div className="dr-bar day" role="group" aria-label="The day shown on this page" onClick={(e) => e.stopPropagation()}>
+      <h2 className="dr-day" aria-live="polite">{new Date(one).toLocaleDateString('en-IE', { weekday: 'long', day: 'numeric', month: 'long', ...(day.slice(0, 4) === today.slice(0, 4) ? {} : { year: 'numeric' }) })}{day !== today && <small>not today</small>}</h2>
+      <span className="dr-days">
+        <button type="button" aria-label="Day before" onClick={() => go(ymd(addDays(one, -1)))}>‹</button>
+        <input type="date" aria-label="Day" value={day} onChange={(e) => go(e.target.value)} />
+        <button type="button" onClick={() => go(today)}>Today</button>
+        <button type="button" aria-label="Day after" onClick={() => go(ymd(addDays(one, 1)))}>›</button>
+      </span>
+      {note && <p className="dr-rules">{note}</p>}
+    </div>
+  )
+}
+
 /** The date range at the top of a page: the choices, two date boxes for custom dates, and the chosen days in words. */
 export function DateRangeBar({ range }: { range?: PageDateRange }) {
   const dates = useContext(DateRangeCtx)
@@ -67,6 +89,7 @@ export function DateRangeBar({ range }: { range?: PageDateRange }) {
   useEffect(() => { const row = chips.current, on = row?.querySelector<HTMLElement>('.on'); if (row && on) row.scrollLeft += on.getBoundingClientRect().left - row.getBoundingClientRect().left - (row.clientWidth - on.offsetWidth) / 2 }, [inUse, touch])
   if (!dates) return null
   const { sel, now, setSel } = dates
+  if (range?.look === 'day') return <DayBar range={range} sel={sel} now={now} setSel={setSel} />
   const offered = presetsOf(range)
   // the page's own opening range is always there to go back to, and a link can open on a range this page doesn't offer
   const extra = [...new Set([defaultSel(range).range, ...(sel.step ? [] : [sel.range])])].filter((r) => !offered.includes(r))

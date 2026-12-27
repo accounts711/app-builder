@@ -1,3 +1,6 @@
+import { flushSync } from 'react-dom'
+import { PageSearchBox } from './ListTools'
+import { PageSearchCtx, PrintCtx } from './page-ctx'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import type { ReactNode } from 'react'
 import { Toasts } from './Actions'
@@ -20,7 +23,9 @@ import { cssVarsFor, fontLinkFor, logoSrc, themeClass } from './theme'
 import type { AppLayout, Filter, NcRecord } from './types'
 import { TouchCtx, useCoarse, useUpright } from './touch'
 import './css/theme.css'
-import { shownBlocks } from './page-layout-core'
+import './css/print.css'
+import { ColumnOf } from './ColumnOf'
+import { columnsOf, shownBlocks } from './page-layout-core'
 import { LockedBlock } from './Sensitive'
 import type { Gate } from './Sensitive'
 import { blockSensitive, pageAsks, pageSensitive } from './sensitive-core'
@@ -50,6 +55,28 @@ export function useAppTheme(layout: AppLayout): { className: string; style: Reco
   return useMemo(() => ({ className: themeClass(layout.theme), style: cssVarsFor(layout.theme, layout.color || DEFAULT_COLOR) }), [layout.theme, layout.color])
 }
 
+/**
+ * Printing a page: every row and group is opened first, and closed again after. `print` also waits for the pictures; printing
+ * with the browser's own menu or keys opens everything too, just before the paper is laid out.
+ */
+function usePrinting() {
+  const [on, setOn] = useState(false), [busy, setBusy] = useState(false)
+  useEffect(() => {
+    const start = () => flushSync(() => setOn(true)), end = () => { setOn(false); setBusy(false) }
+    addEventListener('beforeprint', start); addEventListener('afterprint', end)
+    return () => { removeEventListener('beforeprint', start); removeEventListener('afterprint', end) }
+  }, [])
+  const print = async () => {
+    setBusy(true); setOn(true)
+    await new Promise((r) => window.setTimeout(r, 100))
+    const pics = [...document.querySelectorAll<HTMLImageElement>('.view-canvas img')]
+    pics.forEach((i) => { i.loading = 'eager' })
+    await Promise.race([Promise.all(pics.map((i) => i.decode().catch(() => {}))), new Promise((r) => window.setTimeout(r, 4000))])
+    try { window.print() } finally { setBusy(false) }
+  }
+  return { on, busy, print: () => void print() }
+}
+
 /** The finished app, as people use it: coloured left nav, page title, element canvas. Used by the app screen and by Preview. */
 export function AppFrame({ layout, pageId, onPage, pageTo, actions, footer, appId, role, user, draft, idleOut, gate }: {
   layout: AppLayout; pageId?: string; appId?: number; role?: Role; user?: string; draft?: boolean
@@ -77,6 +104,9 @@ export function AppFrame({ layout, pageId, onPage, pageTo, actions, footer, appI
   const want = useRef<RangeSel>(undefined), [arrived, setArrived] = useState(0)
   useEffect(() => { if (want.current) { setSel.current?.(want.current); want.current = undefined } }, [page?.id, arrived])
   const charts = useMemo(() => ({ colours: layout.departmentColours, blocks: page?.blocks, pageId: page?.id }), [layout.departmentColours, page])
+  const [search, setSearch] = useState('')
+  useEffect(() => { setSearch('') }, [page?.id])
+  const printing = usePrinting()
   const logo = logoSrc(layout.theme)
   const touch = useCoarse()
   const bar = useUpright() && touch           // the menu sits at the bottom of an upright tablet or phone
@@ -85,14 +115,14 @@ export function AppFrame({ layout, pageId, onPage, pageTo, actions, footer, appI
 
   // A block (a number tile) can open another page with a filter for it. The filter only counts on the page it was meant for,
   // and picking any page from the side bar drops it.
-  const [incoming, setIncoming] = useState<{ pageId: string; filter?: Filter }>()
-  const go = useCallback((id: string, filter?: Filter, to?: RangeSel) => {
+  const [incoming, setIncoming] = useState<{ pageId: string; filter?: Filter; only?: string }>()
+  const go = useCallback((id: string, filter?: Filter, to?: RangeSel, only?: string) => {
     if (!layout.pages.some((p) => p.id === id)) return
-    setIncoming(filter ? { pageId: id, filter } : undefined)
+    setIncoming(filter ? { pageId: id, filter, only } : undefined)
     if (onPage) { want.current = to; setArrived((n) => n + 1); onPage(id) }
     else if (pageTo) routerGo(pageTo(id), false, to)
   }, [layout.pages, onPage, pageTo])
-  const nav = useMemo(() => ({ go, has: (id: string) => layout.pages.some((p) => p.id === id), incoming: incoming && incoming.pageId === page?.id ? incoming.filter : undefined }), [go, incoming, page?.id, layout.pages])
+  const nav = useMemo(() => ({ go, has: (id: string) => layout.pages.some((p) => p.id === id), pageId: page?.id, incoming: incoming && incoming.pageId === page?.id ? incoming.filter : undefined, only: incoming?.only }), [go, incoming, page?.id, layout.pages])
   const clear = () => setIncoming(undefined)
 
   const item = (p: (typeof layout.pages)[number], cls = 'navitem' + (p.id === page?.id ? ' on' : '')) => {
@@ -124,21 +154,26 @@ export function AppFrame({ layout, pageId, onPage, pageTo, actions, footer, appI
   return (
     <TouchCtx.Provider value={touch}><EditCtx.Provider value={{ appId, role, user }}><PopupViewsCtx.Provider value={layout.popupViews ?? []}><FieldMapCtx.Provider value={layout.fieldMap}>
     <NavCtx.Provider value={nav}><DateRangeCtx.Provider value={dates}><ChartsCtx.Provider value={charts}>
-    <div className={'frame ' + themed.className + (bar ? ' has-bar' : '')} style={themed.style}>
+    <div className={'frame ' + themed.className + (bar ? ' has-bar' : '') + (page?.print?.breaks === 'lists' ? ' print-lists' : '')} style={themed.style}>
       {!bar && <nav className="appnav">{head}{pages}{footer && <div className="nav-foot">{footer}</div>}</nav>}
       <main className="frame-main">
-        <header className="page-head"><h1>{page?.name}</h1><span className="spacer" />{actions}</header>
+        <header className="page-head"><h1>{page?.name}</h1><span className="spacer" />{page?.print?.enabled && !page.portal && !(closed && pageSensitive(layout, page)) && <button type="button" className="print-btn" disabled={printing.busy} onClick={printing.print}>🖨 {page.print.label || 'Print'}</button>}{actions}</header>
         {closed && pageSensitive(layout, page) ? <div className="sens-page">{gate!.card()}</div> : <>
+        <div className={'page-top' + (page?.oneRow ? ' one-row' : '')}>
         <DateRangeBar range={page?.dateRange} />
+        {page?.search?.enabled && !page.portal && <PageSearchBox text={search} placeholder={page.search.placeholder} onText={setSearch} />}
+        </div>
         {page?.portal ? (
           <div className="portal-canvas"><PortalFrame appId={appId} page={page} draft={draft} /></div>
         ) : (
+          <PageSearchCtx.Provider value={page?.search?.enabled ? search : ''}><PrintCtx.Provider value={printing.on}>
           <div className="view-canvas">
             {page?.blocks.length === 0 && <div className="empty big">This page is empty.</div>}
-            {page && shownBlocks(page.blocks).map((b) => (closed && blockSensitive(b) ? <LockedBlock key={b.id} block={b} gate={gate!} /> : 
+            {page && columnsOf(shownBlocks(page.blocks)).map((col) => <ColumnOf key={col[0].id} blocks={col}>{col.map((b) => (closed && blockSensitive(b) ? <LockedBlock key={b.id} block={b} gate={gate!} /> : 
               <LiveBlock key={(page?.id ?? '') + ':' + b.id} block={b} pageName={page.name} popupViews={layout.popupViews ?? []} onRows={onRows} getRows={getRows} sent={sendsRowsOf(layout.pages.flatMap((p) => p.blocks ?? []), b.id)} />
-            ))}
+            ))}</ColumnOf>)}
           </div>
+          </PrintCtx.Provider></PageSearchCtx.Provider>
         )}
         </>}
       </main>

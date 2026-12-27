@@ -34,6 +34,7 @@ export const HEIGHTS: Partial<Record<BlockType, HeightSpec>> = {
   button: { label: 'Height', min: 40, max: 400, step: 10, box: 'center', hint: 'Automatic: as tall as the button. With a height, the button sits in the middle of that space.' },
   form: { label: 'Height', min: 160, max: 1600, step: 20, box: 'top', hint: 'Automatic: as tall as all its fields. With a height, the form is that tall and scrolls inside.' },
   divider: { label: 'Space', min: 8, max: 300, step: 4, box: 'center', hint: 'Automatic: a thin gap. With a height, the line has that much space around it.' },
+  relatedlist: { label: 'Height', min: 160, max: 1600, step: 20, box: 'top', hint: 'Automatic: as tall as what is open. With a height, the list is that tall and scrolls inside.' },
   timechart: { label: 'Chart height', min: 160, max: 700, step: 10, hint: 'Automatic: about a third of the chart’s width. Small charts (one each) are half this.' },
 }
 

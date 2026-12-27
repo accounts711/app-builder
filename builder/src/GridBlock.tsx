@@ -1,13 +1,17 @@
-import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import { useContext, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { heightOf, heightPx } from './height-core'
 import { ActionBtn } from './Actions'
+import { cardFields } from './card-core'
+import { CardRows } from './CardRows'
 import { isAttachmentValue, linkAtt, Thumbs } from './attachments'
 import { BulkBar, useSelection } from './BulkBar'
-import { cellText, formatCell, groupRows, resolveColumns, ruleMatches } from './data'
+import { cellText, formatCell, resolveColumns, ruleMatches } from './data'
+import { headingText, sectionsOf } from './heading-core'
+import { PrintCtx } from './page-ctx'
 import { CellEditor, QuickSelect, clickFor, editKind, editTip, isTicked, TouchEditor } from './editing'
 import type { EditApi } from './editing'
 import { Chip, GroupLabel } from './KanbanBlock'
-import { sectionOrder, toggled } from './kanban-core'
+import { toggled } from './kanban-core'
 import { LINKABLE_TYPES, linksIn } from './link-core'
 import { notify } from './n8n'
 import { soft } from './select-colors'
@@ -72,9 +76,11 @@ export function GridBlock({ block, rows, columns, onOpen, editing, onSearch, mat
     // what the cell shows (dates with times written out) and the value itself both match
     const shows = (r: NcRecord, k: (typeof cols)[number]) => `${cellText(r[k.field])}\n${formatCell(r[k.field], k, columns.find((x) => x.title === k.field), r)}`.toLowerCase()
     // (a phone number typed as digits finds it however it is spaced)
-    return t ? rows.filter((r) => cols.some((k) => textHas(shows(r, k), t))) : rows
-  }, [rows, q, cols, columns])
-  const size = s.pageSize ?? 0
+    const look = [...cols, ...[...cardFields(c.cards), ...(c.searchFields ?? [])].filter((f) => !cols.some((k) => k.field === f)).map((field) => ({ field }))]
+    return t ? rows.filter((r) => look.some((k) => textHas(shows(r, k), t))) : rows
+  }, [rows, q, cols, columns, c.searchFields, c.cards])
+  const printing = useContext(PrintCtx)   // on paper: every row, every group open
+  const size = printing ? 0 : s.pageSize ?? 0
   const pages = size ? Math.max(1, Math.ceil(shown.length / size)) : 1
   const pg = Math.min(page, pages - 1)
   // (with no page size every row handed in is drawn: the element's limit, and "Load more", decide how many that is)
@@ -95,9 +101,8 @@ export function GridBlock({ block, rows, columns, onOpen, editing, onSearch, mat
   const groupCol = c.groupBy ? columns.find((x) => x.title === c.groupBy) : undefined
   const sections = useMemo(() => {
     if (!c.groupBy) return undefined
-    const g = groupRows(visible, c.groupBy)
-    return sectionOrder([...g.keys()], groupCol?.options).map((name) => ({ name, rows: g.get(name)! }))
-  }, [visible, c.groupBy, groupCol])
+    return sectionsOf(visible, c.groupBy, groupCol, c.groupFallback, !!(c.groupHeading || c.groupFallback))
+  }, [visible, c.groupBy, groupCol, c.groupFallback, c.groupHeading])
   const index = useMemo(() => new Map(visible.map((r, i) => [r, i])), [visible])
 
   // Frozen first column: the small leading columns and the first data column stay put when scrolling sideways. Their left
@@ -302,8 +307,10 @@ export function GridBlock({ block, rows, columns, onOpen, editing, onSearch, mat
   return (
     <div className={touch ? 'tgrid' : undefined} style={{ ...(touch ? { ['--row-h' as string]: `${ROW[s.density ?? 'normal']}px` } : {}), fontSize: s.fontSize, color: s.textColor, borderRadius: s.radius, overflow: touch ? 'clip' : 'hidden' /* clip: the bar for ticked rows can stick to the bottom of the screen */ }}>
       {s.search && <input className="grid-search" placeholder="Search…" value={q} onChange={(e) => { setQ(e.target.value); setPage(0); onSearch?.(e.target.value) }} />}
-      <div className="scroll" ref={scrollRef} style={s.fillHeight ? { height: fillH, maxHeight: fillH } : { maxHeight: touch && !heightOf(block).value ? (size ? 'none' : '75vh') : heightPx(block) }}>
-        <table ref={tableRef} className="grid" style={{ width: '100%' }}>
+      <div className={'scroll' + (c.cards ? ' cr-scroll' : '')} ref={scrollRef} style={s.fillHeight ? { height: fillH, maxHeight: fillH } : { maxHeight: touch && !heightOf(block).value ? (size ? 'none' : '75vh') : heightPx(block) }}>
+        {c.cards ? <CardRows block={block} rows={visible} columns={columns} sections={sections} actions={gridActions} onOpen={s.rowClick === 'none' ? undefined : onOpen}
+          isOpen={(k) => printing || !closed.has(k)} onToggle={(k) => setClosed((x) => toggled(x, k))} tick={bulk ? { has: (r) => sel.has(r[keyField!]), toggle: (r) => sel.toggle(r[keyField!]) } : undefined} />
+        : <table ref={tableRef} className="grid" style={{ width: '100%' }}>
           {s.showHeader !== false && (
             <thead>
               <tr>
@@ -329,11 +336,11 @@ export function GridBlock({ block, rows, columns, onOpen, editing, onSearch, mat
           <tbody>
             {sections
               ? sections.map((g) => {
-                const open = !closed.has(g.name)
+                const open = printing || !closed.has(g.key)
                 return [
-                  <tr key={'g|' + g.name} className="group-row">
+                  <tr key={'g|' + g.key} className="group-row">
                     <td colSpan={colCount} style={{ borderBottom: border }}>
-                      <GroupLabel name={g.name} count={g.rows.length} color={groupCol?.colors?.[g.name]} open={open} onToggle={() => setClosed((x) => toggled(x, g.name))} />
+                      <GroupLabel name={g.name} heading={c.groupHeading && headingText(c.groupHeading, g.name, g.rows, columns)} count={g.rows.length} color={groupCol?.colors?.[g.name]} open={open} onToggle={() => setClosed((x) => toggled(x, g.key))} />
                     </td>
                   </tr>,
                   ...(open ? g.rows.map(row) : []),
@@ -341,7 +348,7 @@ export function GridBlock({ block, rows, columns, onOpen, editing, onSearch, mat
               })
               : visible.map(row)}
           </tbody>
-        </table>
+        </table>}
       </div>
       {size > 0 && (
         <div className="pager">

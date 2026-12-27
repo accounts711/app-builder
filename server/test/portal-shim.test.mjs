@@ -139,3 +139,22 @@ test('storage works in memory, and links to other pages are pointed at this app'
   for (const f of page.docListeners.click) f({ target: { closest: () => other } })
   assert.equal(other.attrs.href, 'https://example.com/x')
 })
+
+test('taps and keys in a portal page tell the app it is being used, also from a page inside the page', () => {
+  const app = makeWindow('app', null), outer = makeWindow('outer', () => app), inner = makeWindow('inner', () => outer)
+  const sent = []
+  app.postMessage = (d) => sent.push(d)
+  outer.postMessage = (d) => { for (const f of outer.listeners.message) f({ data: d, source: inner }) }
+  const fire = (w, name, isTrusted = true) => { for (const f of w.listeners[name]) f({ isTrusted }) }
+  fire(outer, 'pointerdown', false)
+  assert.equal(sent.length, 0, 'a tap made up by a script does not count')
+  fire(outer, 'pointermove')
+  assert.deepEqual(sent.map((m) => [m.__portal, m.type, m.real]), [[1, 'used', false]])
+  fire(outer, 'keydown'); fire(outer, 'pointerdown'); fire(outer, 'scroll')
+  assert.deepEqual(sent.map((m) => m.real), [false, true], 'at most once a second')
+  const app2 = makeWindow('app', null), o2 = makeWindow('outer', () => app2), i2 = makeWindow('inner', () => o2), got = []
+  app2.postMessage = (d) => got.push(d)
+  o2.postMessage = (d) => { for (const f of o2.listeners.message) f({ data: d, source: i2 }) }
+  fire(i2, 'touchstart')
+  assert.deepEqual(got.map((m) => [m.type, m.real]), [['used', true]])
+})

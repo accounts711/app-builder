@@ -32,7 +32,23 @@
       relay[rid] = { id: d.id, src: e.source }
       d.id = rid
       send(d, up, d.body && typeof d.body !== 'string' ? [d.body] : [])
-    }
+    } else if (d.type === 'used' && !isTop) used(d.real === true)   // a page inside this page is being used: so is this one
+  })
+
+  // Taps, keys and scrolling in here never reach the app's own window, so the app is told about them (at most once a second):
+  // without this it would lock the screen, or say it timed out, while somebody is working in the page. `real` is what counts for
+  // the screen lock (a tap, a key, the wheel); the mouse passing over and the page scrolling only keep it from timing out.
+  var told = { real: 0, any: 0 }
+  function used(real) {
+    if (isTop) return
+    var now = Date.now(), k = real ? 'real' : 'any'
+    if (now - told[k] < 1000 && now >= told[k]) return
+    told[k] = now
+    if (real) told.any = now
+    send({ type: 'used', real: real }, up)
+  }
+  ;['pointerdown', 'keydown', 'touchstart', 'wheel', 'pointermove', 'scroll'].forEach(function (name, i) {
+    window.addEventListener(name, function (e) { if (e.isTrusted) used(i < 4) }, { capture: true, passive: true })   // (only a person's own, not one a script made up)
   })
 
   // Calls to n8n: .../webhook/<path> or .../webhook-test/<path>, with any address (or none, or "null") in front.

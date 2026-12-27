@@ -16,6 +16,9 @@ const NOT_PHONE = new RegExp('^(?:' + [
   String.raw`-?[^\d\s.,-]{0,3}\s?-?(?:0|[1-9][\d,]*)\.\d+\s?(?:%|[^\d\s]{1,4})?`,
 ].join('|') + ')$', 'i')
 
+/** A text without its accents ("Seán" reads "Sean"), so a name is found however it is typed. */
+export const fold = (s: string): string => (/[^\x00-\x7f]/.test(s) ? s.normalize('NFD').replace(/[\u0300-\u036f]/g, '') : s)
+
 /** Only the digits of a text. */
 export const digitsOf = (s: string) => s.replace(/\D/g, '')
 
@@ -40,7 +43,7 @@ export function phoneKey(text: string): string | undefined {
  */
 export function textHas(hay: string, needle: string): boolean {
   if (!needle) return true
-  if (hay.includes(needle)) return true
+  if (hay.includes(needle) || fold(hay).includes(fold(needle))) return true
   const key = phoneKey(needle)
   if (!key) return false
   // (never in a date, a time or an amount: order number 261203 is not the day 2026-12-03, nor 2,612.03)

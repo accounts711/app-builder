@@ -52,13 +52,16 @@ export function CardLines({ fields, row, columns }: { fields: string[]; row: NcR
 }
 
 /** The clickable heading of a collapsible group: a chevron, the name (coloured when the field has colours) and a count. */
-export function GroupLabel({ name, count, color, open, onToggle }: { name: string; count: number; color?: string; open: boolean; onToggle: () => void }) {
+export function GroupLabel({ name, heading, count, color, open, onToggle }: { name: string; heading?: string; count: number; color?: string; open: boolean; onToggle: () => void }) {
   return (
     <button type="button" className={'group-head' + (open ? '' : ' closed')} aria-expanded={open} title={open ? 'Collapse' : 'Expand'}
       onClick={(e) => { e.stopPropagation(); onToggle() }}>
       <span className="group-chev">▾</span>
-      {color ? <Chip color={color}>{name}</Chip> : <span className="group-name">{name}</span>}
-      <span className="group-count">{count}</span>
+      {/* a heading of its own says what it wants to, the count among it */}
+      {heading ? <span className="group-name">{heading}</span> : <>
+        {color ? <Chip color={color}>{name}</Chip> : <span className="group-name">{name}</span>}
+        <span className="group-count">{count}</span>
+      </>}
     </button>
   )
 }

@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from 'react'
 import { DEMO } from './demo'
+import { usedEvent } from './idle-core'
 import type { Page } from './types'
 import { visitToken } from './visit'
 
@@ -21,6 +22,8 @@ export function PortalFrame({ appId, page, draft, reloadKey, onBlocked }: {
       const win = ref.current?.contentWindow
       if (!win || e.source !== win) return
       const d = e.data as { __portal?: number; type?: string; id?: string; mode?: string; path?: string; search?: string; method?: string; headers?: Record<string, string>; body?: ArrayBuffer | string | null }
+      const use = usedEvent(e.data)
+      if (use) { window.dispatchEvent(new Event(use)); return }
       if (!d || d.__portal !== 1 || d.type !== 'fetch' || !d.id) return
       const reply = (m: Record<string, unknown>, transfer: Transferable[] = []) => win.postMessage({ __portal: 1, type: 'result', id: d.id, ...m }, '*', transfer)
       try {

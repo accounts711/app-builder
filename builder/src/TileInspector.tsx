@@ -1,7 +1,9 @@
 import { clashText } from './filters'
 import { useId } from 'react'
 import { HexInput } from './chrome'
-import type { Block, ColumnMeta, SSColorRule, TileConfig } from './types'
+import { FilterOpValue, FiltersEditor } from './FilterEditor'
+import { headingFields } from './heading-core'
+import type { Block, ColumnMeta, Filter, ListFigure, SSColorRule, TileConfig, TileSub } from './types'
 import './css/theme.css'
 
 const TILE_EMOJI = ['🎟️', '🖌️', '✨', '🔥', '📦', '📞', '✅', '🏠', '🔁', '⚠️', '🧾', '👥']
@@ -48,6 +50,47 @@ export function TileMoney({ block, columns, onChange }: { block: Block; columns:
   return <MoneyFields t={t} set={set} columns={columns} />
 }
 
+/** Where a tile's number comes from: its own table, or a related list on the same page (then the two always say the same). */
+export function TileSource({ block, siblings, onChange }: { block: Block; siblings: Block[]; onChange: (b: Block) => void }) {
+  const t = block.config.tile ?? {}, from = t.from, lists = siblings.filter((b) => b.type === 'relatedlist')
+  if (!lists.length && !from) return null
+  const set = (n?: TileConfig['from']) => { const { from: _f, ...rest } = t; onChange({ ...block, config: { ...block.config, tile: n ? { ...rest, from: n } : rest } }) }
+  return (
+    <>
+      <label>The number comes from
+        <select value={from?.blockId ?? ''} onChange={(e) => set(e.target.value ? { blockId: e.target.value, what: from?.what ?? 'count', ...(from?.more?.some((m) => m.blockId !== e.target.value) ? { more: from.more.filter((m) => m.blockId !== e.target.value) } : {}) } : undefined)}>
+          <option value="">a table</option>
+          {lists.map((b) => <option key={b.id} value={b.id}>the list “{b.title || 'Related list'}”</option>)}
+          {from && !lists.some((b) => b.id === from.blockId) && <option value={from.blockId}>a list that is not on this page</option>}
+        </select>
+      </label>
+      {from && <label>Its number of<select value={from.what} onChange={(e) => set({ ...from, what: e.target.value as ListFigure })}><option value="count">people (or whatever it counts)</option><option value="lists">headings (sessions, say)</option><option value="done">those its button has done</option><option value="left">those still to do</option></select></label>}
+      {from && lists.filter((b) => b.id !== from.blockId).map((b) => { const more = from.more ?? [], on = more.some((m) => m.blockId === b.id), rest = more.filter((m) => m.blockId !== b.id), next = on ? rest : [...rest, { blockId: b.id }], { more: _m, ...one } = from
+        return <label key={b.id} className="check"><input type="checkbox" checked={on} onChange={() => set(next.length ? { ...one, more: next } : one)} />Add the list “{b.title || 'Related list'}” to it</label> })}
+      {from && !lists.some((b) => b.id === from.blockId) && <small className="ss-err" role="alert">That list is not on this page, so the tile has nothing to show.</small>}
+    </>
+  )
+}
+
+/** A tile's second line. */
+function SubLine({ t, set, columns }: { t: TileConfig; set: (p: Partial<TileConfig>) => void; columns: ColumnMeta[] }) {
+  const s = t.sub, list = !!t.from, put = (p: Partial<TileSub>) => { const n = Object.fromEntries(Object.entries({ text: '', ...s, ...p }).filter(([k, v]) => k === 'text' || (v !== undefined && v !== '' && !(Array.isArray(v) && !v.length)))) as unknown as TileSub; set({ sub: n }) }
+  const wrong = !list && columns.length ? headingFields(s?.text).filter((f) => !columns.some((x) => x.title === f)) : []
+  return (
+    <fieldset><legend>A second line</legend>
+      <label className="check"><input type="checkbox" checked={!!s} onChange={(e) => set({ sub: e.target.checked ? { text: '' } : undefined })} />A smaller line under the caption</label>
+      {s && <>
+        <label>It says<input value={s.text} placeholder={list ? '{lists session/sessions} · next at {next}' : '{count piece/pieces} not marked ready'} onChange={(e) => put({ text: e.target.value })} /></label>
+        <small className="hint">{list ? <>Numbers of that list: <code>{'{lists}'}</code> <code>{'{count}'}</code> <code>{'{done}'}</code> <code>{'{left}'}</code> <code>{'{next}'}</code></> : <><code>{'{count}'}</code> <code>{'{sum:Field}'}</code> <code>{'{unique:Field}'}</code> <code>{'{earliest:Field|time}'}</code></>}. Both words for one and many: <code>{'{count piece/pieces}'}</code></small>
+        {wrong.length > 0 && <small className="ss-err" role="alert">Not a field of this table: {wrong.join(', ')}.</small>}
+        {!list && <FiltersEditor filters={s.filters ?? []} columns={columns} onChange={(filters: Filter[]) => put({ filters })} legend="Only of rows where (on top of the tile’s own filters)" />}
+        <label>When there are none, say<input value={s.empty ?? ''} placeholder={list ? 'nobody booked' : 'all marked ready'} onChange={(e) => put({ empty: e.target.value })} /></label>
+        <label className="check"><input type="checkbox" checked={!!s.warn} onChange={(e) => put({ warn: e.target.checked || undefined })} />Show it as a warning (orange)</label>
+      </>}
+    </fieldset>
+  )
+}
+
 /**
  * A number tile's look and what a click does. Sits under the Summarise / Field controls in the inspector. `pages` are the
  * app's pages, for "when clicked, open…".
@@ -60,21 +103,23 @@ export function TileInspector({ block, columns, pages, onChange }: { block: Bloc
     onChange({ ...block, config: { ...block.config, tile: Object.keys(next).length ? next : undefined } })
   }
   // A list on the page this tile opens that is fixed to other values of the same field would open empty: said here, while it is being set up.
-  const target = t.goto?.filter?.value ? pages.find((p) => p.id === t.goto!.pageId) : undefined
+  const target = t.goto?.filter?.value || t.goto?.filter?.values?.length ? pages.find((p) => p.id === t.goto!.pageId) : undefined
   const clashes = (target?.blocks ?? []).flatMap((b) => {
-    if (b.tableId !== block.tableId || (b.connectionId ?? '') !== (block.connectionId ?? '')) return []
+    if ((t.goto!.only && b.id !== t.goto!.blockId) || b.tableId !== block.tableId || (b.connectionId ?? '') !== (block.connectionId ?? '')) return []
     const why = clashText(t.goto!.filter, b.config?.filters)
     return why ? [`“${b.title || 'An element'}” on that page: ${why.replace(/^This list /, 'it ')}`] : []
   })
   const rules = t.colors ?? []
   const updRule = (i: number, p: Partial<SSColorRule>) => set({ colors: rules.map((r, j) => (j === i ? { ...r, ...p } : r)) })
   const goto = t.goto
-  const setGoto = (p: { pageId?: string; field?: string; value?: string }) => {
+  const setGoto = (p: { pageId?: string; field?: string; f?: Partial<Filter>; blockId?: string; only?: boolean }) => {
     const pageId = p.pageId ?? goto?.pageId
     if (!pageId) { set({ goto: undefined }); return }
+    const blockId = 'pageId' in p && p.pageId !== goto?.pageId ? undefined : 'blockId' in p ? p.blockId : goto?.blockId
     const field = 'field' in p ? p.field : goto?.filter?.field
-    const value = 'value' in p ? p.value : goto?.filter?.value
-    set({ goto: { pageId, filter: field ? { field, op: 'eq', value: value ?? '' } : undefined } })
+    // (another field starts afresh: the old choices are not its own)
+    const was = field === goto?.filter?.field && goto?.filter ? goto.filter : { op: 'eq' as const, value: '' }, only = 'only' in p ? p.only : goto?.only
+    set({ goto: { pageId, filter: field ? { ...was, ...p.f, field } : undefined, ...(blockId ? { blockId } : {}), ...(blockId && field && only ? { only: true } : {}) } })
   }
   const names = columns.map((c) => c.title)
 
@@ -82,7 +127,9 @@ export function TileInspector({ block, columns, pages, onChange }: { block: Bloc
     <details className="sect tile-insp" open={!!block.config.tile}>
       <summary>Tile look and click{block.config.tile ? ' · on' : ''}</summary>
       <div className="stack">
+        <label>The number and its words<select value={t.align ?? ''} onChange={(e) => set({ align: e.target.value === 'left' ? 'left' : undefined })}><option value="">in the middle</option><option value="left">at the left, with a bold caption</option></select></label>
         <label>Caption under the number<input value={t.caption ?? ''} placeholder={`e.g. Pieces in storage (default: “${(block.config.agg ?? 'count')}${block.config.field && block.config.agg !== 'count' ? ' of ' + block.config.field : ''}”)`} onChange={(e) => set({ caption: e.target.value || undefined })} /></label>
+        <SubLine t={t} set={set} columns={columns} />
         <label>Number colour<HexInput value={t.color} onChange={(v) => set({ color: v })} /></label>
         <label>Icon beside the number
           <div className="emojis">
@@ -123,14 +170,21 @@ export function TileInspector({ block, columns, pages, onChange }: { block: Bloc
           </label>
           {goto?.pageId && (
             <>
+              <label>…going to
+                <select value={goto.blockId ?? ''} onChange={(e) => setGoto({ blockId: e.target.value || undefined })}>
+                  <option value="">the top of the page</option>
+                  {(pages.find((p) => p.id === goto.pageId)?.blocks ?? []).filter((b) => b.id !== block.id && b.type !== 'notes').map((b) => <option key={b.id} value={b.id}>{b.title || b.type}</option>)}
+                </select>
+              </label>
               <label>…showing only records where
                 <select value={goto.filter?.field ?? ''} onChange={(e) => setGoto({ field: e.target.value || undefined })}>
                   <option value="">(no filter)</option>
                   {names.map((n) => <option key={n}>{n}</option>)}
                 </select>
               </label>
-              {goto.filter?.field && <label>is<input value={goto.filter.value ?? ''} placeholder="this value" onChange={(e) => setGoto({ value: e.target.value })} /></label>}
-              <small className="hint">The filter is applied to the elements on that page whose table has that field.</small>
+              {goto.filter?.field && <div className="frow"><FilterOpValue f={goto.filter} col={columns.find((x) => x.title === goto.filter!.field)} onChange={(f) => setGoto({ f })} /></div>}
+              {goto.filter?.field && goto.blockId && <label className="check"><input type="checkbox" checked={!!goto.only} onChange={(e) => setGoto({ only: e.target.checked })} />Only in that element (not in the others on the page)</label>}
+              <small className="hint">{goto.only ? 'Only that element is filtered. A “Show all” button above it takes the filter off.' : 'The filter is applied to the elements on that page whose table has that field.'}</small>
               {clashes.map((c) => <small key={c} className="hint warn" role="alert">⚠ {c}</small>)}
             </>
           )}

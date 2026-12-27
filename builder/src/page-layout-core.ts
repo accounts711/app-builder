@@ -7,15 +7,24 @@ export const PAGE_COLS = 12
 export const MIN_SPAN = 2
 /** Where a dragged element is dropped on another: beside it (left/right, sharing its row) or in a row of its own above/below its row. */
 export type DropSide = 'left' | 'right' | 'above' | 'below'
-interface Sized { id: string; span: number; newRow?: boolean }
+interface Sized { id: string; span: number; newRow?: boolean; under?: boolean /* in the same column as the element before it, below it */ }
 
 export const spanOf = (b: { span: number }) => Math.max(1, Math.min(PAGE_COLS, Math.round(b.span) || PAGE_COLS))
 
-/** The rows the browser draws: lists of element ids, top to bottom. */
+/** The elements as columns: an element with the ones that sit under it (`under`). Most columns hold one element. */
+export function columnsOf<T extends Sized>(blocks: T[]): T[][] {
+  const out: T[][] = []
+  for (const b of blocks) if (b.under && out.length) out[out.length - 1].push(b); else out.push([b])
+  return out
+}
+/** The first element of a column is gone: the next one takes its place, its width and its row start. */
+const heir = <T extends Sized>(next: T, was: Sized): T => { const { under: _u, newRow: _n, ...rest } = next; return { ...rest, span: was.span, ...(was.newRow ? { newRow: true } : {}) } as T }
+
+/** The rows the browser draws: lists of element ids, top to bottom. (Of columns with several elements, the first.) */
 export function rowsOf(blocks: Sized[]): string[][] {
   const rows: string[][] = []
   let used = PAGE_COLS
-  for (const b of blocks) {
+  for (const [b] of columnsOf(blocks)) {
     const s = spanOf(b)
     if (used + s > PAGE_COLS || (b.newRow && rows.length)) { rows.push([]); used = 0 }
     rows[rows.length - 1].push(b.id)
@@ -55,6 +64,27 @@ const sum = (r: Sized[]) => r.reduce((n, b) => n + spanOf(b), 0)
  * Returns the same list when nothing would change.
  */
 export function dropBlock<T extends Sized>(blocks: T[], dragId: string, targetId: string, side: DropSide): T[] {
+  if (!blocks.some((b) => b.under)) return dropAlone(blocks, dragId, targetId, side)
+  // columns with several elements: a whole column moves by its first element; one further down comes out of its column alone
+  const cols = columnsOf(blocks), from = cols.find((c) => c.some((b) => b.id === dragId)), to = cols.find((c) => c.some((b) => b.id === targetId))
+  if (!from || !to || dragId === targetId) return blocks
+  const alone = from[0].id !== dragId, inside = to[0].id !== targetId && (side === 'above' || side === 'below')
+  if (from === to && !alone) return blocks
+  const moved = alone ? [heir(from.find((b) => b.id === dragId)!, { id: '', span: from[0].span })] : from
+  const left = alone ? cols.map((c) => (c === from ? c.filter((b) => b.id !== dragId) : c)) : cols
+  if (inside) {   // dropped between the elements of a column: it joins them there
+    const row = !alone && from[0].newRow, at = left.indexOf(from)
+    const rest = alone ? left : left.filter((c) => c !== from)
+    if (row && rest[at] && !rest[at][0].newRow) rest[at] = [{ ...rest[at][0], newRow: true }, ...rest[at].slice(1)]
+    return rest.flatMap((c) => (c.some((b) => b.id === targetId) ? c.flatMap((b) => { const add = moved.map((m) => { const { newRow: _n, ...x } = m; return { ...x, under: true } as T }); return b.id !== targetId ? [b] : side === 'above' ? [...add, b] : [b, ...add] }) : c))
+  }
+  const tail = new Map(left.map((c) => [c[0].id, c.slice(1)]))
+  if (alone) tail.set(dragId, [])
+  const heads = left.map((c) => c[0])
+  if (alone) heads.push({ ...moved[0], newRow: true })   // in a row of its own at the end, so taking it from there moves nothing else
+  return dropAlone(heads, dragId, to[0].id, side).flatMap((h) => [h, ...(tail.get(h.id) ?? [])])
+}
+function dropAlone<T extends Sized>(blocks: T[], dragId: string, targetId: string, side: DropSide): T[] {
   if (dragId === targetId) return blocks
   const dragged = blocks.find((b) => b.id === dragId), target = blocks.find((b) => b.id === targetId)
   if (!dragged || !target) return blocks
@@ -120,6 +150,9 @@ export function moveBlock<T extends Sized>(blocks: T[], id: string, d: -1 | 1): 
   const ra = a.newRow, rb = b.newRow
   if (rb) a.newRow = true; else delete a.newRow
   if (ra) b.newRow = true; else delete b.newRow
+  // so do places under another element; the width belongs to the column
+  const ua = a.under, ub = b.under
+  if (ua !== ub) { if (ub) a.under = true; else delete a.under; if (ua) b.under = true; else delete b.under; [a.span, b.span] = [b.span, a.span] }
   c[i] = b; c[j] = a
   return c
 }
@@ -129,6 +162,7 @@ export function removeBlock<T extends Sized>(blocks: T[], id: string): T[] {
   const i = blocks.findIndex((b) => b.id === id)
   if (i < 0) return blocks
   const out = blocks.filter((b) => b.id !== id)
+  if (!blocks[i].under && out[i]?.under) { out[i] = heir(out[i], blocks[i]); return out }
   if (blocks[i].newRow && out[i] && i > 0) out[i] = { ...out[i], newRow: true }
   return out
 }
@@ -141,9 +175,12 @@ export const gridColumnOf = (b: { span: number; newRow?: boolean }) => (b.newRow
  */
 export function shownBlocks<T extends Sized & { type?: string }>(blocks: T[], hidden: (b: T) => boolean = (b) => b.type === 'notes'): T[] {
   const out: T[] = []
-  let carry = false
-  for (const b of blocks) {
-    if (hidden(b)) { if (b.newRow) carry = true; continue }
+  let carry = false, gone: T | undefined   // gone = the first element of a column, not shown
+  for (const x of blocks) {
+    let b = x
+    if (!b.under) gone = undefined
+    else if (gone && !hidden(b)) { b = heir(b, gone); gone = undefined }
+    if (hidden(b)) { if (b.newRow) carry = true; if (!b.under) gone = b; continue }
     out.push(carry && !b.newRow && out.length ? { ...b, newRow: true } : b)
     carry = false
   }

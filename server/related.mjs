@@ -1,6 +1,9 @@
 // "Related records" lists in record popups: which tables they let people read, and the check that a record someone changes in
 // such a list really belongs to the open record (by following the list's link fields from it on the server).
 
+/** The list a "Related list" element has in its own settings, as the item a popup would hold (its id is PAGE_LIST in relatedlist-core.ts). */
+export const pageList = (b) => (b?.type === 'relatedlist' && b.config?.related && Array.isArray(b.config.related.paths) ? { id: 'related', kind: 'related', related: b.config.related } : undefined)
+
 /** Every record layout an app's pages use, with the database connection of the table it shows. */
 function* recordLayouts(layout, def) {
   const views = new Map((layout?.popupViews ?? []).filter((v) => v && v.id).map((v) => [v.id, v.layout]))
@@ -8,6 +11,8 @@ function* recordLayouts(layout, def) {
   for (const pg of layout?.pages ?? []) for (const b of pg?.blocks ?? []) {
     const cfg = b?.config ?? {}
     yield { conn: b.connectionId || def, rec: of(cfg) }
+    const own = pageList(b)
+    if (own) yield { conn: b.connectionId || def, rec: { items: [own] } }
     for (const s of [...(cfg.calendar?.sources ?? []), ...(cfg.review?.sources ?? []), cfg.calendar?.heat, cfg.drill]) if (s) yield { conn: s.connectionId || def, rec: of(s) }
   }
 }
@@ -51,6 +56,16 @@ const isLink = (c) => c && (c.uidt === 'Links' || c.uidt === 'LinkToAnotherRecor
  * the keys of the records one record is linked to. Each step follows at most MAX_STEP records, like the popup.
  */
 export async function belongsTo(deps, parentTable, parentKey, paths, target, key) {
+  for await (const keys of reached(deps, parentTable, parentKey, paths, target)) if (keys.some((k) => String(k) === String(key))) return true
+  return false
+}
+/** The same for several records at once: which of `target`'s records the list reaches, as text. */
+export async function membersOf(deps, parentTable, parentKey, paths, target) {
+  const out = new Set()
+  for await (const keys of reached(deps, parentTable, parentKey, paths, target)) for (const k of keys) out.add(String(k))
+  return out
+}
+async function* reached(deps, parentTable, parentKey, paths, target) {
   for (const path of Array.isArray(paths) ? paths : []) {
     if (!Array.isArray(path) || !path.length) continue
     let table = parentTable
@@ -71,9 +86,8 @@ export async function belongsTo(deps, parentTable, parentKey, paths, target, key
       keys = found
       table = next
     }
-    if (ok && table === target && keys.some((k) => String(k) === String(key))) return true
+    if (ok && table === target) yield keys
   }
-  return false
 }
 
 /**

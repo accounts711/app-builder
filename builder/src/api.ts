@@ -1,10 +1,13 @@
+import { blockedOf, joinerOf, planDay } from './times-core'
+import type { TimesChange } from './times-core'
 import { createAppsMemory } from './apps-memory-core'
 import { DEMO, demoColumns, demoRows, demoTables } from './demo'
 import { dropVisit, visitToken } from './visit'
 import { migrateLayout, stampVersion } from './portable'
 import { buildShowcase } from './showcase'
+import { promptProblems, promptsOf } from './prompts-core'
 import type { HistoryEntry, NocoState } from './history-core'
-import type { ActionButton, AppRow, Block, LinkedRecord, NcRecord, SaveMode } from './types'
+import type { ActionButton, AppRow, Block, LinkedRecord, NcRecord, SaveMode, RelatedAction } from './types'
 import { copyRow, dayRow, dayTargets, moneyFields, sourcesFor } from './duplicate-core'
 import type { Copy } from './duplicate-core'
 import { getColumns, getRecords } from './nocodb'
@@ -58,11 +61,11 @@ async function call<T>(path: string, init?: RequestInit): Promise<T> {
     throw new Error(j.error || 'Server 423')
   }
   if (!r.ok) {
-    const t = (await r.text()).slice(0, 300)
-    let j: { error?: string; code?: string } = {}
-    try { j = JSON.parse(t) } catch { /* not json */ }
+    const whole = await r.text(), t = whole.slice(0, 300)
+    let j: { error?: string; code?: string; row?: NcRecord } = {}
+    try { j = JSON.parse(whole) ?? {} } catch { /* not json */ }
     if (r.status === 403 && j.code === 'network') window.dispatchEvent(new Event('app-blocked'))
-    throw Object.assign(new Error(j.error || `Server ${r.status}${t ? ': ' + t : ''}`), { status: r.status, code: j.code })
+    throw Object.assign(new Error(j.error || `Server ${r.status}${t ? ': ' + t : ''}`), { status: r.status, code: j.code, row: j.row })
   }
   return r.json() as Promise<T>
 }
@@ -313,6 +316,28 @@ export async function createRecord(appId: number, block: Block, values: Record<s
   return call<{ row: NcRecord }>('/api/records', { method: 'POST', body: JSON.stringify({ appId, blockId: block.id, values }) })
 }
 
+/**
+ * Blocks and opens times on some days (an "Available times" element). The server checks them against the weekly table, writes the
+ * rows and calls the workflow that rebuilds the website's times; `website` says how that went. No days: only call the workflow.
+ */
+export async function saveTimes(appId: number, block: Block, days?: TimesChange[]): Promise<{ saved: number; website?: { ok: boolean; message?: string } }> {
+  if (DEMO) {
+    const b = block.config.times!.blocked, rows = (demoRows[b.tableId!] ??= []), now = blockedOf(rows, b, 'Id').days, join = joinerOf(rows.map((r) => r[b.timeField!]))
+    for (const c of days ?? []) for (const x of planDay(c, now.get(c.day), b.shape ?? 'day')) {
+      const v = { [b.timeField!]: join(x.times), ...(b.reasonField ? { [b.reasonField]: x.reason } : {}) }, r = x.was && rows.find((y) => y.Id === x.key)
+      if (r) Object.assign(r, v); else rows.push({ Id: Math.max(0, ...rows.map((y) => Number(y.Id) || 0)) + 1, [b.dateField!]: x.day, ...v })
+    }
+    return { saved: days?.length ?? 0 }
+  }
+  return call('/api/times', { method: 'POST', body: JSON.stringify({ appId, blockId: block.id, ...(days ? { days } : { rebuild: true }) }) })
+}
+
+/** Presses (or takes back) the button of a related list on some of its rows. The server decides what is written; it answers with the rows as they are now. */
+export async function runListAction(appId: number, at: { blockId: string; sourceId?: string }, itemId: string, act: RelatedAction, on: boolean, rows: { tableId: string; key: unknown; parentKey: unknown }[]): Promise<{ rows: { tableId: string; key: unknown; row: NcRecord }[]; notes?: string[] }> {
+  if (DEMO) return { rows: rows.flatMap((x) => { const r = (demoRows[x.tableId] ?? []).find((y) => y.Id === x.key); return r ? [{ tableId: x.tableId, key: x.key, row: { ...Object.assign(r, on ? act.set : act.undo) } }] : [] }) }
+  return call('/api/related/action', { method: 'POST', body: JSON.stringify({ appId, blockId: at.blockId, ...(at.sourceId ? { sourceId: at.sourceId } : {}), itemId, on, rows }) })
+}
+
 /** A changed record. `undo` is there when the change can be taken back for a short while (ordinary values; not pictures, links, or anything a workflow has already acted on). */
 export interface Changed { row: NcRecord; undo?: string }
 const demoUndos = new Map<string, () => NcRecord>()
@@ -368,16 +393,21 @@ export async function updateRelatedRecord(appId: number, at: { blockId: string; 
 
 /**
  * Presses an "update" button: the server applies the button's own saved changes to the record (the page only names button and
- * record). `input` is the value the person typed when the button asks for one (written to the button's `prompt.field`).
+ * record). `input` is the value the person typed when the button asks for one (written to the button's `prompt.field`), or the
+ * answers by field when it asks several questions. `seen`: what the screen showed for those fields; when somebody has changed one
+ * since, nothing is saved and the error carries the record as it is now (`row`).
  */
-export async function runRecordAction(appId: number, blockId: string, button: ActionButton, key: unknown, tableId?: string, source?: { id: string }, input?: string): Promise<Changed & { changed: boolean }> {
+export async function runRecordAction(appId: number, blockId: string, button: ActionButton, key: unknown, tableId?: string, source?: { id: string }, input?: string | Record<string, string>, seen?: Record<string, unknown>): Promise<Changed & { changed: boolean }> {
   if (DEMO) {
     const rows = demoRows[tableId ?? ''] ?? []
     const r = rows.find((x) => x.Id === key)
     if (!r) throw new Error('That record no longer exists.')
     const types = Object.fromEntries((demoColumns[tableId ?? ''] ?? []).map((c) => [c.title, c.uidt]))
     const diff: Record<string, { from: unknown; to: unknown }> = {}
-    const sets = [...(button.set ?? []), ...(button.prompt?.field && input !== undefined ? [{ field: button.prompt.field, value: input }] : [])]
+    const answers = typeof input === 'object' ? input : undefined
+    const wrong = answers ? Object.values(promptProblems(promptsOf(button), answers, r))[0] : undefined
+    if (wrong) throw new Error(wrong)
+    const sets = [...(button.set ?? []), ...(answers ? Object.entries(answers).map(([field, value]) => ({ field, value })) : button.prompt?.field && typeof input === 'string' ? [{ field: button.prompt.field, value: input }] : [])]
     for (const s of sets) {
       if (!s.field) continue
       const was = r[s.field]
@@ -391,7 +421,7 @@ export async function runRecordAction(appId: number, blockId: string, button: Ac
     if (Object.keys(diff).length) (demoHistory[`${tableId ?? ''}|${String(key)}`] ??= []).push({ at: new Date().toISOString(), who: 'you', action: 'edit', changes: diff })
     return { row: { ...r }, changed: Object.keys(diff).length > 0, undo: demoUndo(r, diff) }
   }
-  return call<Changed & { changed: boolean }>('/api/records/action', { method: 'POST', body: JSON.stringify({ appId, blockId, buttonId: button.id, key, ...(source ? { sourceId: source.id } : {}), ...(input !== undefined ? { input } : {}) }) })
+  return call<Changed & { changed: boolean }>('/api/records/action', { method: 'POST', body: JSON.stringify({ appId, blockId, buttonId: button.id, key, ...(source ? { sourceId: source.id } : {}), ...(input !== undefined ? { input } : {}), ...(seen ? { seen } : {}) }) })
 }
 
 /** Presses a "copy" button: the server makes one new record from the chosen fields of this one, then applies the button's set values. */

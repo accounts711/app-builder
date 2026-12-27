@@ -3,6 +3,7 @@ import type { KeyboardEvent as ReactKeyboardEvent, ReactNode } from 'react'
 import { createPortal } from 'react-dom'
 import { lockNow, logout, passkeyCount, passkeyOptions, reportActivity, unlock } from './api'
 import type { Session, UnlockBody } from './api'
+import { USED_REAL } from './idle-core'
 import { setLivePaused } from './live'
 import { activityEvery, initialOf, keypadAdd, lockLabel } from './people-core'
 import { PinPad } from './PinPad'
@@ -11,7 +12,7 @@ import './css/security.css'
 
 // Only real use counts (not the mouse drifting over the screen, nor the page scrolling itself when new data arrives), and only
 // these tell the server the screen is in use: live updates and data requests never do, so a wall screen showing a board still locks.
-const EVENTS = ['pointerdown', 'keydown', 'touchstart', 'wheel'] as const
+const EVENTS = ['pointerdown', 'keydown', 'touchstart', 'wheel', USED_REAL] as const
 /** The last use in ANY tab of this browser (they share one sign-in, so one tab in use keeps the others from locking it). */
 const LAST_USE_KEY = 'app-builder-last-use'
 const sharedLastUse = () => { try { return Number(localStorage.getItem(LAST_USE_KEY)) || 0 } catch { return 0 } }

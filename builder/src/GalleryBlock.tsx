@@ -1,11 +1,12 @@
-import { useState } from 'react'
+import { useContext, useState } from 'react'
 import { allImages, firstImage } from './attachments'
 import { BulkBar, BulkHead, CardTick, useSelection } from './BulkBar'
-import { groupRows } from './data'
+import { headingText, sectionsOf } from './heading-core'
+import { PrintCtx } from './page-ctx'
 import type { EditApi } from './editing'
 import { CardButtons, CardLines, GroupLabel, cardTitle } from './KanbanBlock'
 import { heightPx } from './height-core'
-import { sectionOrder, toggled } from './kanban-core'
+import { toggled } from './kanban-core'
 import type { Block, ColumnMeta, NcRecord } from './types'
 import './css/boards.css'
 import './css/touch-grid.css'
@@ -27,7 +28,8 @@ export function GalleryBlock({ block, rows, columns, onOpen, matching, onMore, m
   // With no limit set, 24 cards show first and a button brings the next ones: never a silent cut.
   const [extra, setExtra] = useState(0)
   const step = c.limit ?? 24
-  const shown = rows.slice(0, step + extra)
+  const printing = useContext(PrintCtx)
+  const shown = printing ? rows : rows.slice(0, step + extra)
   const bulk = !!c.bulk && !!keyField
   const groupCol = c.groupBy ? columns.find((x) => x.title === c.groupBy) : undefined
   const picked = bulk ? shown.filter((r) => sel.has(r[keyField!])).length : 0
@@ -57,13 +59,12 @@ export function GalleryBlock({ block, rows, columns, onOpen, matching, onMore, m
 
   let body: React.ReactNode
   if (c.groupBy) {
-    const g = groupRows(shown, c.groupBy)
-    body = sectionOrder([...g.keys()], groupCol?.options).map((name) => {
-      const open = !closed.has(name)
+    body = sectionsOf(shown, c.groupBy, groupCol, c.groupFallback, !!(c.groupHeading || c.groupFallback)).map((g) => {
+      const open = printing || !closed.has(g.key)
       return (
-        <section className="gallery-group" key={name}>
-          <GroupLabel name={name} count={g.get(name)!.length} color={groupCol?.colors?.[name]} open={open} onToggle={() => setClosed((s) => toggled(s, name))} />
-          {open && grid(g.get(name)!)}
+        <section className="gallery-group" key={g.key}>
+          <GroupLabel name={g.name} heading={c.groupHeading && headingText(c.groupHeading, g.name, g.rows, columns)} count={g.rows.length} color={groupCol?.colors?.[g.name]} open={open} onToggle={() => setClosed((s) => toggled(s, g.key))} />
+          {open && grid(g.rows)}
         </section>
       )
     })

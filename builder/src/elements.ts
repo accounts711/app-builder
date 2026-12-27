@@ -18,9 +18,12 @@ export const ELEMENT_GROUPS: { title: string; items: ElementInfo[] }[] = [
     { type: 'review', desc: 'Step through records from several tables, with status badges', glyph: '☰' },
     { type: 'timeline', desc: 'Records as bars over the days of a week or two', glyph: '⟷' },
     { type: 'summary', desc: 'A sentence written from real figures, such as “Orders are up 12%”', glyph: '¶' },
+    { type: 'relatedlist', desc: 'Rows that each open to the rows linked to them, such as a session and its people', glyph: '≡' },
+    { type: 'alert', desc: 'A banner shown only when a number says so', glyph: '⚠' },
     { type: 'timechart', desc: 'Sales or anything else over days, weeks and months, with last year to compare', glyph: '📈' },
   ] },
   { title: 'Input', items: [
+    { type: 'times', desc: 'A calendar to block days and single times against a weekly pattern', glyph: '🕒' },
     { type: 'form', desc: 'Let people add records to a table', glyph: '✎' },
   ] },
   { title: 'Design', items: [
@@ -31,7 +34,7 @@ export const ELEMENT_GROUPS: { title: string; items: ElementInfo[] }[] = [
   ] },
 ]
 
-const NO_TABLE: BlockType[] = ['text', 'button', 'divider', 'calendar', 'supersum', 'review', 'notes', 'timechart', 'summary']
+const NO_TABLE: BlockType[] = ['text', 'button', 'divider', 'calendar', 'supersum', 'review', 'notes', 'timechart', 'summary', 'alert', 'times']
 
 /** `dated`: the page has a date range, so a new element that can follow it does. */
 export function newBlock(type: BlockType, tableId?: string, dated = false): Block {
@@ -41,8 +44,8 @@ export function newBlock(type: BlockType, tableId?: string, dated = false): Bloc
 function plainBlock(type: BlockType, tableId?: string): Block {
   return {
     id: uid(), type, title: BLOCK_LABELS[type],
-    config: type === 'button' ? { button: { id: uid(), label: 'Run automation', webhook: '' } } : type === 'calendar' ? { calendar: { sources: [], allowHide: false } } : type === 'supersum' ? { supersum: { figures: [], mode: 'builder', terms: [] } } : type === 'review' ? { review: { sources: [] } } : type === 'form' ? { form: { fields: [], roles: ['supervisor'] } } : type === 'timeline' ? { timeline: { days: 7, weekStart: 1 } } : type === 'timechart' ? { timechart: { sources: [] } } : type === 'summary' ? { summary: { figures: [] } } : type === 'text' ? { markdown: true } : type === 'notes' ? { text: 'A note for whoever edits this app. People using the app never see it.', markdown: true } : {},
-    span: type === 'divider' || type === 'text' || type === 'calendar' || type === 'review' || type === 'timeline' || type === 'timechart' || type === 'notes' || type === 'summary' ? 12 : type === 'number' || type === 'button' || type === 'supersum' ? 3 : 6,
+    config: type === 'button' ? { button: { id: uid(), label: 'Run automation', webhook: '' } } : type === 'calendar' ? { calendar: { sources: [], allowHide: false } } : type === 'supersum' ? { supersum: { figures: [], mode: 'builder', terms: [] } } : type === 'review' ? { review: { sources: [] } } : type === 'form' ? { form: { fields: [], roles: ['supervisor'] } } : type === 'timeline' ? { timeline: { days: 7, weekStart: 1 } } : type === 'timechart' ? { timechart: { sources: [] } } : type === 'summary' ? { summary: { figures: [] } } : type === 'alert' ? { alert: { figures: [], showWhen: [] } } : type === 'times' ? { times: { weekly: {}, blocked: { shape: 'day' }, roles: ['supervisor'] } } : type === 'relatedlist' ? { related: { paths: [], fields: [] }, open: 'first-upcoming', finishedLast: true } : type === 'text' ? { markdown: true } : type === 'notes' ? { text: 'A note for whoever edits this app. People using the app never see it.', markdown: true } : {},
+    span: type === 'divider' || type === 'text' || type === 'calendar' || type === 'review' || type === 'timeline' || type === 'timechart' || type === 'notes' || type === 'summary' || type === 'alert' || type === 'times' || type === 'relatedlist' ? 12 : type === 'number' || type === 'button' || type === 'supersum' ? 3 : 6,
     tableId: NO_TABLE.includes(type) ? undefined : tableId,
   }
 }

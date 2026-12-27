@@ -1,8 +1,8 @@
 import { useEffect, useRef, useState } from 'react'
-import { idleMinutesOf, isIdle, minutesText } from './idle-core'
+import { idleMinutesOf, isIdle, minutesText, USED_ANY, USED_REAL } from './idle-core'
 import { setLivePaused } from './live'
 
-const EVENTS = ['pointerdown', 'pointermove', 'keydown', 'wheel', 'touchstart', 'scroll'] as const
+const EVENTS = ['pointerdown', 'pointermove', 'keydown', 'wheel', 'touchstart', 'scroll', USED_REAL, USED_ANY] as const
 
 /**
  * Watches for the screen being left alone. After `minutes` with no clicks, keys, touches, scrolling or mouse movement, the app

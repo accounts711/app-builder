@@ -1,0 +1,30 @@
+/* Printing a page of the app: no menus, no buttons, everything open and nothing cut off by a box that scrolls. */
+@media print {
+  @page { margin: 12mm; }
+  html, body, #root { height: auto !important; overflow: visible !important; background: #fff !important; }
+  .frame, .touch .frame { display: block !important; height: auto !important; min-height: 0 !important; overflow: visible !important; background: #fff !important; color: #111 !important; }
+  .frame { --panel: #fff !important; --bg: #fff !important; --ink: #111 !important; --mute: #555 !important; --line: #bbb !important; }
+  .rl { container-type: normal; display: block; }
+  .rl-item { margin-bottom: 8px; }
+  .frame-main { height: auto !important; overflow: visible !important; padding: 0 !important; }
+  .appnav, .bottombar, .toasts, .page-head button, .page-head a, .page-search, .dr-bar :is(button, select, input), .filterbar, .flt-bar, .paste, .start-hidden, .grid-search, .pager, .live, .editchip, .list-part button,
+  .actions-cell, .tick-cell, .open-cell, .chev-cell, .row-open, .row-chev, .rl-open, .row-go, .bulkbar, .block.print-hide, .frame > :is(.sheet-bg, .modal-bg), .print-btn, .card-actions, .times-side, .times-save, .times-bar button, .times-bar .check { display: none !important; }
+  .view-canvas { display: block !important; padding: 0 !important; overflow: visible !important; }
+  /* tiles and other narrow elements still sit side by side */
+  .view-canvas > .col-stack { display: block !important; }
+  .view-canvas > .col-stack > .block { display: block !important; width: auto !important; margin: 0 0 10px !important; box-shadow: none !important; }
+  .view-canvas > .block { width: calc(var(--span) / 12 * 100% - 8px) !important; display: inline-block; vertical-align: top; margin: 0 8px 10px 0 !important; box-shadow: none !important; }
+  .view-canvas > .block[style*="--span: 12"], .view-canvas > .block.is-list { display: block; width: 100% !important; margin-right: 0 !important; }
+  .view-canvas > .block.alert-b:not(:has(.alert-box)) { display: none; }
+  .view-canvas .block.print-break, .print-lists .view-canvas > :not(:first-child).is-list, .print-lists .col-stack > .block.is-list { break-before: page; }
+  .rel-act button, .page-tools { display: none !important; }
+  .block.has-accent > header { -webkit-print-color-adjust: exact; print-color-adjust: exact; }
+  .block.box-h, .fixed-h-scroll, .fixed-h { height: auto !important; max-height: none !important; overflow: visible !important; }
+  .scroll, .rel-scroll, .touch .frame .rel-scroll { max-height: none !important; height: auto !important; overflow: visible !important; }
+  .grid :is(th, td), .rel-table th { position: static !important; }
+  thead { display: table-header-group; }
+  tr, .card, .stat, .rl-line, .alert-box { break-inside: avoid; }
+  .rl-head, .group-row, .group-head { break-after: avoid; }
+  .rl-item { overflow: visible; }
+  .rl-item, .gallery .card { -webkit-print-color-adjust: exact; print-color-adjust: exact; }
+}

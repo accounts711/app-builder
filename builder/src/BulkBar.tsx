@@ -7,6 +7,8 @@ import { ActionCtx, EditCtx } from './editing'
 import { toggled } from './kanban-core'
 import { notify, runAction } from './n8n'
 import { getColumns } from './nocodb'
+import { usePromptForm } from './PromptForm'
+import { promptsOf, seenOf } from './prompts-core'
 import { useTouch } from './touch'
 import type { ActionButton, Block, NcRecord } from './types'
 import './css/boards.css'
@@ -64,6 +66,7 @@ export function BulkBar({ block, rows, selected, keyField, onClear }: {
   const [busy, setBusy] = useState<string>()   // id of the button that is running
   const running = useRef(false)                // at once, so a second quick tap does not start it again
   const touch = useTouch()
+  const form = usePromptForm({ appId: ctx.appId, block: { ...block, id: scope.blockId ?? block.id }, sourceId: scope.sourceId })
   const picked = rows.filter((r) => selected.has(r[keyField]))
   if (!picked.length) return null
   const buttons = (block.config.actions ?? []).filter((a) => inBulkBar(a) && canPress(a, ctx.role, ctx.user))
@@ -79,8 +82,11 @@ export function BulkBar({ block, rows, selected, keyField, onClear }: {
     // Always a warning first: several records change at once (the designer's question, if any, comes first in it)
     const w = bulkWarning(b, fit.length, skipped)
     if (!(await askConfirm(w.message, { title: w.title, ok: w.ok, danger: b.kind === 'update' }))) return
-    let input: string | undefined
-    if (b.kind === 'update' && b.prompt?.field) {
+    let input: string | Record<string, string> | undefined
+    if (b.kind === 'update' && promptsOf(b).length) {
+      input = await form.ask(b, await getColumns(block.tableId ?? '', block.connectionId).catch(() => []), undefined, fit.length)
+      if (!input) return
+    } else if (b.kind === 'update' && b.prompt?.field) {
       // asked once, and the same answer is written to every record
       const ask = `${b.prompt.label || b.prompt.field} (for ${fit.length} ${noun})`, field = b.prompt.field
       const col = touch ? (await getColumns(block.tableId ?? '', block.connectionId).catch(() => [])).find((c) => c.title === field) : undefined
@@ -93,7 +99,7 @@ export function BulkBar({ block, rows, selected, keyField, onClear }: {
       const key = r[keyField]
       try {
         if (b.kind === 'update') {
-          const res = await runRecordAction(ctx.appId!, scope.blockId!, b, key, block.tableId, source, input)
+          const res = await runRecordAction(ctx.appId!, scope.blockId!, b, key, block.tableId, source, input, seenOf(b, r)).catch((e: Error & { row?: NcRecord }) => { if (e.row) scope.applyRow?.(key, e.row); throw e })
           scope.applyRow?.(key, res.row)
           // like the button on one record: the saved record then goes to its n8n workflow (a failure there counts as failed)
           if (b.webhook) await runAction(b, block, res.row)
@@ -112,6 +118,7 @@ export function BulkBar({ block, rows, selected, keyField, onClear }: {
 
   return (
     <div className="bulkbar" onClick={(e) => e.stopPropagation()}>
+      {form.window}
       <b>{picked.length} selected</b>
       {buttons.length
         ? buttons.map((b) => (

@@ -7,7 +7,7 @@ import type { AppLayout, Block, BlockConfig } from './types'
 const isObj = (x: unknown): x is Record<string, unknown> => !!x && typeof x === 'object' && !Array.isArray(x)
 const COLOR_MODES = ['auto', 'none', 'same', 'fixed', 'field', 'option']
 /** Lists in an element's settings: anything else saved there is left out. */
-const LISTS = ['actions', 'filterBar', 'editRoles', 'editFields', 'popupEditFields', 'allowFilterFields', 'columns', 'rules', 'filters', 'fields', 'laneOrder', 'hiddenLanes', 'subtitleFields', 'sources'] as const
+const LISTS = ['actions', 'filterBar', 'editRoles', 'editFields', 'popupEditFields', 'allowFilterFields', 'columns', 'rules', 'filters', 'fields', 'laneOrder', 'hiddenLanes', 'subtitleFields', 'sources', 'searchFields', 'lineFields'] as const
 
 /** Only the entries that are objects, or undefined when that is all of them already. */
 const objectsOnly = (v: unknown): Record<string, unknown>[] | undefined => (!Array.isArray(v) ? [] : v.every(isObj) ? undefined : v.filter(isObj))
@@ -43,6 +43,34 @@ export function normalizeBlock(b: Block): Block {
     if (!isObj(d)) fix.drill = undefined
     else if (bad.length) fix.drill = { ...d, ...Object.fromEntries(bad.map((k) => [k, undefined])) }
   }
+  // words that must be text, and the parts of a list that starts hidden, takes pasted numbers or follows links
+  for (const k of ['titleTemplate', 'groupHeading', 'groupFallback', 'countLabel', 'startField', 'endField', 'headNote', 'gapNote', 'placesField', 'headLead', 'headSub']) if (saved[k] !== undefined && saved[k] !== null && typeof saved[k] !== 'string') fix[k] = undefined
+  if (saved.paste !== undefined && !(isObj(saved.paste) && Array.isArray(saved.paste.fields))) fix.paste = undefined
+  if (saved.startHidden !== undefined && !(isObj(saved.startHidden) && Array.isArray(saved.startHidden.filters))) fix.startHidden = undefined
+  if (b.type === 'relatedlist') {
+    const r = saved.related, bad = isObj(r) ? ['filters', 'sort', 'editFields', 'searchFields'].filter((k) => r[k] !== undefined && !Array.isArray(r[k])) : []
+    if (!isObj(r) || !Array.isArray(r.paths) || !Array.isArray(r.fields) || bad.length) fix.related = { ...(isObj(r) ? r : {}), ...Object.fromEntries(bad.map((k) => [k, undefined])), paths: isObj(r) && Array.isArray(r.paths) ? r.paths : [], fields: isObj(r) && Array.isArray(r.fields) ? r.fields : [] }
+  }
+  if (isObj(saved.related) && saved.related.action !== undefined) {   // a list's button needs its test and what it sets
+    const a = saved.related.action, ok = isObj(a) && typeof a.label === 'string' && isObj(a.doneWhen) && typeof a.doneWhen.field === 'string' && isObj(a.set) && (a.undo === undefined || isObj(a.undo))
+    const also = isObj(a) ? a.alsoUpdate : undefined, fine = also === undefined || (isObj(also) && isObj(also.match) && isObj(also.set) && (also.onlyFrom === undefined || Array.isArray(also.onlyFrom)))
+    if (!ok || !fine) fix.related = { ...(isObj(fix.related) ? fix.related : saved.related), action: undefined }
+  }
+  if (isObj(saved.tile)) {   // a tile's second line needs its words, and a number from a list needs to say which list
+    const { from, sub, ...rest } = saved.tile, okFrom = isObj(from) && typeof from.blockId === 'string' && ['count', 'lists', 'done', 'left'].includes(from.what as string) && (from.more === undefined || (Array.isArray(from.more) && from.more.every((m) => isObj(m) && typeof m.blockId === 'string'))), okSub = isObj(sub) && typeof sub.text === 'string' && (sub.filters == null || Array.isArray(sub.filters))
+    if ((from !== undefined && !okFrom) || (sub !== undefined && !okSub)) fix.tile = { ...rest, ...(okFrom ? { from } : {}), ...(okSub ? { sub } : {}) }
+  }
+  if (saved.accent !== undefined && typeof saved.accent !== 'string') fix.accent = undefined
+  if (saved.cards !== undefined && saved.cards !== null) {   // cards: every word setting must be text
+    const c = saved.cards, bad = isObj(c) ? ['photo', 'title', 'lines', 'pill', 'tag', 'groupLead', 'groupSub', 'groupNote'].filter((k) => c[k] !== undefined && typeof c[k] !== 'string') : []
+    if (!isObj(c)) fix.cards = undefined
+    else if (bad.length) fix.cards = Object.fromEntries(Object.entries(c).filter(([k]) => !bad.includes(k)))
+  }
+  if (isObj(saved.related) && saved.related.people != null && !isObj(saved.related.people)) fix.related = { ...(isObj(fix.related) ? fix.related : saved.related), people: undefined }
+  // buttons that ask several questions: only whole questions
+  if (Array.isArray(saved.actions) && saved.actions.some((a) => isObj(a) && a.prompts != null && !(Array.isArray(a.prompts) && a.prompts.every((q) => isObj(q) && typeof q.field === 'string')))) {
+    fix.actions = saved.actions.map((a) => (isObj(a) && a.prompts != null ? { ...a, prompts: Array.isArray(a.prompts) ? a.prompts.filter((q) => isObj(q) && typeof q.field === 'string') : undefined } : a))
+  }
   // dates written beside the settings instead of inside them
   if (!isObj(saved.dateScope)) { const s = (b as { dateScope?: unknown }).dateScope; if (isObj(s)) fix.dateScope = s; else if (saved.dateScope !== undefined) fix.dateScope = undefined }
   if (b.type === 'calendar') {
@@ -60,6 +88,16 @@ export function normalizeBlock(b: Block): Block {
   } else if (b.type === 'summary') {
     const c = isObj(saved.summary) ? saved.summary : {}, figures = each(c.figures, figure), bad = c.template !== undefined && typeof c.template !== 'string'
     if (c !== saved.summary || figures !== c.figures || bad) fix.summary = { ...c, ...(bad ? { template: undefined } : {}), figures }
+  } else if (b.type === 'alert') {
+    const c = isObj(saved.alert) ? saved.alert : {}, figures = each(c.figures, figure), more: Record<string, unknown> = {}
+    const whole = (t: unknown) => isObj(t) && typeof t.figure === 'string' && typeof t.count === 'string'
+    if (!Array.isArray(c.showWhen) || !c.showWhen.every(whole)) more.showWhen = Array.isArray(c.showWhen) ? c.showWhen.filter(whole) : []
+    if (c.texts !== undefined && !(Array.isArray(c.texts) && c.texts.every((t) => isObj(t) && whole(t.when)))) more.texts = Array.isArray(c.texts) ? c.texts.filter((t) => isObj(t) && whole(t.when)) : undefined
+    if (c.template !== undefined && typeof c.template !== 'string') more.template = undefined
+    if (c !== saved.alert || figures !== c.figures || Object.keys(more).length) fix.alert = { ...c, ...more, figures }
+  } else if (b.type === 'times') {
+    const c = isObj(saved.times) ? saved.times : {}
+    if (c !== saved.times || !isObj(c.weekly) || !isObj(c.blocked)) fix.times = { ...c, weekly: isObj(c.weekly) ? c.weekly : {}, blocked: isObj(c.blocked) ? c.blocked : {} }
   } else if (b.type === 'review' && saved.review !== undefined) {
     const c = isObj(saved.review) ? saved.review : {}, sources = each(c.sources, (s, i) => { const p: Record<string, unknown> = {}; if (typeof s.id !== 'string' || !s.id) p.id = `src${i + 1}`; if (!Array.isArray(s.badges)) p.badges = []; return Object.keys(p).length ? { ...s, ...p } : s })
     if (c !== saved.review || sources !== c.sources) fix.review = { ...c, sources }
@@ -72,10 +110,10 @@ export function normalizeBlock(b: Block): Block {
   return out
 }
 
-const GROUPS = ['record', 'style', 'sort', 'button', 'tile', 'calendar', 'timeline', 'supersum', 'form', 'review', 'timechart', 'dateScope', 'drill', 'summary']
-const INNER: [string, string][] = [['calendar', 'sources'], ['supersum', 'figures'], ['supersum', 'terms'], ['supersum', 'colors'], ['review', 'sources'], ['timechart', 'sources'], ['timechart', 'measures'], ['timechart', 'targets'], ['summary', 'figures'], ['drill', 'filters']]
+const GROUPS = ['record', 'style', 'sort', 'button', 'tile', 'calendar', 'timeline', 'supersum', 'form', 'review', 'timechart', 'dateScope', 'drill', 'summary', 'related', 'alert', 'times', 'paste', 'startHidden', 'cards']
+const INNER: [string, string][] = [['calendar', 'sources'], ['supersum', 'figures'], ['supersum', 'terms'], ['supersum', 'colors'], ['review', 'sources'], ['timechart', 'sources'], ['timechart', 'measures'], ['timechart', 'targets'], ['summary', 'figures'], ['drill', 'filters'], ['alert', 'figures'], ['alert', 'showWhen'], ['alert', 'texts'], ['startHidden', 'filters'], ['related', 'filters'], ['related', 'sort']]
 /** Settings inside a group that must be a list, a group or some text: [group, setting, kind]. The same list as server/layout-check.mjs. */
-const PARTS: [string, string, 'list' | 'group' | 'text'][] = [['drill', 'columns', 'list'], ['calendar', 'heat', 'group'], ['supersum', 'spark', 'group'], ['supersum', 'breakdown', 'group'], ['summary', 'template', 'text']]
+const PARTS: [string, string, 'list' | 'group' | 'text'][] = [['drill', 'columns', 'list'], ['calendar', 'heat', 'group'], ['supersum', 'spark', 'group'], ['supersum', 'breakdown', 'group'], ['summary', 'template', 'text'], ['related', 'paths', 'list'], ['related', 'fields', 'list'], ['related', 'editFields', 'list'], ['related', 'searchFields', 'list'], ['related', 'countBy', 'group'], ['tile', 'from', 'group'], ['tile', 'sub', 'group'], ['alert', 'template', 'text'], ['paste', 'fields', 'list'], ['times', 'weekly', 'group'], ['times', 'blocked', 'group'], ['times', 'roles', 'list'], ['related', 'people', 'group'], ['cards', 'photo', 'text'], ['cards', 'title', 'text'], ['cards', 'lines', 'text'], ['cards', 'pill', 'text'], ['cards', 'tag', 'text'], ['cards', 'groupLead', 'text'], ['cards', 'groupSub', 'text'], ['cards', 'groupNote', 'text']]
 const isKind = { list: Array.isArray, group: isObj, text: (v: unknown) => typeof v === 'string' }
 /** A super sum's `breakdown` without what the server would refuse; the very same object when all of it fits. */
 function splitFit(b: Record<string, unknown>): Record<string, unknown> {
@@ -149,6 +187,8 @@ export function repairLayout(layout: AppLayout): { layout: AppLayout; fixed: num
         if (Object.keys(d).length !== Object.keys(p.dateRange).length) fix.dateRange = d
       }
     }
+    if (p.search != null && !(isObj(p.search) && (p.search.placeholder == null || typeof p.search.placeholder === 'string'))) fix.search = undefined
+    if (p.print != null && !(isObj(p.print) && (p.print.label == null || typeof p.print.label === 'string') && (p.print.breaks == null || ['lists', 'marked'].includes(p.print.breaks as string)))) fix.print = undefined
     if (Array.isArray(p.blocks)) {
       const was = p.blocks as unknown[], ids = new Set<string>()
       const blocks = was.filter(isObj).map((b, i) => {

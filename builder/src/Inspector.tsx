@@ -23,8 +23,12 @@ import { TimelineInspector } from './TimelineInspector'
 import { TimeChartInspector } from './TimeChartInspector'
 import type { FieldMap } from './timechart-core'
 import { GalleryInspector, KanbanInspector } from './KanbanInspector'
+import { LookupInspector, PrintSettings } from './ListInspector'
+import { TimesInspector } from './TimesInspector'
+import { AlertInspector } from './AlertInspector'
+import { RelatedListInspector } from './RelatedListInspector'
 import { TextInspector } from './TextInspector'
-import { TileInspector, TileMoney } from './TileInspector'
+import { TileInspector, TileMoney, TileSource } from './TileInspector'
 import { GridInspector } from './GridInspector'
 import { HEIGHTS, heightOf, withFill, withHeight } from './height-core'
 import { RecordInspector } from './RecordView'
@@ -53,6 +57,8 @@ interface Props {
   onColours?: (c: Record<string, string> | undefined) => void
   /** The page has a date range its elements can follow. */
   pageHasRange?: boolean
+  pageHasSearch?: boolean
+  pageHasPrint?: boolean
   /** Take this element out as text (to the clipboard) or as a file. */
   onTake?: (how: 'copy' | 'file') => void
 }
@@ -71,7 +77,7 @@ export function Inspector(props: Props) {
   return <SettingsBoundary block={props.block}><KnownInspector {...props} block={normalizeBlock(props.block)} /></SettingsBoundary>
 }
 
-function KnownInspector({ block, tables, columns, views, siblings, pages, popupViews, onViewsChange, onChange, fieldMap, onFieldMapChange, colours, onColours, pageHasRange = false, onTake, sensitive }: Props) {
+function KnownInspector({ block, tables, columns, views, siblings, pages, popupViews, onViewsChange, onChange, fieldMap, onFieldMapChange, colours, onColours, pageHasRange = false, pageHasSearch = false, pageHasPrint = false, onTake, sensitive }: Props) {
   const c = block.config
   const [sample, setSample] = useState<NcRecord>()
   const [conns, setConns] = useState<ConnInfo[]>([])
@@ -115,7 +121,12 @@ function KnownInspector({ block, tables, columns, views, siblings, pages, popupV
       <label>Width: {block.span}/12
         <input type="range" min={2} max={12} value={block.span} onChange={(e) => set({ span: +e.target.value })} />
       </label>
+      {siblings.findIndex((b) => b.id === block.id) > 0 && <label className="check"><input type="checkbox" checked={!!block.under} onChange={(e) => { const { under: _u, newRow: _n, ...rest } = block; onChange(e.target.checked ? { ...rest, under: true } : { ...rest, newRow: true }) }} />Under the element before it, in the same column</label>}
+      {block.under && <small className="hint">It is as wide as the first element of its column.</small>}
       <HeightControl block={block} onChange={onChange} />
+      {!['divider', 'text', 'notes', 'button', 'alert', 'supersum'].includes(block.type) && <div className="frow"><label className="check"><input type="checkbox" checked={!!c.accent} onChange={(e) => setC({ accent: e.target.checked ? '#7c3aed' : undefined })} />{block.type === 'number' ? 'A coloured edge' : 'A coloured heading bar'}</label>{c.accent && <input type="color" aria-label="Colour" value={/^#[0-9a-f]{6}$/i.test(c.accent) ? c.accent : '#7c3aed'} onChange={(e) => setC({ accent: e.target.value })} />}</div>}
+      {['grid', 'gallery', 'kanban', 'timeline', 'relatedlist'].includes(block.type) && <label>Beside the title<input value={c.headNote ?? ''} placeholder={block.type === 'relatedlist' ? '{lists session/sessions} · {count person/people}' : '{count piece/pieces} · {unique:Email|customer/customers}'} onChange={(e) => setC({ headNote: e.target.value || undefined })} />
+        <small>{block.type === 'relatedlist' ? <>Numbers of this list: <code>{'{lists}'}</code> <code>{'{count}'}</code> <code>{'{done}'}</code> <code>{'{left}'}</code> <code>{'{next}'}</code></> : <><code>{'{count}'}</code>, <code>{'{unique:Field}'}</code> or <code>{'{sum:Field}'}</code></>}. Write both words for one and many: <code>{'{count piece/pieces}'}</code></small></label>}
       {sensitive}
       {(block.type === 'calendar' || block.type === 'timechart') && <DateScopeControl block={block} columns={[]} onChange={onChange} pageHasRange={pageHasRange} />}
 
@@ -133,6 +144,10 @@ function KnownInspector({ block, tables, columns, views, siblings, pages, popupV
         <SuperSumInspector block={block} onChange={onChange} pageHasRange={pageHasRange} pages={pages} />
       ) : block.type === 'summary' ? (
         <SummaryInspector block={block} onChange={onChange} pageHasRange={pageHasRange} />
+      ) : block.type === 'times' ? (
+        <TimesInspector key={block.id} block={block} onChange={onChange} />
+      ) : block.type === 'alert' ? (
+        <AlertInspector block={block} onChange={onChange} pageHasRange={pageHasRange} />
       ) : block.type === 'form' ? (
         <FormInspector block={block} columns={columns} blockTables={blockTables} conns={conns} onChange={onChange} />
       ) : block.type === 'review' ? (
@@ -141,6 +156,9 @@ function KnownInspector({ block, tables, columns, views, siblings, pages, popupV
         <TimeChartInspector block={block} onChange={onChange} fieldMap={fieldMap} onFieldMapChange={onFieldMapChange ?? (() => {})} colours={colours} onColours={onColours} pages={pages} />
       ) : (
         <>
+          {block.type === 'number' && <TileSource block={block} siblings={siblings} onChange={onChange} />}
+          {block.type === 'number' && c.tile?.from && <TileInspector block={block} columns={[]} pages={pages} onChange={onChange} />}
+          {!(block.type === 'number' && c.tile?.from) && <>
           {dbs.length > 1 && (
             <label>Database connection
               <select value={block.connectionId ?? ''} onChange={(e) => onChange({ ...block, connectionId: e.target.value || undefined, tableId: undefined, viewId: undefined, config: { limit: c.limit, actions: c.actions, css: c.css, ...keptDates } })}>
@@ -189,6 +207,7 @@ function KnownInspector({ block, tables, columns, views, siblings, pages, popupV
             </label>
           )}
           {block.tableId && <FilterBarInspector block={block} columns={columns} onChange={onChange} />}
+          {block.tableId && ['grid', 'kanban', 'gallery', 'timeline'].includes(block.type) && <LookupInspector key={`find-${block.id}`} block={block} columns={columns} onChange={onChange} pageHasSearch={pageHasSearch} />}
           {block.tableId && ['grid', 'kanban', 'gallery', 'timeline'].includes(block.type) && (
             <RecordInspector block={block} columns={columns} sample={sample} popupViews={popupViews} onViewsChange={onViewsChange} onChange={onChange} />
           )}
@@ -197,6 +216,7 @@ function KnownInspector({ block, tables, columns, views, siblings, pages, popupV
             <ActionsInspector block={block} sample={sample} onChange={onChange} />
           )}
           {block.tableId && block.type === 'grid' && <GridInspector key={block.id} block={block} columns={columns} onChange={onChange} />}
+          {block.tableId && block.type === 'relatedlist' && <RelatedListInspector key={block.id} block={block} columns={columns} popupViews={popupViews} onChange={onChange} pageHasSearch={pageHasSearch} />}
           {block.tableId && block.type === 'timeline' && <TimelineInspector block={block} columns={columns} onChange={onChange} />}
 
           {block.tableId && (block.type === 'kanban' || block.type === 'bar') && (
@@ -245,11 +265,13 @@ function KnownInspector({ block, tables, columns, views, siblings, pages, popupV
               {block.type === 'bar' && <TileMoney block={block} columns={columns} onChange={onChange} />}
             </>
           )}
+          </>}
         </>
       )}
 
       {['number', 'supersum', 'summary'].includes(block.type) && <EmptyStateControl block={block} onChange={onChange} />}
       {(['timechart', 'supersum'].includes(block.type) || (['number', 'grid'].includes(block.type) && block.tableId)) && <DrillInspector block={block} popupViews={popupViews} columns={columns} onChange={onChange} />}
+      {(pageHasPrint || block.config.printBreak || block.config.printHide) && block.type !== 'notes' && <PrintSettings block={block} onChange={onChange} />}
       <DateNoteControl block={block} onChange={onChange} />
       {!['text', 'divider', 'button', 'notes'].includes(block.type) && <SourceTagsControl block={block} onChange={onChange} />}
       {onTake && (

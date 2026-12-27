@@ -70,9 +70,10 @@ export function readPart(text: string): (Part & { ok: true }) | { ok: false; err
 }
 
 /** Fresh ids for the elements of a page, with the buttons that send another element's rows following along. */
-export function freshBlocks(blocks: Block[]): Block[] {
+export function freshBlocks(blocks: Block[], page?: { from: string; to: string }): Block[] {
   const ids = new Map(blocks.map((b) => [b.id, rid() + rid().slice(0, 2)]))
-  return blocks.map((b) => ({ ...renamed(clone(b), 'sendFrom', ids), id: ids.get(b.id)! }))
+  const own = new Map(page ? [[page.from, page.to]] : [])   // a tile that goes to an element of its own page goes to the copy's
+  return blocks.map((b) => ({ ...renamed(renamed(renamed(clone(b), 'sendFrom', ids), 'blockId', ids), 'pageId', own), id: ids.get(b.id)! }))
 }
 const freeName = (want: string, taken: string[]) => { const has = (n: string) => taken.some((t) => t.trim().toLowerCase() === n.trim().toLowerCase()); if (!has(want)) return want; let i = 2; while (has(`${want} ${i}`)) i++; return `${want} ${i}` }
 
@@ -86,7 +87,7 @@ export function putPart(app: AppLayout, part: Pick<Part, 'kind' | 'layout'>, pag
     if (same) swap.set(v.id, id)
     added.push({ ...v, id })
   }
-  const views = renamed(added, 'recordViewId', swap), page = renamed(clone(part.layout.pages[0]), 'recordViewId', swap), blocks = freshBlocks(page.blocks)
+  const views = renamed(added, 'recordViewId', swap), page = renamed(clone(part.layout.pages[0]), 'recordViewId', swap), id = rid() + rid().slice(0, 2), blocks = freshBlocks(page.blocks, part.kind === 'page' ? { from: page.id, to: id } : undefined)
   // matching fields: tables this app doesn't know yet, with the common fields they use. What it has is left as it is.
   let fieldMap = app.fieldMap
   const theirs = part.layout.fieldMap
@@ -98,8 +99,8 @@ export function putPart(app: AppLayout, part: Pick<Part, 'kind' | 'layout'>, pag
   const has = Object.keys(app.departmentColours ?? {}), more = Object.entries(part.layout.departmentColours ?? {}).filter(([k]) => !has.some((x) => same(x, k)))   // what the app has stays
   const colours = more.length ? { ...app.departmentColours, ...Object.fromEntries(more) } : undefined
   const base: AppLayout = { ...app, ...(colours ? { departmentColours: colours } : {}), ...(views.length ? { popupViews: [...have, ...views] } : {}), ...(fieldMap ? { fieldMap } : {}) }
+  if (part.kind === 'element') delete blocks[0].under   // it comes alone: it gets a place of its own
   if (part.kind === 'element') return { layout: { ...base, pages: app.pages.map((p) => (p.id === pageId ? { ...p, blocks: [...p.blocks, blocks[0]] } : p)) }, pageId, blockId: blocks[0].id }
-  const id = rid() + rid().slice(0, 2)
   return { layout: { ...base, pages: [...app.pages, { ...page, id, name: freeName(page.name, app.pages.map((p) => p.name)), blocks }] }, pageId: id }
 }
 
@@ -132,7 +133,7 @@ export function pageValues(page: Page): FilterValue[] {
 }
 /** A copy of the page in which every filter on `from.field` for `from.value` asks for `to` instead. `words`: its titles and texts too. */
 export function duplicateFor(page: Page, o: { name: string; from?: Pick<FilterValue, 'field' | 'value'>; to?: string; words?: boolean }): { page: Page; swapped: number; untouched: string[] } {
-  const blocks = freshBlocks(page.blocks)
+  const id = rid() + rid().slice(0, 2), blocks = freshBlocks(page.blocks, { from: page.id, to: id })
   let swapped = 0
   const { from, to } = o, untouched: string[] = []
   if (from && to) {
@@ -178,9 +179,9 @@ export function duplicateFor(page: Page, o: { name: string; from?: Pick<FilterVa
       for (const b of blocks) {
         b.title = put(b.title) as string
         const c = b.config as Obj
-        for (const [holder, keys] of [[c, ['text']], [c.tile, ['caption']], [c.supersum, ['caption']], [c.timechart, ['subtitle']], [c.summary, ['template']]] as [unknown, string[]][]) if (isObj(holder)) for (const k of keys) if (typeof holder[k] === 'string') holder[k] = put(holder[k])
+        for (const [holder, keys] of [[c, ['text']], [c.tile, ['caption']], [c.supersum, ['caption']], [c.timechart, ['subtitle']], [c.summary, ['template']], [c.alert, ['template']], [c, ['titleTemplate', 'groupHeading', 'countLabel']]] as [unknown, string[]][]) if (isObj(holder)) for (const k of keys) if (typeof holder[k] === 'string') holder[k] = put(holder[k])
       }
     }
   }
-  return { page: { ...clone(page), id: rid() + rid().slice(0, 2), name: o.name, blocks }, swapped, untouched }
+  return { page: { ...clone(page), id, name: o.name, blocks }, swapped, untouched }
 }

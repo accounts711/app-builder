@@ -4,7 +4,10 @@
 // see isSlim, waitingRow and wholeRow here, and fullRow in nocodb.ts. Free of React so it can be tested on its own.
 import { inBulkBar, rulesOf, writes } from './action-core.ts'
 import { currencyFieldOf, resolveColumns } from './data.ts'
-import type { Block, ColumnMeta, NcRecord } from './types'
+import { cardFields } from './card-core.ts'
+import { headingFields } from './heading-core.ts'
+import { askedFields, promptsOf } from './prompts-core.ts'
+import type { Block, ColumnMeta, Filter, NcRecord } from './types'
 
 /** Field types that cost the database a sum, a look in another table, or a lot of bytes on every row. */
 const HEAVY = new Set(['LinkToAnotherRecord', 'Links', 'Lookup', 'Rollup', 'Formula', 'LongText', 'Attachment', 'JSON'])
@@ -13,6 +16,8 @@ export const EVERY_FIELD = '*'
 
 /** Does a page button send this element's rows to a workflow? Then they are read whole. `blocks`: every element of the app. */
 export const sendsRowsOf = (blocks: Block[], id: string): boolean => blocks.some((b) => b?.type === 'button' && b.config?.sendFrom === id)
+
+const filterFields = (fs?: Filter[]): string[] => (fs ?? []).flatMap((f) => (f.any ? filterFields(f.any) : f.field ? [f.field] : []))
 
 /** The fields the element's own settings call for, or undefined when its rows may be used whole. */
 function wanted(block: Block, extra: string[]): string[] | undefined {
@@ -24,7 +29,7 @@ function wanted(block: Block, extra: string[]): string[] | undefined {
   if (bar.some((b) => b.changeField && !b.fieldChoices?.length)) return undefined
   const shown = resolveColumns(c, [])
   const out: (string | undefined)[] = [
-    ...extra, c.groupBy, c.dateScope?.field, ...(c.drill?.tableId ? [c.drill.rowDate, c.drill.match] : []),
+    ...extra, c.groupBy, c.groupFallback, ...(c.groupBy ? headingFields(c.groupHeading) : []), ...headingFields(c.headNote), ...(c.paste?.fields ?? []), ...(c.searchFields ?? []), ...cardFields(c.cards), ...filterFields(c.startHidden?.filters), c.dateScope?.field, ...(c.drill?.tableId ? [c.drill.rowDate, c.drill.match] : []),
     ...shown.map((k) => k.field),
     ...shown.filter((k) => k.format === 'currency' && k.currency === 'auto').map(currencyFieldOf),
     ...(c.rules ?? []).map((r) => r.field),
@@ -36,7 +41,7 @@ function wanted(block: Block, extra: string[]): string[] | undefined {
     if (a.inGrid === false && !(c.bulk && inBulkBar(a))) continue
     if (!writes(a)) return undefined                                                   // n8n is sent the row as it is
     // the server carries these out from the record's key; the screen needs their rules, and what their questions start from
-    out.push(...rulesOf(a).map((r) => r.field), a.prompt?.field, a.copy?.nameField, a.copy?.dateField)
+    out.push(...rulesOf(a).map((r) => r.field), ...askedFields(a), ...promptsOf(a).map((p) => p.requiredWhen?.field), a.copy?.nameField, a.copy?.dateField)
   }
   return [...new Set(out.filter((f): f is string => typeof f === 'string' && !!f))]
 }
