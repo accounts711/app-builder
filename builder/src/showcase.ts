@@ -211,6 +211,7 @@ export function buildShowcase(tableId: string, tableName: string, cols: ColumnMe
       related: {
         paths: [[{ linkField: 'Attendees', tableId: 'members' }]], fields: ['Name', 'Plan'], groupBy: 'Party', groupHeading: '{name} · {count} people', expandable: true, people: { title: '{Name}', under: '{list:Plan}', openWords: 'Check in one at a time' }, sort: [{ field: 'Name', dir: 'asc' }],
         action: { label: 'Check in', groupLabel: 'Check in all {count}', restLabel: 'Check in the rest', doneLabel: 'Checked in', progress: '{done} of {count} checked in', doneWhen: { field: 'Arrived', op: 'eq', value: 'Yes' }, set: { Arrived: 'Yes' }, undo: { Arrived: 'No' } },
+        second: { label: 'No show', confirm: 'Mark {names} as a no show? Only do this once the class has started and they haven’t arrived.', doneLabel: 'No show', doneWhen: { field: 'Arrived', op: 'eq', value: 'No show' }, set: { Arrived: 'No show' }, undo: { Arrived: 'No' } },
       },
     })
     people.tableId = 'classes'

@@ -55,7 +55,7 @@ export const demoColumns: Record<string, ColumnMeta[]> = {
     { title: 'Name', uidt: 'SingleLineText' },
     { title: 'Plan', uidt: 'SingleSelect', options: ['Monthly', 'Annual'] },
     { title: 'Party', uidt: 'SingleLineText' },
-    { title: 'Arrived', uidt: 'SingleSelect', options: ['No', 'Yes'] },
+    { title: 'Arrived', uidt: 'SingleSelect', options: ['No', 'Yes', 'No show'] },
     { title: 'Photo', uidt: 'Attachment' },
     { title: 'Website', uidt: 'URL' },
     { title: 'Picture link', uidt: 'SingleLineText' },

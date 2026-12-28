@@ -84,11 +84,12 @@ export function layoutIssues(layout) {
       for (const k of ['titleTemplate', 'groupHeading', 'groupFallback', 'countLabel', 'startField', 'endField', 'headNote', 'gapNote', 'placesField', 'headLead', 'headSub']) if (c[k] !== undefined && c[k] !== null && typeof c[k] !== 'string') bad(k, KINDS.text[1])
       if (Array.isArray(c.actions)) c.actions.forEach((a, i) => { if (isObj(a) && a.prompts !== undefined && a.prompts !== null && !(Array.isArray(a.prompts) && a.prompts.every((q) => isObj(q) && typeof q.field === 'string'))) bad(`actions[${i}].prompts`, 'a list such as [{ "field": "Stage", "required": true }]', `actions[${idOf(a, i)}].prompts`) })
       if (c.accent !== undefined && c.accent !== null && typeof c.accent !== 'string') bad('accent', 'a colour such as "#7c3aed"')
-      const act = isObj(c.related) ? c.related.action : undefined
-      if (act !== undefined && act !== null) {
+      for (const k of ['action', 'second']) {
+        const act = isObj(c.related) ? c.related[k] : undefined
+        if (act === undefined || act === null) continue
         const also = isObj(act) ? act.alsoUpdate : undefined
-        if (!isObj(act) || typeof act.label !== 'string' || !isObj(act.doneWhen) || typeof act.doneWhen.field !== 'string' || !isObj(act.set) || (act.undo !== undefined && !isObj(act.undo))) bad('related.action', 'a group such as { "label": "Check in", "doneWhen": { "field": "Arrived", "op": "eq", "value": "Yes" }, "set": { "Arrived": "Yes" }, "undo": { "Arrived": "No" } }')
-        else if (also !== undefined && !(isObj(also) && isObj(also.match) && isObj(also.set) && (also.onlyFrom === undefined || Array.isArray(also.onlyFrom)))) bad('related.action.alsoUpdate', 'a group with "tableId", "match", "set" and perhaps "onlyFrom" (a list) and "undo"')
+        if (!isObj(act) || typeof act.label !== 'string' || !isObj(act.doneWhen) || typeof act.doneWhen.field !== 'string' || !isObj(act.set) || (act.undo !== undefined && !isObj(act.undo)) || (act.confirm !== undefined && typeof act.confirm !== 'string')) bad(`related.${k}`, 'a group such as { "label": "Check in", "doneWhen": { "field": "Arrived", "op": "eq", "value": "Yes" }, "set": { "Arrived": "Yes" }, "undo": { "Arrived": "No" } }')
+        else if (also !== undefined && !(isObj(also) && isObj(also.match) && isObj(also.set) && (also.onlyFrom === undefined || Array.isArray(also.onlyFrom)))) bad(`related.${k}.alsoUpdate`, 'a group with "tableId", "match", "set" and perhaps "onlyFrom" (a list) and "undo"')
       }
       for (const [g, k, kind] of PARTS) {
         const v = isObj(c[g]) ? c[g][k] : undefined

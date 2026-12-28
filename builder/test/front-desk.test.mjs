@@ -66,6 +66,10 @@ test('a damaged button is left out on screen and refused on saving', () => {
   assert.deepEqual(normalizeBlock(b(A)).config.related.action, A); assert.deepEqual(said(b(A)), [])
   for (const bad of ['x', { label: 'x' }, { ...A, set: [] }, { ...A, alsoUpdate: { tableId: 't' } }]) { assert.equal(normalizeBlock(b(bad)).config.related.action, undefined); assert.equal(said(b(bad)).length, 1) }
   assert.equal(said({ ...b(A), under: 'yes' }).length, 1)
+  // the smaller second button is checked the same way, and a damaged one leaves the first alone
+  const two = (second) => { const x = b(A); x.config.related.second = second; return x }
+  assert.deepEqual(normalizeBlock(two({ ...A, confirm: 'Sure about {names}?' })).config.related.second.confirm, 'Sure about {names}?')
+  for (const bad of ['x', { label: 'x' }, { ...A, confirm: 5 }, { ...A, alsoUpdate: { tableId: 't' } }]) { const n = normalizeBlock(two(bad)).config.related; assert.equal(n.second, undefined); assert.deepEqual(n.action, A); assert.equal(said(two(bad)).length, 1) }
 })
 
 // two listings of one session: 5 tickets on each to begin with, and people who got their money back

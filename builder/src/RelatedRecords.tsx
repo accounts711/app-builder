@@ -3,6 +3,7 @@
 import { createContext, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import type { ReactNode, SyntheticEvent } from 'react'
 import { createPortal } from 'react-dom'
+import { askConfirm } from './dialogs'
 import { runListAction, updateRelatedRecord } from './api'
 import { ConnContext, Thumbs, attachments, pictureItems } from './attachments'
 import { cellText, showText } from './data'
@@ -253,37 +254,56 @@ export function RelatedTable({ it, state, which, parentKeyOf, onRow, block, prev
   }
   // ---------- the button on rows and groups ----------
   const act = r.action?.label && r.action.set && Object.keys(r.action.set).length && r.action.doneWhen?.field ? r.action : undefined
+  // the smaller second button ("No show"): only with a first one, and only on one person at a time
+  const act2 = act && r.second?.label && r.second.set && Object.keys(r.second.set).length && r.second.doneWhen?.field ? r.second : undefined
+  const isSecond = (x: RelatedRow) => !!act2 && filterMatches(x.row, act2.doneWhen)
+  /** Those the first button is for: everyone but the ones marked with the second (unless they came after all). */
+  const expected = (xs: RelatedRow[]) => (act2 && xs.length > 1 ? xs.filter((x) => !isSecond(x) || filterMatches(x.row, act!.doneWhen)) : xs)
   const mayPress = !!act && !preview && !!edit.allowed && app.appId != null && !!edit.blockId
-  const press = async (xs: RelatedRow[], on: boolean) => {
-    const todo = xs.filter((x) => !busyNow.current.has(rowId(x)) && filterMatches(x.row, act!.doneWhen) !== on)
+  const press = async (xs: RelatedRow[], on: boolean, second = false) => {
+    const a = second ? act2! : act!
+    // a whole group's first button leaves out the ones marked with the second (they did not come); one person's does not (came late)
+    const todo = xs.filter((x) => !busyNow.current.has(rowId(x)) && filterMatches(x.row, a.doneWhen) !== on && (second || !on || xs.length === 1 || !isSecond(x)))
     if (!todo.length) return
-    todo.forEach((x) => busyNow.current.add(rowId(x))); setBusy(new Set(busyNow.current)); setBad('')
     const names = todo.map((x) => showText(x.row[fields[0]], x.cols.find((c) => c.title === fields[0]))).filter(Boolean).join(', ') || 'That row'
+    if (on && a.confirm?.trim() && !(await askConfirm(a.confirm.replace(/\{names\}/g, () => names), { ok: a.label, danger: second }))) return
+    todo.forEach((x) => busyNow.current.add(rowId(x))); setBusy(new Set(busyNow.current)); setBad('')
     try {
-      const res = await runListAction(app.appId!, { blockId: edit.blockId!, sourceId: edit.sourceId }, it.id, act!, on, todo.map((x) => ({ tableId: x.tableId, key: x.key, parentKey: parentKeyOf(x) })))
+      const res = await runListAction(app.appId!, { blockId: edit.blockId!, sourceId: edit.sourceId }, it.id, a, on, todo.map((x) => ({ tableId: x.tableId, key: x.key, parentKey: parentKeyOf(x) })), second)
       for (const n of res.rows) { const x = todo.find((y) => y.tableId === n.tableId && String(y.key) === String(n.key)); if (x) onRow(x, n.row) }
       if (res.notes?.length) setBad(`${names}: ${res.notes.join(' ')}`)
-    } catch (e) { setBad(`${names}: ${on ? `“${act!.label}” was not saved.` : 'the undo was not saved.'} ${(e as Error).message}`) }
+    } catch (e) { setBad(`${names}: ${on ? `“${a.label}” was not saved.` : 'the undo was not saved.'} ${(e as Error).message}`) }
     finally { todo.forEach((x) => busyNow.current.delete(rowId(x))); setBusy(new Set(busyNow.current)) }
   }
   const buttons = (xs: RelatedRow[]) => {
-    const st = actionState(act!, xs.map((x) => x.row)), saving = xs.some((x) => busy.has(rowId(x))), undo = !!act!.undo && Object.keys(act!.undo).length > 0
+    const saving = xs.some((x) => busy.has(rowId(x))), undo = !!act!.undo && Object.keys(act!.undo).length > 0
+    // one person marked with the second button: that, and its Undo (the first button stays, for someone who came late)
+    const one = xs.length === 1 ? xs[0] : undefined, mainDone = !!one && filterMatches(one.row, act!.doneWhen)
+    const marked = !!one && !mainDone && isSecond(one), undo2 = !!act2?.undo && Object.keys(act2.undo).length > 0
+    // on a group, the ones marked with the second button are left out of its first button (and out of its count)
+    const rest = expected(xs), away = xs.length - rest.length
+    const st = actionState(act!, rest.map((x) => x.row))
     return (
       <div className="rel-act" onClick={(e) => e.stopPropagation()} onKeyDown={(e) => e.stopPropagation()}>
-        {st.left ? <button type="button" className="rel-do" style={act!.color ? { ['--do' as string]: act!.color } : undefined} disabled={!mayPress || early || saving} title={early ? 'This opens on the day itself' : undefined} onClick={() => void press(xs, true)}>{saving ? 'Saving…' : st.label}</button>
+        {marked && <span className="rel-done rel-done2">{saving ? 'Saving…' : `✕ ${act2!.doneLabel?.trim() || act2!.label}`}</span>}
+        {marked && undo2 && mayPress && !saving && <button type="button" className="rel-undo" onClick={() => void press(xs, false, true)}>Undo</button>}
+        {!rest.length ? <span className="rel-done rel-done2">{`✕ ${act2!.doneLabel?.trim() || act2!.label}`}</span>
+          : st.left ? <button type="button" className={'rel-do' + (marked ? ' rel-late' : '')} style={act!.color ? { ['--do' as string]: act!.color } : undefined} disabled={!mayPress || early || saving} title={early ? 'This opens on the day itself' : undefined} onClick={() => void press(xs, true)}>{saving && !marked ? 'Saving…' : st.label}</button>
           : <span className="rel-done">{saving ? 'Saving…' : `✓ ${act!.doneLabel?.trim() || 'Done'}`}</span>}
-        {undo && !st.left && mayPress && !saving && <button type="button" className="rel-undo" onClick={() => void press(xs, false)}>Undo</button>}
+        {away > 0 && rest.length > 0 && <span className="rel-done rel-done2 rel-away">{`✕ ${away} ${act2!.doneLabel?.trim() || act2!.label}`}</span>}
+        {undo && rest.length > 0 && !st.left && mayPress && !saving && <button type="button" className="rel-undo" onClick={() => void press(xs, false)}>Undo</button>}
+        {act2 && one && !mainDone && !marked && <button type="button" className="rel-do2" style={act2.color ? { ['--do' as string]: act2.color } : undefined} disabled={!mayPress || early || saving} onClick={() => void press(xs, true, true)}>{act2.label}</button>}
       </div>
     )
   }
   /** One party (or one person) in the people look. */
   const party = (g: { key: string; name: string; rows: RelatedRow[] }) => {
-    const p = r.people!, rs = g.rows.map((x) => x.row), cols = g.rows[0].cols, many = g.rows.length > 1, own = fields[0] ? cellText(rs[0][fields[0]]) : '', st = act && actionState(act, rs)
+    const p = r.people!, rs = g.rows.map((x) => x.row), cols = g.rows[0].cols, many = g.rows.length > 1, own = fields[0] ? cellText(rs[0][fields[0]]) : '', st = act && actionState(act, expected(g.rows).map((x) => x.row)), came = !!st && !st.left && st.done > 0
     const shut = many && !spread && !groups.has(g.key), noted = (xs: NcRecord[]) => (Array.isArray(p.notes) ? p.notes : []).flatMap((f) => [...new Set(xs.map((x) => showText(x[f], cols.find((c) => c.title === f)).trim()).filter(Boolean))].map((t) => ({ f, t })))
     const notes = (xs: NcRecord[]) => noted(xs).map((n) => <span key={n.f + n.t} className="pp-note"><span className="sr-only">{n.f}: </span>{n.t}</span>), side = linesOf(p.side, g.name, rs, cols)
     const name = (words: string, x: RelatedRow) => <button type="button" className="pp-name" title="Open this record" onClick={(e) => { e.stopPropagation(); setOpen(x) }}>{words || '(no name)'}</button>
     return (
-      <div key={g.key} className={'pp' + (st && !st.left ? ' done' : '') + (side.length ? ' has-side' : '')}>
+      <div key={g.key} className={'pp' + (came ? ' done' : '') + (side.length ? ' has-side' : '')}>
         <div className="pp-main">
           {name(wordsOf(p.title, g.name, rs, cols, own), g.rows[0])}{many && <span className="pp-count">×{g.rows.length}</span>}
           {linesOf(p.under, g.name, rs, cols).map((l, n) => <p key={n}>{l}</p>)}
@@ -328,9 +348,9 @@ export function RelatedTable({ it, state, which, parentKeyOf, onRow, block, prev
               <thead><tr>{fields.map((f) => <th key={f}>{f}</th>)}{act && <th aria-label={act.label} />}{(touch || openBtn) && <th className={openBtn ? 'open-cell' : undefined} aria-label="Open" />}</tr></thead>
               <tbody>
                 {(sections ?? [{ key: '', name: '', rows: state.rows }]).map((g) => {
-                  const solo = !!r.expandable && g.rows.length === 1, folds = !!r.expandable && !solo, shut = !!sections && folds && !spread && !groups.has(g.key), st = act && actionState(act, g.rows.map((x) => x.row))
+                  const solo = !!r.expandable && g.rows.length === 1, folds = !!r.expandable && !solo, shut = !!sections && folds && !spread && !groups.has(g.key), st = act && actionState(act, expected(g.rows).map((x) => x.row))
                   const says = sections && (r.groupHeading?.trim() ? headingText(r.groupHeading, g.name, g.rows.map((x) => x.row), g.rows[0].cols) : g.name)
-                  return [sections && !solo && <tr key={'g|' + g.key} className={'rel-group' + (st && !st.left ? ' done' : '')}><td colSpan={fields.length + (touch || openBtn ? 1 : 0)}>
+                  return [sections && !solo && <tr key={'g|' + g.key} className={'rel-group' + (st && !st.left && st.done ? ' done' : '')}><td colSpan={fields.length + (touch || openBtn ? 1 : 0)}>
                     {folds && !spread ? <button type="button" className="rel-fold" aria-expanded={!shut} onClick={() => setGroups((o) => { const n = new Set(o); if (n.has(g.key)) n.delete(g.key); else n.add(g.key); return n })}><span className="group-chev" aria-hidden="true">▾</span>{says}</button> : says}
                     {st?.progress && <span className="rel-progress">{st.progress}</span>}
                   </td>{act && <td className="rel-actcell">{buttons(g.rows)}</td>}</tr>, ...(shut ? [] : g.rows).map((x) => (

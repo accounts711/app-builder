@@ -32,7 +32,7 @@ export interface RelatedDeps {
 
 /** The fields to ask the last table for: those shown, filtered on, sorted by or edited, plus its key (only names it has). */
 export function neededFields(r: RelatedSetup, cols: ColumnMeta[]): string[] {
-  const want = new Set<string>([...(r.fields ?? []), ...(r.editFields ?? []), ...(r.sort ?? []).map((s) => s.field), ...(r.searchFields ?? []), ...peopleFields(r.people), ...(r.action?.doneWhen?.field ? [r.action.doneWhen.field] : []), ...(r.groupBy ? [r.groupBy, ...headingFields(r.groupHeading)] : [])])
+  const want = new Set<string>([...(r.fields ?? []), ...(r.editFields ?? []), ...(r.sort ?? []).map((s) => s.field), ...(r.searchFields ?? []), ...peopleFields(r.people), ...[r.action, r.second].flatMap((a) => (a?.doneWhen?.field ? [a.doneWhen.field] : [])), ...(r.groupBy ? [r.groupBy, ...headingFields(r.groupHeading)] : [])])
   const walk = (fs?: RelatedSetup['filters']) => { for (const f of fs ?? []) { if (f.field) want.add(f.field); walk(f.any) } }
   walk(r.filters)
   const pk = cols.find((c) => c.pk)?.title

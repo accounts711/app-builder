@@ -51,10 +51,10 @@ export function normalizeBlock(b: Block): Block {
     const r = saved.related, bad = isObj(r) ? ['filters', 'sort', 'editFields', 'searchFields'].filter((k) => r[k] !== undefined && !Array.isArray(r[k])) : []
     if (!isObj(r) || !Array.isArray(r.paths) || !Array.isArray(r.fields) || bad.length) fix.related = { ...(isObj(r) ? r : {}), ...Object.fromEntries(bad.map((k) => [k, undefined])), paths: isObj(r) && Array.isArray(r.paths) ? r.paths : [], fields: isObj(r) && Array.isArray(r.fields) ? r.fields : [] }
   }
-  if (isObj(saved.related) && saved.related.action !== undefined) {   // a list's button needs its test and what it sets
-    const a = saved.related.action, ok = isObj(a) && typeof a.label === 'string' && isObj(a.doneWhen) && typeof a.doneWhen.field === 'string' && isObj(a.set) && (a.undo === undefined || isObj(a.undo))
+  for (const k of ['action', 'second'] as const) if (isObj(saved.related) && saved.related[k] !== undefined) {   // a list's buttons need their test and what they set
+    const a = saved.related[k], ok = isObj(a) && typeof a.label === 'string' && isObj(a.doneWhen) && typeof a.doneWhen.field === 'string' && isObj(a.set) && (a.undo === undefined || isObj(a.undo)) && (a.confirm === undefined || typeof a.confirm === 'string')
     const also = isObj(a) ? a.alsoUpdate : undefined, fine = also === undefined || (isObj(also) && isObj(also.match) && isObj(also.set) && (also.onlyFrom === undefined || Array.isArray(also.onlyFrom)))
-    if (!ok || !fine) fix.related = { ...(isObj(fix.related) ? fix.related : saved.related), action: undefined }
+    if (!ok || !fine) fix.related = { ...(isObj(fix.related) ? fix.related : saved.related), [k]: undefined }
   }
   if (isObj(saved.tile)) {   // a tile's second line needs its words, and a number from a list needs to say which list
     const { from, sub, ...rest } = saved.tile, okFrom = isObj(from) && typeof from.blockId === 'string' && ['count', 'lists', 'done', 'left'].includes(from.what as string) && (from.more === undefined || (Array.isArray(from.more) && from.more.every((m) => isObj(m) && typeof m.blockId === 'string'))), okSub = isObj(sub) && typeof sub.text === 'string' && (sub.filters == null || Array.isArray(sub.filters))

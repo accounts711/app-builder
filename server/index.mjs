@@ -997,7 +997,8 @@ async function manyRows(conn, table, keys) {
 /**
  * POST /api/related/action: the button of a related list ("Check in"), on one row or on a whole group, or its undo. The saved
  * list decides what is written; the page names only the rows, which must be rows the list reaches from the record they are under.
- * `alsoUpdate` changes one matching record of a second table with each row: both are saved, or neither.
+ * `alsoUpdate` changes one matching record of a second table with each row: both are saved, or neither. `which: 'second'` presses
+ * the list's smaller second button ("No show") instead.
  */
 async function runListAction(who, body) {
   if (!['editor', 'supervisor', 'floor'].includes(who.role)) throw fail(403, 'You cannot use this button.')
@@ -1015,7 +1016,7 @@ async function runListAction(who, body) {
   if (!conn) throw fail(503, 'That database connection no longer exists.')
   if (conn.type === 'postgres') throw fail(400, 'Related records lists need a NocoDB connection.')
   if (!conn.writable) throw fail(403, 'Editing is switched off for this database connection. An admin can allow it in Settings.')
-  const item = listOf(block, layout, sourceId, itemId), act = item?.related.action
+  const item = listOf(block, layout, sourceId, itemId), act = body.which === 'second' ? item?.related.second : item?.related.action
   if (!act || typeof act !== 'object') throw fail(404, 'That button was not found (it may have been changed or removed).')
 
   const parents = [...new Set(rows.map((r) => String(r.parentKey)))]
@@ -1043,6 +1044,12 @@ async function runListAction(who, body) {
   return oneAtATime(`list|${conn.id}|${table}`, async () => {
     const before = await manyRows(conn, table, keys), notes = [], more = []
     const setValues = fixedValues(cols, act.set, 'the table'), setMoments = momentFields(act.set)
+    // the second button never overwrites what someone else did meanwhile (checked in while the question was open, or since)
+    if (body.which === 'second') {
+      const main = item.related.action, mainSet = main?.set && typeof main.set === 'object' ? fixedValues(cols, main.set, 'the table') : {}
+      const inNow = (r) => Object.keys(mainSet).length > 0 && holdsValues(r, mainSet, momentFields(main.set))
+      if (on ? before.some(inNow) : before.some((r) => !holdsValues(r, setValues, setMoments))) throw fail(409, `This changed in the meantime${on ? ` (“${main.doneLabel || main.label}”)` : ''}, so it was left as it is.`)
+    }
     const codes = [...new Set(match.flatMap(([, t]) => [...String(t).matchAll(/\{([^{}]+)\}/g)].map((m) => m[1].trim())))]
     /** Is another row, not being undone now, still done with the same code? */
     const shared = async (row) => {

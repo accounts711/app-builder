@@ -58,6 +58,11 @@
 .rel-do:hover:not(:disabled) { background: color-mix(in srgb, var(--do, #16a34a) 14%, var(--panel)); }
 .rel-do:disabled { border-color: var(--line); color: var(--mute); }
 .rel-done { color: #166534; font-weight: 700; white-space: nowrap; }
+.frame .rel-do2, .rel-do2 { min-height: 32px; padding: 2px 10px; border: 1px solid var(--do, #9f1239); border-radius: 8px; background: none; color: var(--do, #9f1239); font-size: 13px; font-weight: 600; white-space: nowrap; }
+.rel-do2:hover:not(:disabled) { background: color-mix(in srgb, var(--do, #9f1239) 10%, var(--panel)); }
+.rel-do2:disabled { border-color: var(--line); color: var(--mute); }
+.rel-done.rel-done2 { color: #9f1239; }
+.rel-act .rel-do.rel-late { min-height: 32px; min-width: 0; font-size: 13px; }
 .frame .rel-undo, .rel-undo { min-height: 32px; padding: 2px 6px; border: 0; background: none; color: var(--mute); font-size: 13px; text-decoration: underline; }
 .rel-actcell { width: 1%; text-align: right !important; }
 .rel-table tr.done td { background: color-mix(in srgb, #16a34a 8%, var(--panel)); }
@@ -71,6 +76,13 @@
 .themed.dark .rel-do { border-color: var(--do, #4ade80); }
 .themed.dark .rel-do:hover:not(:disabled) { background: color-mix(in srgb, #16a34a 25%, var(--panel)); }
 .rl-item.now > .rl-head { background: color-mix(in srgb, var(--sec, var(--accent)) 14%, var(--panel)); box-shadow: inset 5px 0 0 var(--sec, var(--accent)); }
+
+/* the second button and its mark, on a dark theme and for a finger (still the smaller of the two) */
+.themed.dark .rel-do2 { color: var(--do, #fda4af); border-color: var(--do, #fda4af); }
+.themed.dark .rel-do2:disabled { border-color: var(--line); color: var(--mute); }
+.themed.dark .rel-done.rel-done2 { color: #fda4af; }
+.rel-away { font-size: 13px; }
+.touch .frame .rel-act .rel-do2 { min-height: 40px; margin-top: 4px; padding: 4px 14px; }
 
 /* an element in its own colour: a filled heading bar, or the edge of a number tile */
 .view-canvas .block.has-accent:not(.b-number) > header, .view-canvas .block.editable.has-accent:not(.bare):not(.b-number) > header { margin: -14px -14px 12px; padding: 10px 14px; background: var(--sec); color: var(--sec-ink); border-radius: inherit; border-bottom-left-radius: 0; border-bottom-right-radius: 0; }

@@ -153,6 +153,7 @@ export interface RelatedAction {
   doneWhen: Filter           // a row this holds for is done
   set: Record<string, string>; undo?: Record<string, string>   // field -> value ("now" and "today" work for dates)
   color?: string             // the button's colour (default green)
+  confirm?: string           // asked before it is pressed (not before Undo); {names} = who it is for
   notBefore?: string         // a date field of the record the list belongs to: the button works from that day on
   /** One record of a second table changes with each row; both are saved or neither. */
   alsoUpdate?: {
@@ -186,6 +187,7 @@ export interface RelatedSetup {
   searchFields?: string[]    // fields a page's search looks through besides the columns shown
   expandable?: boolean       // a group of several rows is one line that opens to its rows; a group of one is just its row
   action?: RelatedAction     // a button on every row and on every group
+  second?: RelatedAction     // a smaller second button on each person ("No show"), beside the first; a group's line has only the first
   people?: PeopleLook        // the rows as people (a name, how many, small lines, the button at the right) instead of a table
   countBy?: { step: number; field: string; issued?: string }   // how many: this number field added up over the records at a step of the path (0 = the first), never less than the rows listed. `issued` = the field beside it with how many there were before any refund: linked rows the filters leave out that the count has not taken off yet are then taken off
 }

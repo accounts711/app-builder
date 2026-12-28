@@ -47,6 +47,8 @@ const list = (id, extra = {}, action = {}) => ({
     related: { paths: [[{ linkField: 'People', tableId: 'people' }]], fields: ['Name'], action: {
       label: 'Check in', doneWhen: { field: 'In', op: 'eq', value: 'Yes' }, set: { In: 'Yes' }, undo: { In: 'No' }, notBefore: 'Day',
       alsoUpdate: { tableId: 'pieces', match: { Ticket: '{Code}' }, onlyFrom: ['In System', 'No Show'], set: { Stage: 'Checked In' }, undo: { Stage: 'In System' } }, ...action } } } })
+/** The same list with a smaller second button ("No show") that also moves the piece. */
+const withSecond = (b) => { b.config.related.second = { label: 'No show', confirm: 'Mark {names} as a no show?', doneWhen: { field: 'In', op: 'eq', value: 'No Show' }, set: { In: 'No Show' }, undo: { In: 'No' }, notBefore: 'Day', alsoUpdate: { tableId: 'pieces', match: { Ticket: '{Code}' }, onlyFrom: ['In System'], set: { Stage: 'No Show' }, undo: { Stage: 'In System' } } }; return b }
 let proc, dir, appId, floor, other
 const client = () => { const jar = new Map(); return async (method, path, body) => {
   const r = await fetch(BASE + path, { method, headers: { 'content-type': 'application/json', cookie: [...jar].map(([k, v]) => `${k}=${v}`).join('; ') }, ...(body ? { body: JSON.stringify(body) } : {}) })
@@ -60,14 +62,14 @@ before(async () => {
   const c = (await ad('POST', '/api/connections', { type: 'nocodb', name: 'Fake', url: `http://127.0.0.1:${NC}`, secret: 'tok', baseId: 'b1', writable: true })).json.id
   await ad('POST', '/api/connections', { type: 'n8n', name: 'n8n', url: `http://127.0.0.1:${NC}`, headerName: 'x-key', secret: 'k' })
   const times = { weekly: { tableId: 'weekly', dayField: 'Day', timeField: 'T', filters: [{ field: 'Active', op: 'eq', value: 'yes' }] }, blocked: { tableId: 'blocked', shape: 'day', dateField: 'Date', timeField: 'T', reasonField: 'Why' }, webhook: '/webhook/rebuild', roles: ['floor'] }
-  const blocks = [list('l'), list('ro', { editable: false }), list('pk', {}, { set: { Id: '5' } }), list('at', {}, { set: { In: 'Yes', At: 'now' }, alsoUpdate: { tableId: 'pieces', match: { Ticket: '{Code}' }, set: { Used: 'now', Stage: 'Checked In' }, undo: { Stage: 'In System', Used: '' } } }), { id: 't', type: 'times', title: 'Times', span: 12, config: { times } }].map((b) => ({ ...b, connectionId: c }))
+  const blocks = [list('l'), list('ro', { editable: false }), list('pk', {}, { set: { Id: '5' } }), list('at', {}, { set: { In: 'Yes', At: 'now' }, alsoUpdate: { tableId: 'pieces', match: { Ticket: '{Code}' }, set: { Used: 'now', Stage: 'Checked In' }, undo: { Stage: 'In System', Used: '' } } }), withSecond(list('ns')), { id: 't', type: 'times', title: 'Times', span: 12, config: { times } }].map((b) => ({ ...b, connectionId: c }))
   Object.assign(times.weekly, { connectionId: c }); Object.assign(times.blocked, { connectionId: c })
   const saved = await ad('PUT', '/api/apps', { mode: 'publish', layout: { version: 2, name: 'Desk', pages: [{ id: 'p', name: 'Desk', blocks }] } }); assert.equal(saved.status, 200, JSON.stringify(saved.json)); appId = saved.json.rowId
   for (const [username, role] of [['flo', 'floor'], ['sue', 'supervisor']]) await ad('POST', '/api/users', { username, password: username + '-pass-1', role, apps: 'all' })
   floor = client(); await floor('POST', '/api/login', { username: 'flo', password: 'flo-pass-1' }); other = client(); await other('POST', '/api/login', { username: 'sue', password: 'sue-pass-1' })
 })
 after(async () => { proc.removeAllListeners('exit'); await new Promise((r) => { proc.on('exit', r); proc.kill('SIGTERM') }); nocodb.close(); rmSync(dir, { recursive: true, force: true }) })
-const press = (keys, on = true, { go = floor, parent = 1, blockId = 'l', table = 'people' } = {}) => go('POST', '/api/related/action', { appId, blockId, itemId: 'related', on, rows: keys.map((key) => ({ tableId: table, key, parentKey: parent })) })
+const press = (keys, on = true, { go = floor, parent = 1, blockId = 'l', table = 'people', which } = {}) => go('POST', '/api/related/action', { appId, blockId, itemId: 'related', on, rows: keys.map((key) => ({ tableId: table, key, parentKey: parent })), ...(which ? { which } : {}) })
 const person = (id) => db.people.find((x) => x.Id === id).In, stage = (id) => db.pieces.find((x) => x.Id === id).Stage
 
 test('a group is checked in, with its pieces, and undone', async () => {
@@ -113,4 +115,16 @@ test('one code for a whole booking: its record changes once, and goes back with 
   const one = await press([10], false); assert.match(one.json.notes.join(), /still done/); assert.deepEqual([person(10), person(11), stage(100)], ['No', 'Yes', 'Checked In'])
   await press([11], false); assert.equal(stage(100), 'In System')
   await press([10, 11]); await press([10, 11], false); assert.deepEqual([person(10), person(11), stage(100)], ['No', 'No', 'In System'])
+})
+test('the second button ("No show") writes its own values, with its piece, and is undone; a list without one refuses it', async () => {
+  db = fresh(); const r = await press([10], true, { blockId: 'ns', which: 'second' }); assert.equal(r.status, 200, JSON.stringify(r.json))
+  assert.deepEqual([person(10), stage(100)], ['No Show', 'No Show'])
+  const late = await press([10], true, { blockId: 'ns' }); assert.equal(late.status, 200); assert.deepEqual([person(10), stage(100)], ['Yes', 'Checked In'], 'came late after all: checked in, and the piece moves on from No Show')
+  await press([10], false, { blockId: 'ns' }); await press([10], true, { blockId: 'ns', which: 'second' }); const u = await press([10], false, { blockId: 'ns', which: 'second' }); assert.equal(u.status, 200)
+  assert.deepEqual([person(10), stage(100)], ['No', 'In System']); assert.match(readFileSync(join(dir, 'audit.log'), 'utf8'), /Undo: No show/)
+  assert.equal((await press([10], true, { which: 'second' })).status, 404, 'no second button on this list'); assert.equal((await press([20], true, { blockId: 'ns', which: 'second', parent: 2 })).status, 409, 'a day still to come')
+  // someone else checked this person in while the question was on screen: their check-in stays; and an old Undo does nothing to it
+  db = fresh(); await press([10], true, { blockId: 'ns' })
+  assert.equal((await press([10], true, { blockId: 'ns', which: 'second' })).status, 409); assert.deepEqual([person(10), stage(100)], ['Yes', 'Checked In'])
+  assert.equal((await press([10], false, { blockId: 'ns', which: 'second' })).status, 409); assert.deepEqual([person(10), stage(100)], ['Yes', 'Checked In'])
 })

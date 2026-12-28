@@ -332,10 +332,10 @@ export async function saveTimes(appId: number, block: Block, days?: TimesChange[
   return call('/api/times', { method: 'POST', body: JSON.stringify({ appId, blockId: block.id, ...(days ? { days } : { rebuild: true }) }) })
 }
 
-/** Presses (or takes back) the button of a related list on some of its rows. The server decides what is written; it answers with the rows as they are now. */
-export async function runListAction(appId: number, at: { blockId: string; sourceId?: string }, itemId: string, act: RelatedAction, on: boolean, rows: { tableId: string; key: unknown; parentKey: unknown }[]): Promise<{ rows: { tableId: string; key: unknown; row: NcRecord }[]; notes?: string[] }> {
+/** Presses (or takes back) the button of a related list on some of its rows (`second`: its smaller second button). The server decides what is written; it answers with the rows as they are now. */
+export async function runListAction(appId: number, at: { blockId: string; sourceId?: string }, itemId: string, act: RelatedAction, on: boolean, rows: { tableId: string; key: unknown; parentKey: unknown }[], second = false): Promise<{ rows: { tableId: string; key: unknown; row: NcRecord }[]; notes?: string[] }> {
   if (DEMO) return { rows: rows.flatMap((x) => { const r = (demoRows[x.tableId] ?? []).find((y) => y.Id === x.key); return r ? [{ tableId: x.tableId, key: x.key, row: { ...Object.assign(r, on ? act.set : act.undo) } }] : [] }) }
-  return call('/api/related/action', { method: 'POST', body: JSON.stringify({ appId, blockId: at.blockId, ...(at.sourceId ? { sourceId: at.sourceId } : {}), itemId, on, rows }) })
+  return call('/api/related/action', { method: 'POST', body: JSON.stringify({ appId, blockId: at.blockId, ...(at.sourceId ? { sourceId: at.sourceId } : {}), itemId, on, rows, ...(second ? { which: 'second' } : {}) }) })
 }
 
 /** A changed record. `undo` is there when the change can be taken back for a short while (ordinary values; not pictures, links, or anything a workflow has already acted on). */

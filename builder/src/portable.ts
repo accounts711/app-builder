@@ -155,8 +155,7 @@ export function rewriteRefs(layout: AppLayout, rw: Rewriter): AppLayout {
         const n = rw.table!(conn, hop.tableId); if (n === undefined) delete hop.tableId; else hop.tableId = n
       }
       // the saved layout its rows open on top shows the same tables' records: it takes this connection
-      const a = it.related.action   // the second table a list's button changes
-      if (isObj(a) && isObj(a.alsoUpdate) && typeof a.alsoUpdate.tableId === 'string') { const n = rw.table!(conn, a.alsoUpdate.tableId); if (n === undefined) delete a.alsoUpdate.tableId; else a.alsoUpdate.tableId = n }
+      for (const a of [it.related.action, it.related.second]) if (isObj(a) && isObj(a.alsoUpdate) && typeof a.alsoUpdate.tableId === 'string') { const n = rw.table!(conn, a.alsoUpdate.tableId); if (n === undefined) delete a.alsoUpdate.tableId; else a.alsoUpdate.tableId = n }   // the second table a list's button changes
       const rv = it.related.recordViewId
       if (typeof rv === 'string' && viewIds.has(rv) && !viewConn.has(rv)) viewConn.set(rv, conn)
     })
