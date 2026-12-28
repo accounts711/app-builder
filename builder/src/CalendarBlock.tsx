@@ -15,6 +15,7 @@ import { heightOf } from './height-core'
 import { cellText, showText } from './data'
 import { ActionCtx, canEditBlock, EditCtx, makeEditApi, sourceAsBlock } from './editing'
 import { startLive } from './live'
+import { LiveScopeCtx } from './page-ctx'
 import { ymd } from './filter-core'
 import { isDateColumn } from './timeline-core'
 import { getColumns, getPage, getSignature } from './nocodb'
@@ -176,11 +177,12 @@ export function CalendarBlock({ block, popupViews }: { block: Block; popupViews:
     [keyAll, winKey, loadOne])
 
   // Live updates: the server tells us when a table changes (or we check every `refreshSec` seconds); only that table is reloaded.
+  const liveScope = useContext(LiveScopeCtx)   // (nothing is read while the page is kept in the background)
   useEffect(() => startLive(
     sources.filter((s) => s.tableId).map((s) => ({
       id: s.id, tableId: s.tableId!, conn: s.connectionId, reload: () => { void loadOne(s) },
       signature: () => getSignature(s.tableId!, { viewId: s.viewId, filters: s.filters, conn: s.connectionId }),
-    })), sec),
+    })), sec, liveScope),
     // eslint-disable-next-line react-hooks/exhaustive-deps
     [keyAll, sec, loadOne])
 
@@ -203,7 +205,7 @@ export function CalendarBlock({ block, popupViews }: { block: Block; popupViews:
     withMain.map((s) => ({
       id: `${s.id}~main`, tableId: s.linked!.tableId!, conn: s.connectionId, reload: () => loadMain(s),
       signature: async () => JSON.stringify(await readMain(s)), // people need not be able to read that table themselves
-    })), sec),
+    })), sec, liveScope),
     // eslint-disable-next-line react-hooks/exhaustive-deps
     [mainAll, sec, appId])
   /** The main record's ticked fields for an entry, as text. */

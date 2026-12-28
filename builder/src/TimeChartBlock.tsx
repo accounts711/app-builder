@@ -10,6 +10,7 @@ import { memo, useCallback, useContext, useEffect, useLayoutEffect, useMemo, use
 import type { FocusEvent as ReactFocusEvent, KeyboardEvent as ReactKeyboardEvent, MouseEvent as ReactMouseEvent, ReactNode, RefObject } from 'react'
 import './css/charts.css'
 import { startLive } from './live'
+import { LiveScopeCtx } from './page-ctx'
 import { axisText, allowedView, buildChart, cleanFieldMap, lineFilter, parseYMD, darkColor, drawnCmps, fitPeriod, fmtVal, gapAreas, goodWhenOf, isDiff, ownScales, RANGE_OPTIONS, ymd, niceTicks, pairScales, periodOptions, pointLabel, rangeOf, tcConfig, tooltipOf, unitFor, withScopeDate, yMaxFor, yMinFor } from './timechart-core'
 import type { ChartModel, FieldMap, TcCompareStyle, TcFull, TcLine, TcPeriod, TcCompare, TcOrder, TcRange, TimeChartConfig, ViewerState } from './timechart-core'
 import { ChartsCtx, FieldMapCtx } from './timechart-ctx'
@@ -541,6 +542,7 @@ export function TimeChartBlock({ block, fieldMap: fmProp, editor }: { block: Blo
 
   // ----- live updates: the server says when a table changed; that table is read again, at most once every 20 s -----
   const bs = block.config.refreshSec
+  const liveScope = useContext(LiveScopeCtx)   // (nothing is read while the page is kept in the background)
   const sec = cfg.refreshSec ?? (bs === 0 || (typeof bs === 'number' && bs >= 10) ? bs : undefined)   // never many checks a second
   useEffect(() => {
     const reload = (id: string) => {
@@ -550,7 +552,7 @@ export function TimeChartBlock({ block, fieldMap: fmProp, editor }: { block: Blo
       if (wait <= 0) run(); else liveTimers.current[id] = setTimeout(run, wait)
     }
     const items = specs.filter((s): s is TcSourceSpec => !!s).map((sp) => ({ id: sp.id, tableId: sp.tableId, conn: sp.conn, reload: () => reload(sp.id), signature: () => sourceSignature(sp) }))
-    return startLive(items, sec)
+    return startLive(items, sec, liveScope)
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [keyAll, sec, loadOne])
 

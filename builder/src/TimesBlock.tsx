@@ -9,7 +9,7 @@ import { EditCtx } from './editing'
 import { startLive } from './live'
 import { notify } from './n8n'
 import { getAllRecords, getColumns, getSignature } from './nocodb'
-import { PrintCtx } from './page-ctx'
+import { LiveScopeCtx, PrintCtx } from './page-ctx'
 import { blockedOf, byTime, dayState, patternOf, sameTimes, timeKey, weekdayOf } from './times-core'
 import type { DayState, TimesDay } from './times-core'
 import type { Block, TimesConfig } from './types'
@@ -54,9 +54,10 @@ export function TimesBlock({ block, editor }: { block: Block; editor?: boolean }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [setup, can])
   useEffect(() => { setData(undefined); void load(); return () => { run.current++ } }, [load])
+  const liveScope = useContext(LiveScopeCtx)   // (nothing is read while the page is kept in the background)
   useEffect(() => {
     if (!can) return
-    return startLive([{ t: w.tableId!, c: w.connectionId }, { t: b.tableId!, c: b.connectionId }].map((x) => ({ id: `${block.id}~${x.t}`, tableId: x.t, conn: x.c, reload: () => void load(), signature: () => getSignature(x.t, { conn: x.c }) })), block.config.refreshSec)
+    return startLive([{ t: w.tableId!, c: w.connectionId }, { t: b.tableId!, c: b.connectionId }].map((x) => ({ id: `${block.id}~${x.t}`, tableId: x.t, conn: x.c, reload: () => void load(), signature: () => getSignature(x.t, { conn: x.c }) })), block.config.refreshSec, liveScope)
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [can, setup, load, block.config.refreshSec])
   // closing the tab with changes that were not saved asks first

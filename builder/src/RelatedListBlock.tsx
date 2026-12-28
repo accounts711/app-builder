@@ -11,7 +11,7 @@ import type { ListSays } from './list-totals'
 import { startLive } from './live'
 import { needleOf, pageHit } from './lookup-core'
 import { getColumns, getLinked, getSignature } from './nocodb'
-import { PageSearchCtx, PrintCtx } from './page-ctx'
+import { LiveScopeCtx, PageSearchCtx, PrintCtx } from './page-ctx'
 import { cleanPaths, finishRows, loadRelated } from './related-core'
 import type { RelatedRow } from './related-core'
 import { patched, RelatedEditCtx, RelatedTable, StackedRecord } from './RelatedRecords'
@@ -58,9 +58,10 @@ export function RelatedListBlock({ block, rows, columns, loading, editor, allowe
   // read again when a table on the way changes; what is open and typed stays
   const tables = r ? [...new Set(cleanPaths(r).flatMap((p) => p.map((h) => h.tableId)).filter((t): t is string => !!t))] : []
   const again = useRef(0)
+  const liveScope = useContext(LiveScopeCtx)   // (nothing is read while the page is kept in the background)
   useEffect(() => {
     const soon = () => { window.clearTimeout(again.current); again.current = window.setTimeout(() => void load(), 400) }   // several tables often change together
-    const stop = startLive(tables.map((t) => ({ id: `${block.id}~${t}`, tableId: t, conn, reload: soon, signature: () => getSignature(t, { conn }) })), c.refreshSec)
+    const stop = startLive(tables.map((t) => ({ id: `${block.id}~${t}`, tableId: t, conn, reload: soon, signature: () => getSignature(t, { conn }) })), c.refreshSec, liveScope)
     return () => { window.clearTimeout(again.current); stop() }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [tables.join('|'), conn, c.refreshSec, load])

@@ -46,7 +46,7 @@ import { headingFields, headingText } from './heading-core'
 import { sayTotals, useTotals } from './list-totals'
 import { HiddenToggle, PasteBox, PasteResult } from './ListTools'
 import { cardFields } from './card-core'
-import { PageSearchCtx } from './page-ctx'
+import { LiveScopeCtx, PageSearchCtx } from './page-ctx'
 import { finishRows } from './related-core'
 import { NavCtx } from './navctx'
 import { EVERY_FIELD, gridFields, gridFieldsKey, isSlim, markSlim, waitingRow, wholeRow } from './grid-fields'
@@ -411,12 +411,14 @@ function KnownLiveBlock({ block, pageName, popupViews, edit, onRows, getRows, se
   }, [laneKey, synced])
 
   // Live updates: the server tells us when the table changes (or we check every `refreshSec` seconds when the block asks for that).
+  // Nothing is read while the page is kept in the background; a change made meanwhile is read when it is shown again.
+  const liveScope = useContext(LiveScopeCtx)
   useEffect(() => {
     if (!block.tableId || block.type === 'form') return
     return startLive([{
       id: block.id, tableId: block.tableId, conn: block.connectionId, reload: load,
       signature: () => getSignature(block.tableId!, { viewId: block.viewId, filters: (days && widerFilters(filters ?? [], days)) ?? filters, conn: block.connectionId }),
-    }], sec)
+    }], sec, liveScope)
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [qkey, sec, load])
 

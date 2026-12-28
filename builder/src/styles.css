@@ -647,6 +647,8 @@ button.linkish:hover code { color: var(--accent); }
 .ss-fig .frow input, .ss-fig .frow select { width: 100%; min-width: 0; }
 
 /* ---------- Portal pages ---------- */
+/* a page kept open in the background (see AppFrame): out of sight, also on paper */
+.view-canvas[hidden], .portal-canvas[hidden] { display: none !important; }
 .portal-canvas { flex: 1; min-height: 0; display: flex; padding: 0; }
 .portal-frame { flex: 1; width: 100%; min-height: 70vh; border: 0; background: #fff; border-radius: 0; }
 .designer .portal-canvas { padding: 0 16px 16px; }

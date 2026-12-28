@@ -1,6 +1,7 @@
 // Reading the rows of figures (super sums, their small line, summaries): each figure's own question, asked again only when it
 // changes, kept up to date live, and never answered by an older reply that arrives late.
-import { useCallback, useEffect, useRef, useState } from 'react'
+import { useCallback, useContext, useEffect, useRef, useState } from 'react'
+import { LiveScopeCtx } from './page-ctx'
 import { rowsOfDays, widerFilters, type ScopeDays } from './datescope-core'
 import { startLive } from './live'
 import { getRecords, getSignature } from './nocodb'
@@ -49,11 +50,12 @@ export function useFigureRows(reads: FigureRead[], sec: number | undefined): Fig
     [keyAll, loadOne])
 
   // Live updates: the server tells us when a table changes (or we check every `refreshSec` seconds); only that table is read again.
+  const liveScope = useContext(LiveScopeCtx)   // (nothing is read while the page is kept in the background)
   useEffect(() => startLive(
     reads.map((r) => ({
       id: r.id, tableId: r.fig.tableId!, conn: r.fig.connectionId, reload: () => { void loadOne(r) },
       signature: () => getSignature(r.fig.tableId!, { viewId: r.fig.viewId, filters: (r.days && widerFilters(r.fig.filters ?? [], r.days)) ?? r.fig.filters, where: r.fig.where, conn: r.fig.connectionId }),
-    })), sec),
+    })), sec, liveScope),
     // eslint-disable-next-line react-hooks/exhaustive-deps
     [keyAll, sec, loadOne])
   return data

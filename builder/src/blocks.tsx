@@ -55,7 +55,7 @@ export function tileText(v: number, t?: TileConfig, sign?: string): string {
 
 /** Brings an element of the page into view, once it is there (a page just opened takes a moment to draw). */
 function showBlock(id: string, tries = 20) {
-  const el = document.querySelector(`.view-canvas [data-block="${CSS.escape(id)}"]`)
+  const el = document.querySelector(`.view-canvas:not([hidden]) [data-block="${CSS.escape(id)}"]`)
   if (el) el.scrollIntoView({ block: 'start', behavior: matchMedia('(prefers-reduced-motion: reduce)').matches ? 'auto' : 'smooth' })
   else if (tries > 0) window.setTimeout(() => showBlock(id, tries - 1), 100)
 }

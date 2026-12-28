@@ -84,19 +84,47 @@ function subscribe(key: string, cb: () => void): () => void {
   }
 }
 
+// ---------- pages kept in the background ----------
+/**
+ * The page an element is on. The finished app keeps pages someone has visited open in the background (see AppFrame), so going
+ * back to one shows it at once. While its page is not on screen an element reads nothing: a change is noted, and read once
+ * the page is shown again, just as a hidden browser tab does.
+ */
+export interface LiveScope {
+  asleep: () => boolean
+  /** Called when the page is shown again. Returns the function that stops listening. */
+  onWake: (f: () => void) => () => void
+}
+/** Every element outside a kept page (the builder, Preview, popups): always on screen. */
+export const AWAKE: LiveScope = { asleep: () => false, onWake: () => () => {} }
+export function createLiveScope(): LiveScope & { set: (asleep: boolean) => void } {
+  let asleep = false
+  const wakers = new Set<() => void>()
+  return {
+    asleep: () => asleep,
+    onWake(f) { wakers.add(f); return () => { wakers.delete(f) } },
+    set(a) {
+      if (a === asleep) return
+      asleep = a
+      if (!a) [...wakers].forEach((f) => f())
+    },
+  }
+}
+
 // ---------- per block ----------
 /**
  * Keeps the items up to date. `sec` undefined = follow the connection (push, with checks as a safety net); a number = check that
- * often (0 = never). Returns the function that stops it. Hidden tabs do nothing and catch up when shown again.
+ * often (0 = never). Returns the function that stops it. Hidden tabs, and pages kept in the background (`scope`), do nothing
+ * and catch up when shown again.
  */
-export function startLive(items: LiveItem[], sec: number | undefined): () => void {
+export function startLive(items: LiveItem[], sec: number | undefined, scope: LiveScope = AWAKE): () => void {
   if (!items.length) return () => {}
   const last = new Map<string, string>()
   const dirty = new Set<string>()
   const timers = new Set<ReturnType<typeof setTimeout>>()
   let stopped = false
 
-  const reload = (it: LiveItem) => { if (stopped || paused) return; if (document.hidden) { dirty.add(it.id); return } it.reload() }
+  const reload = (it: LiveItem) => { if (stopped || paused) return; if (document.hidden || scope.asleep()) { dirty.add(it.id); return } it.reload() }
   const pending = new Map<string, ReturnType<typeof setTimeout>>()
   const pushed = (it: LiveItem) => {
     if (pending.has(it.id)) return
@@ -105,7 +133,7 @@ export function startLive(items: LiveItem[], sec: number | undefined): () => voi
   }
   let running = false                     // a slow check is never overlapped by the next one
   const check = async () => {
-    if (document.hidden || stopped || paused || running) return
+    if (document.hidden || scope.asleep() || stopped || paused || running) return
     running = true
     try {
       await Promise.all(items.map(async (it) => {
@@ -120,7 +148,8 @@ export function startLive(items: LiveItem[], sec: number | undefined): () => voi
   }
 
   const unsubs: (() => void)[] = []
-  const refresh = () => { if (!stopped) items.forEach((it) => it.reload()) } // woken after a pause: read it all again
+  // woken after a pause: read it all again (an element on a page in the background reads when its page is shown)
+  const refresh = () => { if (!stopped) items.forEach((it) => { if (scope.asleep()) dirty.add(it.id); else it.reload() }) }
   refreshers.add(refresh)
   let poll: ReturnType<typeof setInterval> | undefined
   const setPoll = () => {
@@ -136,11 +165,12 @@ export function startLive(items: LiveItem[], sec: number | undefined): () => voi
   setPoll()
 
   const vis = () => {
-    if (document.hidden) return
+    if (document.hidden || scope.asleep() || stopped) return
     for (const it of items) if (dirty.delete(it.id)) it.reload()
     void check()
   }
   document.addEventListener('visibilitychange', vis)
+  const unwake = scope.onWake(vis)   // its page is shown again: what changed meanwhile is read, and the table checked once
 
   return () => {
     stopped = true
@@ -150,5 +180,6 @@ export function startLive(items: LiveItem[], sec: number | undefined): () => voi
     stateListeners.delete(setPoll)
     unsubs.forEach((u) => u())
     document.removeEventListener('visibilitychange', vis)
+    unwake()
   }
 }

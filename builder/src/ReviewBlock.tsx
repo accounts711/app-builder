@@ -6,6 +6,7 @@ import { ConnContext, firstImage } from './attachments'
 import { ActionCtx, canEditBlock, EditCtx, makeEditApi, sourceAsBlock } from './editing'
 import type { EditApi } from './editing'
 import { startLive } from './live'
+import { LiveScopeCtx } from './page-ctx'
 import { getColumns, getPage, getSignature } from './nocodb'
 import { barNode, searchNode } from './bar-where'
 import { textHas } from './search-core'
@@ -161,11 +162,12 @@ export function ReviewBlock({ block, popupViews }: { block: Block; popupViews: P
     [keyAll, askKey, barKey, more, loadOne])
 
   // Live updates: the server tells us when a table changes (or we check every `refreshSec` seconds); only that table is reloaded.
+  const liveScope = useContext(LiveScopeCtx)   // (nothing is read while the page is kept in the background)
   useEffect(() => startLive(
     sources.filter((s) => s.tableId).map((s) => ({
       id: s.id, tableId: s.tableId!, conn: s.connectionId, reload: () => { void loadOne(s) },
       signature: () => getSignature(s.tableId!, { viewId: s.viewId, filters: s.filters, conn: s.connectionId }),
-    })), sec),
+    })), sec, liveScope),
     // eslint-disable-next-line react-hooks/exhaustive-deps
     [keyAll, sec, loadOne])
 
