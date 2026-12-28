@@ -81,6 +81,10 @@ button.rec-side-empty.add:hover { border-color: var(--accent); color: var(--acce
 
 /* A wide popup (record layout "Popup width: Wide"), for related records tables */
 .modal:has(> .rec-wide), .modal:has(> .rec-body.side.rec-wide) { width: min(760px, 94vw); }
+/* A record's popup runs the full height of the screen, whatever its width */
+.modal-bg > .modal.modal { height: 100vh; height: 100dvh; max-height: none; border-radius: 0; overscroll-behavior: contain; }
+/* its header sticks to the very top edge (measured from inside the popup's 16px padding), clear of the first field */
+.modal > .rec-head { top: -16px; }
 /* A popup opened on top of another one (a related record or a linked record's chip) */
 .modal-bg.stacked { z-index: 11; background: rgba(0, 0, 0, .25); }
 

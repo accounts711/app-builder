@@ -9,7 +9,8 @@
 .touch .frame .rec-sheet .sheet-x, .touch .frame .drill-sheet .sheet-x, .touch .frame .hist-sheet .sheet-x { font-size: 18px; }
 .touch .frame .rec-steps button:disabled { opacity: .35; }
 .touch .frame .rec-steps small { color: var(--mute); font-size: 16px; white-space: nowrap; margin-left: 2px; }
-.touch.upright .frame .rec-sheet.steps { height: min(90vh, 90dvh); }   /* the same height for every record, so the arrows stay under the thumb */
+/* upright too, a record fills the screen from top to bottom (every record the same, so the arrows stay under the thumb) */
+.touch.upright .frame .sheet.panel.rec-sheet { height: 100%; max-height: none; border-radius: 0; padding-top: env(safe-area-inset-top); }
 .touch .frame .sheet.stacked { box-shadow: -12px 0 44px rgba(16, 24, 40, .34); }
 .touch:not(.upright) .frame .sheet.stacked { width: min(var(--sheet-w, 480px) - 24px, 92vw); }   /* a little of the one underneath stays in sight */
 .touch .frame .rec-sheet-in { min-width: 0; }
