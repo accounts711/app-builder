@@ -1,3 +1,4 @@
+import { Loading } from './Loading'
 import { useEffect, useRef, useState } from 'react'
 import type { FormEvent, KeyboardEvent as ReactKeyboardEvent } from 'react'
 import { copyApps, createUser, DEFAULT_SECURITY, deleteConnection, deleteUser, getSecurity, getStorage, isDb, listConnections, listUsers, loadApps, makeDefaultConnection, saveConnection, saveSecurity, setStorage, testConnection, testNocoHistory, updateUser } from './api'
@@ -665,7 +666,7 @@ function People({ me, google, superEmail, mayChange = true }: { me?: string; goo
           </div>
         </div>
       )}
-      {!users && !err && <p className="hint">Loading…</p>}
+      {!users && !err && <Loading>Loading…</Loading>}
       {users && users.length === 0 && (
         <div className="pp-empty">
           <div className="pp-empty-icon" aria-hidden="true">👥</div>
@@ -740,7 +741,7 @@ function Security({ session }: { session?: Session }) {
   useEffect(() => { void load() }, [])
   useEffect(() => { if (!note) return; const t = setTimeout(() => setNote(''), 5000); return () => clearTimeout(t) }, [note]) // "Saved" fades after a moment
 
-  if (!info || !d) return err ? <div className="probe bad" role="alert">✗ {err}</div> : <p className="hint">Loading…</p>
+  if (!info || !d) return err ? <div className="probe bad" role="alert">✗ {err}</div> : <Loading>Loading…</Loading>
   const set = (p: Partial<SecuritySettings>) => { setD({ ...d, ...p }); setNote('') }
   const setNet = (id: string, p: Partial<StudioNetwork>) => set({ networks: d.networks.map((n) => (n.id === id ? { ...n, ...p } : n)) })
   const dirty = JSON.stringify(d) !== JSON.stringify(info.settings)
@@ -923,7 +924,7 @@ export function Settings({ session }: { session?: Session }) {
               <p className="hint">Connect the apps your interfaces use. Details are saved on the server (tokens and passwords are encrypted and never shown again), so nothing secret reaches the browser.</p>
               {DEMO && <div className="banner">Demo mode: connections are not used here. Open the app without <code>?demo</code> to manage real ones.</div>}
               {err && <div className="banner bad">{err}</div>}
-              {!DEMO && !list && !err && <p className="hint">Loading…</p>}
+              {!DEMO && !list && !err && <Loading>Loading…</Loading>}
               {list && (
                 <>
                   <Section title="Databases" kind="database" list={list} onChanged={load} onEdit={(c) => setForm({ conn: c, type: c.type })}
@@ -940,7 +941,7 @@ export function Settings({ session }: { session?: Session }) {
               )}
             </>
           )}
-          {tab === 'storage' && (DEMO ? demoNote('saved apps stay in this browser and the server is') : err ? <div className="banner bad">{err}</div> : list ? <Storage list={list} /> : <p className="hint">Loading…</p>)}
+          {tab === 'storage' && (DEMO ? demoNote('saved apps stay in this browser and the server is') : err ? <div className="banner bad">{err}</div> : list ? <Storage list={list} /> : <Loading>Loading…</Loading>)}
           {tab === 'people' && (DEMO ? demoNote('people are') : <People me={session?.account?.kind === 'user' ? session.user : undefined} google={!!session?.google?.on} superEmail={session?.google?.superAdmin ? session.google.email : undefined} mayChange={!session?.google?.on || !!session.google.superAdmin} />)}
           {tab === 'security' && (DEMO ? demoNote('sign-in and security settings are') : <Security session={session} />)}
           {tab === 'activity' && (DEMO ? demoNote('the activity log is') : <ActivityLog />)}

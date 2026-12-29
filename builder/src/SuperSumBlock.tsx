@@ -1,3 +1,4 @@
+import { Grey, Loading } from './Loading'
 import { useContext, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
 import type { KeyboardEvent } from 'react'
 import { scopeSel } from './daterange-core'
@@ -166,7 +167,7 @@ export function SuperSumBlock({ block, hints }: { block: Block; hints?: boolean 
   const head = (
     <>
       <div className="stat">
-        {mixed ? <div className="ss-warn" role="status">⚠ {mixed}</div> : <div className="stat-v" style={color ? { color } : undefined}>{status && <StatusDot color={status.color} />}{text}</div>}
+        {mixed ? <div className="ss-warn" role="status">⚠ {mixed}</div> : waiting ? <span className="stat-skel" role="img" aria-label="Loading" /> : <div className="stat-v" style={color ? { color } : undefined}>{status && <StatusDot color={status.color} />}{text}</div>}
         {status && <StatusText text={status.text} />}
         {cfg.caption && <div className="stat-l">{cfg.caption}</div>}
       </div>
@@ -179,7 +180,7 @@ export function SuperSumBlock({ block, hints }: { block: Block; hints?: boolean 
     <div ref={tile} className={'ss' + (updating && !waiting ? ' dr-updating' : '') + (press && !parts ? ' go' : '')} aria-busy={updating || undefined} {...(parts ? {} : pressed)}>
       {/* (with lines that can be clicked themselves, only the number is the button) */}
       {parts ? <div className={'ss-head' + (press ? ' go' : '')} {...pressed}>{head}</div> : head}
-      {sel && dates && <div className="dr-note">{updating ? 'Updating…' : dates}</div>}
+      {sel && dates && <div className="dr-note">{updating ? <Loading inline>Updating…</Loading> : dates}</div>}
       {parts && split && <Breakdown split={parts} max={split.max} label={`By ${noun}`} busy={updating || !!(plan && !oldReady)} onLine={onLine} />}
       {hints && parts?.problem && <div className="dr-note warn">{parts.problem}</div>}
       {hints && sel && bare && <div className="dr-note warn">The figure “{bare.label || bare.name}” reads every date: pick its date field under Dates in the settings.</div>}
@@ -211,7 +212,7 @@ export function SuperSumBlock({ block, hints }: { block: Block; hints?: boolean 
               return (
                 <li key={f.id}>
                   <span>{f.label || f.name}</span>
-                  <b>{r ? (Number.isFinite(r.value) ? r.value.toLocaleString(undefined, { maximumFractionDigits: 2 }) : '—') : '…'}</b>
+                  <b>{r ? (Number.isFinite(r.value) ? r.value.toLocaleString(undefined, { maximumFractionDigits: 2 }) : '—') : <Grey w={32} />}</b>
                   {r && <small>{r.rows.toLocaleString()} row{r.rows === 1 ? '' : 's'}</small>}
                 </li>
               )
@@ -225,7 +226,7 @@ export function SuperSumBlock({ block, hints }: { block: Block; hints?: boolean 
 
 /** The change under the number: "▲ 12% on the week before". Screen readers get the same as a sentence, without the arrow. */
 function Change({ outcome, plan, busy }: { outcome: DeltaOutcome; plan: DeltaPlan; busy: boolean }) {
-  if (busy) return <div className="ss-delta" aria-hidden="true">…</div>
+  if (busy) return <div className="ss-delta" aria-hidden="true"><Grey w={72} /></div>
   if (!outcome) return null
   if ('note' in outcome) return <div className="ss-delta">{outcome.note}</div>
   if (!plan.windows) return null

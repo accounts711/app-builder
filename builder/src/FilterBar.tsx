@@ -96,7 +96,7 @@ export function CondValue({ kind, op, value, values, options, onChange }: {
     case 'text': return <input placeholder="value" value={value ?? ''} onChange={(e) => onChange({ value: e.target.value })} />
     case 'number': return <input type="number" placeholder="0" value={value ?? ''} onChange={(e) => onChange({ value: e.target.value })} />
     case 'date': return <DateValueInput value={value} onChange={(v) => onChange({ value: v })} />
-    case 'preset': return <WithinInput value={barPeriod(value)} hide={['next_week']} onChange={(v) => onChange({ value: v })} />
+    case 'preset': return <WithinInput value={barPeriod(value)} hide={['next_week']} spans onChange={(v) => onChange({ value: v })} />
     case 'one':
       return options.length
         ? (

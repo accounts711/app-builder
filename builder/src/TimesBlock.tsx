@@ -1,6 +1,7 @@
 // Available times: a month calendar of a weekly pattern, where staff take single times or whole days out of it. Changes wait until
 // Save. The server (server/index.mjs saveTimes) decides which rows that writes, and then calls the workflow that rebuilds the
 // website's own copy of the times.
+import { Skeleton } from './Loading'
 import { useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react'
 import { allows } from './access-core'
 import { saveTimes } from './api'
@@ -80,7 +81,7 @@ export function TimesBlock({ block, editor }: { block: Block; editor?: boolean }
   const move = (n: number) => { const d = local(month + '-01'); d.setMonth(d.getMonth() + n); setMonth(iso(d).slice(0, 7)) }
 
   if (!can) return <div className="empty">{editor ? 'Choose the table of weekly times and the table of blocked times in the settings →' : 'This is not set up yet.'}</div>
-  if (!data) return err ? <div className="empty err" role="alert">The times could not be read. {err} <button type="button" onClick={() => void load()}>Try again</button></div> : <p className="hint" role="status">Loading the times…</p>
+  if (!data) return err ? <div className="empty err" role="alert">The times could not be read. {err} <button type="button" onClick={() => void load()}>Try again</button></div> : <Skeleton kind="list" say="Loading the times…" />
 
   /** Changes some days at once. A day put back to how it was is no change. */
   const edit = (list: string[], f: (day: string, was: { times: string[]; reason: string }) => { times: string[]; reason: string }) => {

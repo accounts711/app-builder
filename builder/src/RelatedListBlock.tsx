@@ -1,6 +1,7 @@
 // A related list on a page: parent rows (today's sessions), each opening to the rows linked to it (who is coming). The parents
 // are read like any other list's rows (LiveBlock); the linked rows are read here, for every parent, so counts and the page's
 // search know them before anything is opened.
+import { Loading, Skeleton, Spinner } from './Loading'
 import { useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react'
 import { ConnContext } from './attachments'
 import { cellText, showText } from './data'
@@ -111,7 +112,7 @@ export function RelatedListBlock({ block, rows, columns, loading, editor, allowe
 
   if (!r || !cleanPaths(r).length) return <div className="empty">Choose the link fields to follow under “Rows under each one” in the settings →</div>
   if (!r.fields?.length && !r.people?.title) return <div className="empty">Choose the columns to show under “Rows under each one” in the settings →</div>
-  if (loading && !rows.length) return <p className="hint" role="status">Loading…</p>
+  if (loading && !rows.length) return <Skeleton kind="list" />
   if (!rows.length) return <div className="empty">{c.emptyState?.trim() || 'Nothing here.'}</div>
 
   const split = !!c.headLead?.trim()
@@ -135,10 +136,10 @@ export function RelatedListBlock({ block, rows, columns, loading, editor, allowe
   return (
     <RelatedEditCtx.Provider value={{ blockId: block.id, allowed: allowed && !editor }}>
       <div className="rl">
-        {search && !cards.length && <div className="empty" role="status">{reading ? 'Looking…' : 'Nothing here matches the search.'}</div>}
+        {search && !cards.length && <div className="empty" role="status">{reading ? <Loading inline>Looking…</Loading> : 'Nothing here matches the search.'}</div>}
         {cards.map(({ p, list, line, hit }) => {
           const on = isOpen(p.id, hit), bad = !!list.err || list.problems.length > 0
-          const known = !list.loading && !bad, count = hit ? list.total : list.counted ?? list.total, n = list.loading ? '…' : bad ? '?' : count.toLocaleString()
+          const known = !list.loading && !bad, count = hit ? list.total : list.counted ?? list.total, n = list.loading ? <Spinner /> : bad ? '?' : count.toLocaleString()
           const room = c.placesField && !hit ? Number(p.rows.map((x) => x[c.placesField!]).find((v) => Number(v) > 0) ?? 0) : 0
           const own = numbersOf(p), said = known && !hit && r.action && own.count > 0 ? (r.action.progress?.trim() || '{done} of {count} done').replace(/\{done\}/g, own.done.toLocaleString()).replace(/\{count\}/g, own.count.toLocaleString()).replace(/\{left\}/g, (own.count - own.done).toLocaleString()) : ''
           return (

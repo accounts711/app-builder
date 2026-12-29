@@ -1,3 +1,4 @@
+import { Loading } from './Loading'
 import { useContext, useEffect, useMemo, useRef, useState } from 'react'
 import { ConnContext } from './attachments'
 import { scopeSel } from './daterange-core'
@@ -73,7 +74,7 @@ export function HeatCalendarBlock({ block, editor }: { block: Block; editor?: bo
           <button type="button" onClick={() => step(1)} aria-label="Next month">›</button>
         </div>
         <b className="cal-title">{m.toLocaleDateString(undefined, { month: 'long', year: 'numeric' })}</b>
-        {!fresh && <span className="dr-note" role="status">Loading…</span>}
+        {!fresh && <span className="dr-note" role="status"><Loading inline>Loading…</Loading></span>}
       </div>
       {heat?.error ? <div className="ss-warn" role="status">⚠ {heat.error}</div> : (
         <>

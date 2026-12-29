@@ -1,3 +1,4 @@
+import { Loading } from './Loading'
 import { createContext, useContext, useEffect, useId, useRef, useState } from 'react'
 import { getConnections, linkOptions, uploadAttachments } from './api'
 import type { ConnInfo, Role } from './api'
@@ -391,7 +392,7 @@ function TouchLink({ col, value, title, block, sourceId, onDone }: { col: Column
             {!q && row(null, 'Empty')}
             {got?.options.map((o) => row(o.key, o.title || `Record ${o.key}`))}
           </div>
-          <p className="hint" role="status">{err || (!got ? 'Looking…' : !got.options.length ? (q ? 'Nothing matches.' : 'No records to choose from.') : got.more ? 'There are more: type to narrow them down.' : '')}</p>
+          <p className="hint" role="status">{err || (!got ? <Loading inline>Looking…</Loading> : !got.options.length ? (q ? 'Nothing matches.' : 'No records to choose from.') : got.more ? 'There are more: type to narrow them down.' : '')}</p>
         </>
       )}
     </Sheet>

@@ -1,3 +1,4 @@
+import { Skeleton } from './Loading'
 import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import type { SyntheticEvent } from 'react'
 import { createPortal } from 'react-dom'
@@ -66,7 +67,7 @@ export function DrillPanel({ drill: d, at, onClose }: { drill: DrillConfig; at: 
   const stop = (e: SyntheticEvent) => e.stopPropagation()
   const { rows, cols, err } = state, pk = cols?.find((c) => c.pk)?.title, shown = cols ? drillColumns(d, cols) : []
   const num = (c?: ColumnMeta) => !!c && ['Number', 'Decimal', 'Currency', 'Percent', 'Rating'].includes(c.uidt)
-  const list = err ? <p className="err">{err}</p> : !rows || !cols ? <p className="hint" role="status">Loading the rows…</p> : (
+  const list = err ? <p className="err">{err}</p> : !rows || !cols ? <Skeleton kind="table" say="Loading the rows…" /> : (
     <>
       <p className="drill-n" role="status">{drillCount(rows.length, limit, state.total)}{state.title ? ` from ${state.title}` : ''}{at.start !== undefined && d.dateField ? <>, by the date in <b>{d.dateField}</b></> : null}.</p>
       {!rows.length ? <div className="empty">There are no rows for these dates.</div> : (

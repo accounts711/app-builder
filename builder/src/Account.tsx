@@ -1,3 +1,4 @@
+import { Loading } from './Loading'
 import { useEffect, useRef, useState } from 'react'
 import type { FormEvent, ReactNode } from 'react'
 import { addMyPasskey, getMe, myPasskeyOptions, setMyGooglePin, PERSON_ROLE_LABELS, removeMyPasskey, renameMyPasskey, ROLE_LABELS, setMyPassword, setMyPin, updateMe } from './api'
@@ -76,7 +77,7 @@ export function Account({ session, onChanged, onSignOut }: { session: Session; o
         ) : err && !me ? (
           <div className="banner bad">{err}</div>
         ) : !me ? (
-          <p className="hint">Loading…</p>
+          <Loading>Loading…</Loading>
         ) : (
           <>
             <Profile me={me} onSaved={changed} />

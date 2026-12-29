@@ -1,3 +1,4 @@
+import { Loading, Skeleton, Spinner } from './Loading'
 import { Fragment, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react'
 import type { ContextType, CSSProperties, MouseEvent as ReactMouseEvent } from 'react'
 import { ActionBtn } from './Actions'
@@ -39,6 +40,8 @@ const NO_FINDS: { key: string; by: Record<string, Found> } = { key: '', by: {} }
 /** The most entries of one table read for the weeks on screen. */
 const WINDOW_ROWS = 5000
 
+/** The days that show a grey entry while the real ones are read. */
+const greyDay = (d: Date) => (d.getDate() * 7 + d.getMonth()) % 5 < 2
 const usable = (s: CalSource) => !!(s.tableId && s.startField)
 /** Entries that point at a main record, with at least one of its fields chosen to be shown. */
 const hasMain = (s: CalSource) => !!(s.linked?.linkField && s.linked.tableId && s.linked.fields?.length)
@@ -325,6 +328,7 @@ export function CalendarBlock({ block, popupViews }: { block: Block; popupViews:
     const first = Math.min(...rows.map((r) => readDateValue(r[s.startField!])).filter((t) => !Number.isNaN(t)))
     return Number.isFinite(first) && first > +range.from ? [`Only the newest ${rows.length.toLocaleString()} entries of “${s.label}” are loaded, so days before ${new Date(first).toLocaleDateString(undefined, { day: 'numeric', month: 'short', year: 'numeric' })} can look empty.`] : []
   }), [sources, data, hidden, range, cfg])
+  const bare = waiting && !searching && !entries.some((e) => e.firstDay <= range.to && e.lastDay >= range.from)   // no entry to show yet: grey ones on some days
   const byDay = useMemo(() => groupByDay(entries, range.from, range.to), [entries, range])
 
   // the entry picked from the finds comes into view once its day is drawn
@@ -399,6 +403,7 @@ export function CalendarBlock({ block, popupViews }: { block: Block; popupViews:
       <div key={k} className={'cal-day' + (other ? ' other' : '') + (+d === +today ? ' today' : '') + (view === 'week' ? ' tall' + (cfg?.weekText === 'large' ? ' large' : '') : '')}>
         <div className="cal-num">{view === 'week' ? d.toLocaleDateString(undefined, { weekday: 'short', day: 'numeric' }) : d.getDate()}</div>
         {shown.map((e) => chip(e, d))}
+        {bare && greyDay(d) && <i className="sk" style={{ width: `${60 + (d.getDate() * 7) % 38}%` }} aria-hidden="true" />}
         {!expanded && list.length > shown.length && <button className="cal-more" onClick={() => setMoreDay(k)}>+{list.length - shown.length} more</button>}
         {expanded && list.length > maxPerDay && <button className="cal-more" onClick={() => setMoreDay(undefined)}>show less</button>}
       </div>
@@ -429,6 +434,7 @@ export function CalendarBlock({ block, popupViews }: { block: Block; popupViews:
               <button key={k} type="button" className={'tcal-day' + (d.getMonth() !== monthStart.getMonth() ? ' other' : '') + (+d === +today ? ' today' : '') + (on ? ' on' : '')} aria-pressed={on} aria-current={+d === +today ? 'date' : undefined}
                 aria-label={`${d.toLocaleDateString(undefined, { weekday: 'long', day: 'numeric', month: 'long' })}, ${all.length === 0 ? 'nothing' : all.length === 1 ? '1 entry' : `${all.length} entries`}`} onClick={() => setTappedDay(d)}>
                 <b>{d.getDate()}</b>
+                {bare && greyDay(d) && <span className="tcal-dots"><i className="sk" /></span>}
                 {dots.length > 0 && <span className="tcal-dots">{dots.map((e) => <i key={e.key} style={{ background: e.accent }} />)}{more > 0 && <small>+{more}</small>}</span>}
               </button>
             )
@@ -436,7 +442,7 @@ export function CalendarBlock({ block, popupViews }: { block: Block; popupViews:
         </div>
         <section ref={dayList} className="tcal-list" aria-live="polite" aria-label="The day's entries">
           <h3>{sel.toLocaleDateString(undefined, { weekday: 'long', day: 'numeric', month: 'long' })}</h3>
-          {list.length ? list.map(entryRow) : <p>{searching ? 'Nothing that matches on this day.' : 'Nothing on this day.'}</p>}
+          {list.length ? list.map(entryRow) : waiting ? <Skeleton kind="list" say="Loading the entries…" /> : <p>{searching ? 'Nothing that matches on this day.' : 'Nothing on this day.'}</p>}
         </section>
       </div>
     )
@@ -465,7 +471,7 @@ export function CalendarBlock({ block, popupViews }: { block: Block; popupViews:
     const failed = searched.filter((s) => finds.by[s.id]?.err), near = searched.filter((s) => finds.by[s.id]?.near)
     return (
       <section className="cal-hits" aria-label="What was found">
-        <p className="cal-hits-n" role="status">{looking ? (n ? `${n} found so far, looking in other months…` : 'Looking in every month…') : n ? `${n}${more.length ? '+' : ''} found` : `Nothing found for “${texts.join('” and “')}”.`}</p>
+        <p className="cal-hits-n" role="status">{looking ? <Loading inline>{n ? `${n} found so far, looking in other months…` : 'Looking in every month…'}</Loading> : n ? `${n}${more.length ? '+' : ''} found` : `Nothing found for “${texts.join('” and “')}”.`}</p>
         {n > 0 && <div className="cal-hits-list">
           {first.length > 0 && <><h4>Today and later</h4><ul>{first.map(row)}</ul></>}
           {rest.length > 0 && <><h4>Earlier</h4><ul>{rest.map(row)}</ul></>}
@@ -509,7 +515,7 @@ export function CalendarBlock({ block, popupViews }: { block: Block; popupViews:
         </div>
       )}
 
-      {waiting && <div className="dr-note" role="status">Loading this month’s entries…</div>}
+      {waiting && <div className="dr-note" role="status"><Loading inline>Loading this month’s entries…</Loading></div>}
       {older.map((t) => <div key={t} className="dr-note warn" role="note">{t}</div>)}
 
       {cfg?.legend !== false && (
@@ -522,7 +528,7 @@ export function CalendarBlock({ block, popupViews }: { block: Block; popupViews:
               <button key={s.id} className={'cal-key' + (off ? ' off' : '')} disabled={!allowed} aria-pressed={touch && allowed ? !off : undefined}
                 onClick={() => setHidden((h) => { const n = new Set(h); if (n.has(s.id)) n.delete(s.id); else n.add(s.id); return n })}
                 title={allowed ? (off ? 'Show on the calendar' : 'Hide from the calendar') : undefined}>
-                <span className="cal-sw" style={swatch} />{s.label}<small aria-label={counts[s.id] === undefined ? 'Loading' : undefined}>{counts[s.id] ?? '…'}</small>
+                <span className="cal-sw" style={swatch} />{s.label}<small aria-label={counts[s.id] === undefined ? 'Loading' : undefined}>{counts[s.id] ?? <Spinner />}</small>
               </button>
             )
           })}
@@ -533,7 +539,7 @@ export function CalendarBlock({ block, popupViews }: { block: Block; popupViews:
 
       {view === 'agenda' ? (
         <div className="cal-agenda">
-          {agendaDays.length === 0 && <div className="empty">{searching ? 'Nothing that matches this month.' : 'Nothing on the calendar this month.'}</div>}
+          {agendaDays.length === 0 && (waiting ? <Skeleton kind="list" say="Loading the entries…" /> : <div className="empty">{searching ? 'Nothing that matches this month.' : 'Nothing on the calendar this month.'}</div>)}
           {agendaDays.map((k) => {
             const d = new Date(+k.slice(0, 4), +k.slice(5, 7) - 1, +k.slice(8, 10))
             return (

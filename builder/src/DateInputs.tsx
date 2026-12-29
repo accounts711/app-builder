@@ -5,6 +5,7 @@ import { useState } from 'react'
 import { DATE_MODES, WITHIN_PRESETS, dateMode, dateValue } from './filter-core'
 import { FIRST_DAYS, FIRST_PERIODS, periodLabel, spanOf, spanValue } from './touch-forms-core'
 import { Stepper } from './TouchInputs'
+import { RangeButton, RangeCalendar } from './RangeCalendar'
 
 /** "is / is before / is after …": which day to compare with. */
 export function DateValueInput({ value, onChange }: { value?: string; onChange: (v: string) => void }) {
@@ -26,24 +27,32 @@ export function DateValueInput({ value, onChange }: { value?: string; onChange: 
   )
 }
 
-/** "is within": a period. The past / next number of days get a number box (stored as past_14 / next_14). */
-export function WithinInput({ value, onChange, hide }: { value?: string; onChange: (v: string) => void; hide?: string[] }) {
+/**
+ * "is within": a period. The past / next number of days get a number box (stored as past_14 / next_14).
+ * `spans`: also two days of one's own, picked on a calendar (filters people change only: fixed filters keep to the periods).
+ */
+export function WithinInput({ value, onChange, hide, spans }: { value?: string; onChange: (v: string) => void; hide?: string[]; spans?: boolean }) {
+  const [asked, setAsked] = useState(false)   // "pick dates" was chosen just now: its calendar opens by itself (never when a page loads)
   const v = value ?? ''
   const n = v.match(/^(past|next)_(\d*)$/)   // an empty number while someone retypes it: past_ (no filter until a number is in)
   const presets = hide?.length ? WITHIN_PRESETS.filter((p) => !hide.includes(p.id)) : WITHIN_PRESETS
   const listed = presets.some((p) => p.id === v)
+  const span = spans ? spanOf(v) : undefined   // two days of one's own ("from..to"), chosen on a calendar
   // past_7 is "the past week" in the list; other numbers show as "the past number of days…" with the number beside it
-  const sel = listed ? v : n ? `${n[1]}_N` : v
+  const sel = listed ? v : n ? `${n[1]}_N` : span ? 'span' : v
   return (
     <span className="datein">
       <select value={sel} aria-label="Period" onChange={(e) => {
         const id = e.target.value
-        onChange(id === 'past_N' || id === 'next_N' ? `${id.slice(0, 4)}_${n?.[2] || '14'}` : id)
+        setAsked(id === 'span')
+        onChange(id === 'past_N' || id === 'next_N' ? `${id.slice(0, 4)}_${n?.[2] || '14'}` : id === 'span' ? spanValue('', '') : id)
       }}>
         <option value="">choose…</option>
         {presets.map((p) => <option key={p.id} value={p.id}>{p.label}</option>)}
-        {v && !listed && !n && <option value={v}>{v}</option>}
+        {spans && <option value="span">pick dates on a calendar…</option>}
+        {v && !listed && !n && !span && <option value={v}>{v}</option>}
       </select>
+      {span && <RangeButton from={span.from} to={span.to} startOpen={asked} onChange={(f, t) => onChange(spanValue(f, t))} />}
       {n && !listed && (
         <input type="number" min={1} step={1} inputMode="numeric" className="days" value={n[2]} aria-label="Number of days"
           onChange={(e) => onChange(`${n[1]}_${e.target.value.replace(/\D/g, '')}`)} />
@@ -75,12 +84,7 @@ export function PeriodTiles({ value, onChange, hide = [] }: { value: string; onC
         {tile('span', 'Pick dates', !!span, () => onChange(span ? '' : spanValue('', '')))}
       </div>
       {n && <DayCount value={n[2]} words={n[1] === 'past' ? 'days back' : 'days ahead'} onChange={(d) => onChange(`${n[1]}_${d}`)} />}
-      {span && (
-        <div className="two-dates">
-          <label>From<input type="date" value={span.from} onChange={(e) => onChange(spanValue(e.target.value, span.to))} /></label>
-          <label>To<input type="date" value={span.to} onChange={(e) => onChange(spanValue(span.from, e.target.value))} /></label>
-        </div>
-      )}
+      {span && <RangeCalendar from={span.from} to={span.to} onChange={(f, t) => onChange(spanValue(f, t))} />}
       {!all && <button type="button" className="ptile-more" onClick={() => setMore(true)}>More periods</button>}
     </div>
   )

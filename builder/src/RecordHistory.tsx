@@ -1,3 +1,4 @@
+import { Loading } from './Loading'
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import type { CSSProperties } from 'react'
 import { getRecordHistory } from './api'
@@ -91,7 +92,7 @@ export function RecordHistory({ ctx, onClose, inline, sample }: {
         <div className="rv-hlist" ref={box} role="log" aria-live="polite">
           {!live && !sample && <p className="rv-hnote">{appId == null ? 'The edit history shows in the finished app and in Preview.' : 'The edit history shows when a saved record is open.'}</p>}
           {err && <p className="rv-hnote bad">{err}</p>}
-          {(live || sample) && !err && !entries && <p className="rv-hnote">Loading…</p>}
+          {(live || sample) && !err && !entries && <p className="rv-hnote"><Loading>Loading…</Loading></p>}
           {(live || sample) && entries && entries.length === 0 && <p className="rv-hnote">{older ? 'No changes in the last 30 days.' : 'No changes recorded for this record yet.'}</p>}
           {live && entries && older && (
             <button type="button" className="rv-holder" onClick={loadOlder} disabled={busyOlder}>{busyOlder ? 'Loading…' : 'Show older changes'}</button>

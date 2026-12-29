@@ -2,6 +2,7 @@
 // year to compare. The maths is in timechart-core.ts (buildChart); this file loads the rows, keeps them live, and draws the
 // model like the approved mockup's staff card: headline, summary, quick controls, a legend in words, an SVG chart with one
 // tooltip per period (mouse and keyboard), small multiples, "Show as table", notes and "Based on…".
+import { Loading, Skeleton } from './Loading'
 import { drillReady } from './drill-core'
 import type { DrillAt } from './drill-core'
 import { DrillPanel } from './DrillPanel'
@@ -799,7 +800,7 @@ export function TimeChartBlock({ block, fieldMap: fmProp, editor }: { block: Blo
   let body: ReactNode, state: string = model.state
   if (!cfg.sources.length) { state = 'needs-setup'; body = <div className="tc-msg">Pick the tables for this chart in the settings →</div> }
   else if (model.state === 'needs-setup') body = <div className="tc-msg">{model.message} Use the settings →</div>
-  else if (firstLoad && !errors.length) { state = 'loading'; body = <div className="tc-msg" role="status">Loading the sales…{progress && <> {progress}</>}</div> }
+  else if (firstLoad && !errors.length) { state = 'loading'; body = <Skeleton kind="chart" say="Loading the chart…" note={progress || undefined} /> }
   else if (errors.length && !Object.keys(rows).length) { state = 'error'; body = <div className="tc-msg err" role="alert">Couldn’t read the data. {errors.map((sp) => `${sp.name}: ${data[sp.id]?.error}`).join(' · ')}</div> }
   else if (model.state === 'too-many' || model.state === 'empty') body = <div className="tc-msg">{model.message}</div>
   else if (!model.visible.length) body = <div className="tc-msg">Every line is hidden. Pick one above, or “Show all”.</div>
@@ -974,7 +975,7 @@ export function TimeChartBlock({ block, fieldMap: fmProp, editor }: { block: Blo
       )}
       {(foot || (updating && !firstLoad)) && <footer className="tc-foot" data-chart-based="">
         {foot}
-        {updating && !firstLoad && <span className="tc-upd" role="status">{foot ? ' · ' : ''}Updating…</span>}
+        {updating && !firstLoad && <span className="tc-upd" role="status">{foot ? ' · ' : ''}<Loading inline>Updating…</Loading></span>}
       </footer>}
       {tip && drawn && !showTable && tip.i < model.slots.length && tip.keys.some((k) => lineOf(model, k)) && (
         <div className="tc-tip" aria-hidden="true" ref={tipRef}>

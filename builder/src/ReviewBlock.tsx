@@ -1,3 +1,4 @@
+import { Loading, Skeleton } from './Loading'
 import { useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react'
 import { heightPx } from './height-core'
 import type { CSSProperties, ReactNode } from 'react'
@@ -362,11 +363,11 @@ export function ReviewBlock({ block, popupViews }: { block: Block; popupViews: P
               </div>
             )
           })}
-          {items.length === 0 && <div className="empty">{sources.some((s) => s.tableId && !data[s.id]) ? 'Loading…' : searching ? 'Looking through every record…' : q && passing ? 'No records match your search and filters.' : q ? 'No records match your search.' : passing ? 'No records match these filters.' : 'No records.'}</div>}
+          {items.length === 0 && sources.some((s) => s.tableId && !data[s.id]) ? <Skeleton kind="list" say="Loading the records…" /> : items.length === 0 && <div className="empty">{searching ? <Loading inline>Looking through every record…</Loading> : q && passing ? 'No records match your search and filters.' : q ? 'No records match your search.' : passing ? 'No records match these filters.' : 'No records.'}</div>}
         </div>
         {(searching || rest) && (
           <div className="list-part rv-part" role="note">
-            <span>{searching ? 'Looking through every record…' : rest!.text}</span>
+            <span>{searching ? <Loading inline>Looking through every record…</Loading> : rest!.text}</span>
             {!searching && rest!.more && <button type="button" className="linkbtn" onClick={() => setMore((m) => m + 1)}>Load more</button>}
           </div>
         )}

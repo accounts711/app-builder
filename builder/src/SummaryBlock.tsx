@@ -1,3 +1,4 @@
+import { Loading, Skeleton } from './Loading'
 import { useContext, useMemo, useRef, useEffect } from 'react'
 import { scopeSel } from './daterange-core'
 import { DateRangeCtx, useToday } from './daterange-ctx'
@@ -40,12 +41,12 @@ export function SummaryBlock({ block, hints }: { block: Block; hints?: boolean }
   const quiet = block.config.emptyState?.trim()
   if (quiet && ready && !failed.length && figs.every((f) => !data[f.id]?.rows.length)) return <p className="sum-text off">{quiet}</p>
   if (failed.length) return <div className="empty err">The summary can’t be written: {[...new Set(failed.map((r) => data[r.id]!.err))].join(' · ')}</div>
-  if (!shown) return <p className="sum-text" role="status">…</p>
+  if (!shown) return <Skeleton kind="text" say="Loading the summary…" />
   const wrong = hints ? templateProblems(cfg.template, cfg.figures) : []
   return (
     <div className={'sum' + (ready ? '' : ' dr-updating')} aria-busy={!ready || undefined}>
       <p className="sum-text">{shown.spans.map((s, i) => (s.tone && s.tone !== 'neutral' ? <b key={i} className={s.tone}>{s.text}</b> : <span key={i}>{s.text}</span>))}</p>
-      {(shown.dates || shown.notes.length > 0) && <div className="dr-note">{[ready ? shown.dates : 'Updating…', ...shown.notes].filter(Boolean).join(' · ')}</div>}
+      {(shown.dates || shown.notes.length > 0) && <div className="dr-note">{!ready && <><Loading inline>Updating…</Loading>{shown.notes.length > 0 && ' · '}</>}{[ready && shown.dates, ...shown.notes].filter(Boolean).join(' · ')}</div>}
       {wrong.map((w) => <div key={w} className="dr-note warn">{w}</div>)}
     </div>
   )

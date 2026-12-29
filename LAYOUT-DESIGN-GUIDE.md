@@ -257,7 +257,7 @@ These work on `grid`, `gallery` and `kanban`.
 A list where every entry must match: `{ "field": "Status", "op": "neq", "value": "Collected" }`.
 
 - `op`: `eq` `neq` `like` (contains) `gt` `lt` `gte` `lte` `blank` `notblank` `checked` `unchecked` `anyof` `noneof` (these two use `values`, a list) `within` (a date).
-- `within` takes one of: `today` `tomorrow` `yesterday` `this_week` `next_week` `last_week` `this_month` `last_month` `past_week` `next_wk` `past_or_today` (overdue) `future_or_today`.
+- `within` takes one of: `today` `tomorrow` `yesterday` `this_week` `next_week` `last_week` `this_month` `last_month` `past_week` `next_wk` `past_or_today` (overdue) `future_or_today`. In a `filterBar` item (a filter people can change) it may also be two days, both included: `2026-12-01..2026-12-07`. People can pick such days themselves on a calendar (“pick dates on a calendar…”); nothing to set up. Not in a fixed `filters` entry.
 - “Either… or”: `{ "field": "", "op": "eq", "any": [ …filters… ] }`.
 
 ### Dates for a whole page

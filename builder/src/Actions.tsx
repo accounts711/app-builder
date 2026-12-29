@@ -1,3 +1,4 @@
+import { Loading } from './Loading'
 import { useContext, useEffect, useLayoutEffect, useRef, useState } from 'react'
 import type { MouseEvent as Press } from 'react'
 import { copyRecord, duplicatePlan, duplicateRecord, getConnections, linkOptions, runRecordAction } from './api'
@@ -103,7 +104,7 @@ export function LinkPickDialog({ appId, block, field, sourceId, onPick, onCancel
         <h3>Choose {field}</h3>
         <input autoFocus value={q} placeholder="Search…" onChange={(e) => setQ(e.target.value)} onKeyDown={(e) => e.stopPropagation()} />
         <div className="linkpick-list">
-          {!opts && !err && <small className="hint">Loading…</small>}
+          {!opts && !err && <Loading>Loading…</Loading>}
           {err && <small className="hint">{err}</small>}
           {opts?.map((o) => <button type="button" key={o.key} onClick={() => onPick(o)}>{o.title || `Record ${o.key}`}</button>)}
           {opts && !opts.length && !err && <small className="hint">Nothing found.</small>}

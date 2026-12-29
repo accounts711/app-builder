@@ -1,3 +1,5 @@
+import { Loading, Skeleton } from './Loading'
+import type { Shape } from './Loading'
 import { useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react'
 import { BlockBoundary } from './BlockBoundary'
 import { normalizeBlock } from './normalize-core'
@@ -68,7 +70,7 @@ import './css/daterange.css'
 function RecordModal({ row, cols, block, views, onClose, editing, history, at, count, onStep, waiting }: {
   row: NcRecord; cols: ColumnMeta[]; block: Block; views: PopupView[]; onClose: () => void; editing?: EditApi; history?: HistoryCtx
   at: number; count: number; onStep: (d: -1 | 1) => void
-  waiting?: string   // some fields are still being read (or could not be): said above the record, and no buttons meanwhile
+  waiting?: React.ReactNode   // some fields are still being read (or could not be): said above the record, and no buttons meanwhile
 }) {
   const r = resolveRecord(block, views)
   const ownClose = r.layout?.headerButtons === false   // the record layout's own sticky header has the ✕ unless it is turned off
@@ -131,6 +133,8 @@ function searchedCols(block: Block, cols: ColumnMeta[]): ColumnMeta[] {
   return cols.filter((x) => want.has(x.title))
 }
 const NONE: string[] = []
+/** What an element looks like before its first rows are in. (A number has a grey tile of its own.) */
+const SHAPES: Partial<Record<Block['type'], Shape>> = { grid: 'table', kanban: 'board', gallery: 'cards', timeline: 'timeline', bar: 'bars' }
 
 /** Editing chrome: only passed in the builder. Without it the block is a plain, live app block. */
 export interface EditProps {
@@ -386,6 +390,7 @@ function KnownLiveBlock({ block, pageName, popupViews, edit, onRows, getRows, se
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [qkey, countTile])
   useEffect(() => { asked.current.key = qkey; load() }, [load])   // eslint-disable-line react-hooks/exhaustive-deps
+  const firstLoad = loading && !rows.length ? (block.type === 'grid' && block.config.cards ? 'cards' : SHAPES[block.type]) : undefined   // nothing to show yet: grey shapes, not an empty list
   const updating = !!dated && !err && !!rowsKey && rowsKey !== qkey   // new dates: what was there stays, faded, until the new rows land
   const looking = narrow.wanted && !err && (rowsKey !== qkey || (!everyRow && (asking.bar !== bar || asking.search !== search || asking.page !== pageText || asking.pasted !== pasted)))   // the database is being asked the filters / the search
 
@@ -574,7 +579,7 @@ function KnownLiveBlock({ block, pageName, popupViews, edit, onRows, getRows, se
       <BlockCss block={block} />
       {open && (
         <RelatedEditCtx.Provider value={{ blockId: block.id, allowed: allowed && !slim }}>
-          <RecordModal row={waitRow ?? open} waiting={!slim ? undefined : openErr ? `The rest of this record could not be loaded (${openErr}). Close it and open it again.` : 'Loading the rest of this record…'} cols={cols} block={block} views={popupViews} onClose={() => setOpen(undefined)} editing={slim ? undefined : popupEditing}
+          <RecordModal row={waitRow ?? open} waiting={!slim ? undefined : openErr ? `The rest of this record could not be loaded (${openErr}). Close it and open it again.` : <Loading inline>Loading the rest of this record…</Loading>} cols={cols} block={block} views={popupViews} onClose={() => setOpen(undefined)} editing={slim ? undefined : popupEditing}
             at={openAt} count={shown.length} onStep={step}
             history={{ appId: ctx.appId ?? null, block, recordKey: keyField ? open[keyField] : undefined, version: JSON.stringify(open) }} />
         </RelatedEditCtx.Provider>
@@ -609,7 +614,7 @@ function KnownLiveBlock({ block, pageName, popupViews, edit, onRows, getRows, se
         block.type === 'timechart' ? <TimeChartBlock block={block} editor={!!edit} /> :
         err && !(block.type === 'relatedlist' && rows.length) ? <>{block.type === 'number' && <div className="stat tile"><div className="stat-v" aria-label="Not known">?</div><div className="stat-l">{block.config.tile?.caption || defaultCaption(block.config)}</div></div>}<div className="empty err" role="alert">{err}</div></> : <>
           {err && <div className="dr-note warn" role="alert">This may be out of date: {err}</div>}
-          {sel && dated && <div className="dr-note">{updating ? 'Updating…' : daysOf(sel, today).label}</div>}
+          {sel && dated && <div className="dr-note">{updating ? <Loading inline>Updating…</Loading> : daysOf(sel, today).label}</div>}
           {adds && <div className="dr-note warn">{adds}</div>}
           {edit && sel && <DateHint field={scope?.field} columns={cols} />}
           {incoming && <div className="incoming-filter" title="Filtered by the tile you clicked. "><span>Showing: {filterText(incoming)}</span>{nav.go && nav.pageId && <button type="button" onClick={(e) => { e.stopPropagation(); nav.go!(nav.pageId!) }}>Show all</button>}</div>}
@@ -623,8 +628,9 @@ function KnownLiveBlock({ block, pageName, popupViews, edit, onRows, getRows, se
             const missing = notFound(rows, pasteCfg!.fields, numbers)
             return <PasteResult asked={numbers.length} missing={missing} filtered={notFound(shown, pasteCfg!.fields, numbers).filter((n) => !missing.includes(n))} sure={!info.local && !info.numbersCut} />
           })()}
-          {looking && <div className="dr-note" role="status">Looking through the whole table…</div>}
+          {looking && <div className="dr-note" role="status"><Loading inline>Looking through the whole table…</Loading></div>}
           {block.type === 'relatedlist' ? <RelatedListBlock block={block} rows={shown} columns={cols} loading={loading} editor={!!edit} allowed={allowed} />
+            : firstLoad ? <Skeleton kind={firstLoad} say="Loading the records…" />
             : block.type === 'timeline'
             ? <TimelineBlock block={block} rows={shown} columns={cols} onOpen={setOpen} />
             : <BlockView block={drawn} rows={shown} columns={cols} onOpen={drillRow ?? setOpen} onDrill={drillTile} editing={editing} loading={loading} total={filtering ? undefined : total}

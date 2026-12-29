@@ -1,6 +1,7 @@
 // "Matching fields": the app's shared field map, edited full screen on a copy (the approved mockup's sheet). One column per
 // table, one row per common field; each cell says which field of that table it is, shows a real value after it is read, and
 // says what is wrong with it. Amber cells were guessed: "Looks right" clears them. Nothing changes until "Done".
+import { Loading } from './Loading'
 import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { createPortal } from 'react-dom'
 import './css/charts-editor.css'
@@ -178,7 +179,7 @@ export function FieldMapEditor({ fieldMap, onDone, onCancel }: { fieldMap: Field
                   <div key={k} className="fms-col" role="group" aria-label={title} data-fm-table={k}>
                     <div className="fms-h">
                       <b>{title}</b>
-                      <span className="hint">{td?.loading ? 'Reading the table…' : td?.error ? 'Couldn’t read this table' : `${td?.count != null ? fmtInt(td.count) : fmtInt(td?.rows.length ?? 0) + '+'} rows · ${td?.columns.length ?? 0} fields`}</span>
+                      <span className="hint">{td?.loading ? <Loading inline>Reading the table…</Loading> : td?.error ? 'Couldn’t read this table' : `${td?.count != null ? fmtInt(td.count) : fmtInt(td?.rows.length ?? 0) + '+'} rows · ${td?.columns.length ?? 0} fields`}</span>
                       {td?.error && <span className="fms-prob">{td.error}</span>}
                       {g ? <span className="fms-prob">{g} guess{g === 1 ? '' : 'es'} to check</span> : <span className="fms-ok">✓ All checked</span>}
                       <div className="fms-row">

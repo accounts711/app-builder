@@ -1,3 +1,4 @@
+import { Loading } from './Loading'
 import { useEffect, useRef, useState } from 'react'
 import type { KeyboardEvent } from 'react'
 import { login, logout, passkeyLogin, passkeyOptions, pinLogin, pinPeople, setMyPin } from './api'
@@ -51,7 +52,7 @@ function PinSignIn({ onDone, onPassword }: { onDone: () => void; onPassword: () 
           <>
             <h1>Who’s signing in?</h1>
             <p className="hint signin-lead">Tap your name, then type your PIN.</p>
-            {!people ? <p className="hint">Loading…</p> : people.length === 0 ? (
+            {!people ? <Loading>Loading…</Loading> : people.length === 0 ? (
               <p className="hint">Nobody has a PIN yet. Sign in with your password, then choose a PIN.</p>
             ) : (
               <div className="pin-people" role="list">

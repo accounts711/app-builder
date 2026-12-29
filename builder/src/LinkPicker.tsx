@@ -1,3 +1,4 @@
+import { Loading } from './Loading'
 import { useEffect, useRef, useState } from 'react'
 import { linkOptions } from './api'
 import type { Block } from './types'
@@ -84,7 +85,7 @@ export function LinkPicker({ block, field, value, appId, sourceId, onChange, onC
           <div className={'lp-rows' + (busy ? ' busy' : '')} role="listbox" aria-label={label || field} aria-busy={busy}>
             {opts.map((o) => <button key={o.key} type="button" role="option" aria-selected={o.key === current} className={'lp-row' + (o.key === current ? ' on' : '')} onClick={() => (o.key === current ? giveUp() : choose(o))}><span>{o.title || o.key}</span>{o.key === current && <b aria-hidden="true">✓</b>}</button>)}
           </div>
-          <p className="lp-note" role="status">{busy ? (opts.length ? '' : 'Looking…') : err || (!opts.length ? (q ? 'Nothing matches.' : 'No records to choose from.') : more ? 'There are more: search to find the rest.' : '')}</p>
+          <p className="lp-note" role="status">{busy ? (opts.length ? '' : <Loading inline>Looking…</Loading>) : err || (!opts.length ? (q ? 'Nothing matches.' : 'No records to choose from.') : more ? 'There are more: search to find the rest.' : '')}</p>
         </Sheet>
       )}
     </div>
@@ -103,7 +104,7 @@ export function LinkPicker({ block, field, value, appId, sourceId, onChange, onC
           {opts.map((o, i) => (
             <li key={o.key} role="option" aria-selected={o.key === current} className={(hi === i + 1 ? 'on' : '') + (o.key === current ? ' sel' : '')} onMouseEnter={() => setHi(i + 1)} onClick={() => choose(o)}>{o.title || o.key}</li>
           ))}
-          {busy && <li className="lp-msg">Looking…</li>}
+          {busy && <li className="lp-msg"><Loading inline>Looking…</Loading></li>}
           {!busy && err && <li className="lp-msg">{err}</li>}
           {!busy && !err && opts.length === 0 && <li className="lp-msg">{q ? 'Nothing matches.' : 'No records to choose from.'}</li>}
           {!busy && more && <li className="lp-msg">More records match: type to narrow them down.</li>}

@@ -1,5 +1,6 @@
 // "Related records" in a popup (a small table of the rows of another table that belong to this record), the records of a link
 // field as clickable chips, and the popup that opens on top when one of them is clicked.
+import { Loading, Skeleton } from './Loading'
 import { createContext, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import type { ReactNode, SyntheticEvent } from 'react'
 import { createPortal } from 'react-dom'
@@ -96,7 +97,7 @@ export function StackedRecord({ tableId, recordKey, viewId, onClose }: { tableId
     return (
       <RelatedEditCtx.Provider value={{}}>
         <RecordSheet className="stacked" row={state.cols && state.row} cols={state.cols} layout={layout ?? { titleField: state.cols?.find((c) => !c.pk)?.title }} block={block} onClose={onClose}
-          note={state.err ? <span className="err">{state.err}</span> : state.row ? undefined : 'Loading…'} />
+          note={state.err ? <span className="err">{state.err}</span> : state.row ? undefined : <Skeleton kind="list" say="Loading the record…" />} />
       </RelatedEditCtx.Provider>
     )
   }
@@ -108,7 +109,7 @@ export function StackedRecord({ tableId, recordKey, viewId, onClose }: { tableId
           {state.err ? (
             <><header><b>Record</b><button type="button" onClick={onClose} aria-label="Close">✕</button></header><p className="err">{state.err}</p></>
           ) : !state.row || !state.cols ? (
-            <><header><b>Loading…</b><button type="button" onClick={onClose} aria-label="Close">✕</button></header></>
+            <><header><b>Record</b><button type="button" onClick={onClose} aria-label="Close">✕</button></header><Skeleton kind="list" say="Loading the record…" /></>
           ) : (
             <RecordView row={state.row} cols={state.cols} layout={layout ?? { titleField: state.cols.find((c) => !c.pk)?.title }} block={block} onClose={onClose} />
           )}
@@ -392,7 +393,7 @@ export function RelatedTable({ it, state, which, parentKeyOf, onRow, block, prev
                 })}
               </tbody>
             </table>}
-            {state.loading && !state.rows.length && <p className="hint">Loading…</p>}
+            {state.loading && !state.rows.length && <p className="hint"><Loading>Loading…</Loading></p>}
             {!state.loading && !state.rows.length && !state.problems.length && <p className="hint">{preview && which.split('|')[1] === 'undefined' ? 'Rows appear here for a real record.' : 'None yet.'}</p>}
             {state.total > state.rows.length && <p className="hint">Showing {state.rows.length} of {state.total}.</p>}
             {state.truncated && <p className="hint">Only the first 200 linked records at each step were followed.</p>}

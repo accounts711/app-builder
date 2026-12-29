@@ -1,3 +1,4 @@
+import { Skeleton } from './Loading'
 import { whoKey } from './apps-memory-core'
 import { useEffect, useState } from 'react'
 import { deleteApp, loadApps, peekApps, saveApp } from './api'
@@ -79,7 +80,7 @@ export function Home({ role, session, onSignOut, onSwitch }: { role: Role; sessi
         <ImportDialog existing={(apps ?? []).map((a) => a.layout.name)} onClose={() => setImporting(false)}
           onDone={(made) => { setImporting(false); setNote(`Imported ${made.map((m) => `“${m.name}”`).join(', ')} as unpublished app${made.length === 1 ? '' : 's'}. Open it in Edit, check it, then publish.`); loadApps(who).then(setApps).catch((e) => setErr(String(e.message ?? e))) }} />
       )}
-      {!apps && !err && <p className="hint pad">Loading…</p>}
+      {!apps && !err && <Skeleton kind="apps" say="Loading your apps…" />}
       {apps?.length === 0 && <p className="hint pad">No apps yet.{role === 'editor' ? ' Create one with “New app”.' : ' You have no apps yet. Ask an admin to give you access.'}</p>}
       <div className="appgrid">
         {apps?.map((a) => (

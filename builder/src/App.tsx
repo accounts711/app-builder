@@ -1,3 +1,4 @@
+import { Loading } from './Loading'
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { getSession, logout, switchPerson } from './api'
 import type { Session } from './api'
@@ -63,7 +64,7 @@ function Routes() {
   }, [])
 
   if (err) return <div className="center-page"><div className="banner bad">{err}</div></div>
-  if (!session || afresh) return <div className="center-page"><p className="hint">Loading…</p></div>
+  if (!session || afresh) return <div className="center-page"><Loading big>Loading…</Loading></div>
   if (!session.role && session.google?.on) return <GoogleSignIn key={session.google.email ?? ''} session={session} onDone={refresh} />
   if (!session.role) return <Login session={session} onDone={(pw) => { typed.current = pw; refresh() }} />
 

@@ -1,0 +1,26 @@
+/* A calendar to pick a span of days (RangeCalendar.tsx): a click on the first day, a click on the last. */
+.rcal-wrap { display: inline-flex; }
+.rcal-btn { white-space: nowrap; display: inline-flex; align-items: center; gap: 5px; }
+.fchip .rcal-btn { border-color: transparent; padding: 4px 6px; font-size: 13px; background: color-mix(in srgb, var(--ink) 4%, transparent); }
+.fchip .rcal-btn:hover { background: color-mix(in srgb, var(--ink) 9%, transparent); }
+.rcal-pop { position: fixed; inset: auto; margin: 0; z-index: 60; color: var(--ink); font-size: 14px; outline: 0; background: var(--panel, #fff); border: 1px solid var(--line, #d9dde3); border-radius: 10px; box-shadow: 0 8px 24px rgb(0 0 0 / 0.14); padding: 10px; }
+.rcal { display: flex; flex-direction: column; gap: 6px; min-width: 260px; user-select: none; }
+.rcal-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.rcal-head strong { font-size: 14px; }
+.rcal-head button { border: 0; background: transparent; font-size: 18px; line-height: 1; padding: 4px 10px; border-radius: 6px; cursor: pointer; }
+.rcal-head button:hover { background: color-mix(in srgb, var(--ink) 8%, transparent); }
+.rcal-grid { border-collapse: collapse; width: 100%; }
+.rcal-grid th { font-size: 11px; font-weight: 600; color: var(--mute, #6b7280); padding: 2px 0; text-align: center; }
+.rcal-grid td { padding: 1px 0; text-align: center; }
+.rcal-grid td button { width: 34px; height: 32px; border: 0; background: transparent; border-radius: 8px; font: inherit; font-size: 13px; cursor: pointer; }
+.rcal-grid td button:hover { background: color-mix(in srgb, var(--ink) 8%, transparent); }
+.rcal-grid td.out button { color: var(--mute, #9ca3af); }
+.rcal-grid td.today button { font-weight: 700; text-decoration: underline; }
+.rcal-grid td.between { background: color-mix(in srgb, var(--accent, #2563eb) 14%, transparent); }
+.rcal-grid td.start { background: linear-gradient(to right, transparent 50%, color-mix(in srgb, var(--accent, #2563eb) 14%, transparent) 50%); }
+.rcal-grid td.end { background: linear-gradient(to left, transparent 50%, color-mix(in srgb, var(--accent, #2563eb) 14%, transparent) 50%); }
+.rcal-grid td:is(.start, .end, .both) button, .rcal-grid td:is(.start, .end, .both) button:hover { background: var(--accent, #2563eb); color: #fff; }
+.rcal-hint { margin: 0; font-size: 12px; color: var(--mute, #6b7280); }
+.touch .frame .rcal { min-width: 0; }
+.touch .frame .rcal-grid td button { width: 100%; height: 42px; font-size: 16px; }
+.touch .frame .rcal-head button { min-width: 48px; min-height: 44px; font-size: 24px; }

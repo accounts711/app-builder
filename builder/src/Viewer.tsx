@@ -1,3 +1,4 @@
+import { Skeleton } from './Loading'
 import { useEffect, useRef, useState } from 'react'
 import { loadApps, peekApps, ROLE_LABELS } from './api'
 import { whoKey } from './apps-memory-core'
@@ -42,7 +43,7 @@ export function Viewer({ appId, pageId, role, user, displayName, session, onSign
     ? { opened: !!visit, card: (done) => <SensitiveCard key={page.id} session={session} name={page.name} onOpen={open} onDone={done} /> } : undefined
 
   if (err) return <div className="center-page"><div className="banner bad">{err} <Link to="/">All apps</Link></div></div>
-  if (!app || !layout) return <div className="center-page"><p className="hint">Loading…</p></div>
+  if (!app || !layout) return <Skeleton kind="page" say="Opening the app…" />
 
   return (
     <AppFrame

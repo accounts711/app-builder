@@ -1,5 +1,6 @@
 // The "who" picker: whole roles plus named people. One control for every place an audience is chosen
 // (a page, an app, who may edit, who may add records, who may press a button). The list it edits is described in access-core.ts.
+import { Loading } from './Loading'
 import { useEffect, useState } from 'react'
 import { listUsers, PERSON_ROLE_LABELS } from './api'
 import type { UserInfo } from './api'
@@ -50,7 +51,7 @@ export function WhoPicker({ value, onChange }: { value: Who[]; onChange: (v: Who
       ))}
       <div className="who-people">
         <span className="lbl">Or only these people</span>
-        {everyone === undefined && <small className="hint">Loading people…</small>}
+        {everyone === undefined && <Loading>Loading people…</Loading>}
         {everyone && everyone.length === 0 && <small className="hint">Nobody has been added yet. Add people in Settings → People.</small>}
         {everyone && everyone.length > 8 && <input className="who-find" value={find} onChange={(e) => setFind(e.target.value)} placeholder="Find a person" aria-label="Find a person" />}
         {everyone && everyone.length > 0 && (
