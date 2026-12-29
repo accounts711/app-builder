@@ -2,13 +2,14 @@ import { useContext, useEffect, useState } from 'react'
 import { Popover } from './chrome'
 import { uid } from './data'
 import { DateValueInput, DayTiles, PeriodTiles, WithinInput } from './DateInputs'
+import { Dropdown, MultiDropdown } from './Dropdown'
 import { DATE_MODES, dateMode, filterMatches } from './filter-core'
 import { barPeriod, choices, defaultOp, isActive, kindOf, matches, opDef, openChoices, OPS, startOp } from './filters'
 import type { Cond, FieldKind } from './filters'
 import { NavCtx } from './navctx'
 import { getTableTitle } from './nocodb'
 import { ChoiceSheet, Sheet } from './Sheet'
-import { useTouch } from './touch'
+import { InAppCtx, useTouch } from './touch'
 import { partsOf } from './bar-where'
 import { chipText, offeredOps, opWords, pickedOf, sameOp, showWords, spanConds, switchOp, tapChoice } from './touch-forms-core'
 import { Segment, Stepper, Tiles } from './TouchInputs'
@@ -65,8 +66,10 @@ export function applyBar(rows: NcRecord[], cfg: BlockConfig, st: BarState, colum
 }
 
 // ---------- value control (used by the viewer bar and the designer's "starting value") ----------
-function MultiPick({ options, values, onChange }: { options: string[]; values: string[]; onChange: (v: string[]) => void }) {
-  const [open, setOpen] = useState(false)
+function MultiPick({ options, values, onChange, label, colors }: { options: string[]; values: string[]; onChange: (v: string[]) => void; label: string; colors?: Record<string, string> }) {
+  const [open, setOpen] = useState(false), inApp = useContext(InAppCtx)
+  // (one that is on but no longer offered can still be ticked off)
+  if (inApp) return <MultiDropdown className="fval" label={label} placeholder="choose…" values={values} onValues={onChange} options={[...options, ...values.filter((x) => !options.includes(x))].map((o) => ({ value: o, label: o, color: colors?.[o] }))} />
   return (
     <div className="rel">
       <button className="multibtn" onClick={() => setOpen(!open)}>
@@ -86,7 +89,8 @@ function MultiPick({ options, values, onChange }: { options: string[]; values: s
   )
 }
 
-export function CondValue({ kind, op, value, values, options, onChange }: {
+export function CondValue({ kind, op, value, values, options, onChange, label, colors }: {
+  label?: string; colors?: Record<string, string>   // the filter's name, and the colours of its choices
   kind: FieldKind; op: CondOp; value?: string; values?: string[]; options: string[]
   onChange: (p: { value?: string; values?: string[] }) => void
 }) {
@@ -100,15 +104,13 @@ export function CondValue({ kind, op, value, values, options, onChange }: {
     case 'one':
       return options.length
         ? (
-          <select value={value ?? ''} onChange={(e) => onChange({ value: e.target.value })}>
-            <option value="">choose…</option>
-            {options.map((o) => <option key={o}>{o}</option>)}
-          </select>
+          <Dropdown className="fval" label={label ?? 'Value'} value={value ?? ''} onPick={(v) => onChange({ value: v })}
+            options={[{ value: '', label: 'choose…' }, ...options.filter(Boolean).map((o) => ({ value: o, label: o, color: colors?.[o] }))]} />
         )
         : <input placeholder="value" value={value ?? ''} onChange={(e) => onChange({ value: e.target.value })} />
     case 'many':
       return options.length
-        ? <MultiPick options={options} values={values ?? []} onChange={(v) => onChange({ values: v })} />
+        ? <MultiPick label={label ?? 'Values'} colors={colors} options={options} values={values ?? []} onChange={(v) => onChange({ values: v })} />
         : <input placeholder="a, b, c" value={(values ?? []).join(', ')} onChange={(e) => onChange({ values: e.target.value.split(',').map((x) => x.trim()).filter(Boolean) })} />
   }
 }
@@ -119,26 +121,23 @@ function opPatch(kind: FieldKind, from: CondOp, to: CondOp): Partial<Cond> {
   return same ? { op: to } : { op: to, value: undefined, values: undefined }
 }
 
-function Chip({ label, kind, cond, options, lockOp, fields, kindFor, onPatch, onRemove }: {
-  label?: string; kind: FieldKind; cond: Cond; options: string[]; lockOp?: boolean
+function Chip({ label, kind, cond, options, colors, lockOp, fields, kindFor, onPatch, onRemove }: {
+  label?: string; kind: FieldKind; cond: Cond; options: string[]; colors?: Record<string, string>; lockOp?: boolean
   fields?: string[]; kindFor?: (field: string) => FieldKind; onPatch: (p: Partial<Cond>) => void; onRemove?: () => void
 }) {
   const def = opDef(kind, cond.op)
   return (
     <div className="fchip">
       {fields ? (
-        <select className="ffield" value={cond.field} onChange={(e) => onPatch({ field: e.target.value, op: defaultOp(kindFor ? kindFor(e.target.value) : kind), value: undefined, values: undefined })}>
-          {fields.map((f) => <option key={f}>{f}</option>)}
-        </select>
+        <Dropdown className="ffield" label="Field" value={cond.field} options={fields.map((f) => ({ value: f, label: f }))}
+          onPick={(f) => onPatch({ field: f, op: defaultOp(kindFor ? kindFor(f) : kind), value: undefined, values: undefined })} />
       ) : <span className="flabel">{label}</span>}
       {lockOp
         ? <span className="fop">{def.label}</span>
         : (
-          <select className="fopsel" value={cond.op} onChange={(e) => onPatch(opPatch(kind, cond.op, e.target.value as CondOp))}>
-            {OPS[kind].map((o) => <option key={o.op} value={o.op}>{o.label}</option>)}
-          </select>
+          <Dropdown className="fopsel" label="Condition" value={cond.op} options={OPS[kind].map((o) => ({ value: o.op, label: o.label }))} onPick={(o) => onPatch(opPatch(kind, cond.op, o as CondOp))} />
         )}
-      <CondValue kind={kind} op={cond.op} value={cond.value} values={cond.values} options={options} onChange={onPatch} />
+      <CondValue kind={kind} op={cond.op} value={cond.value} values={cond.values} options={options} colors={colors} label={label ?? cond.field} onChange={onPatch} />
       {onRemove && <button className="fx" onClick={onRemove} aria-label="Remove filter">✕</button>}
     </div>
   )
@@ -168,17 +167,14 @@ function SmallBar({ block, columns, rows, state, onChange, fixed }: BarProps) {
         : (
           <label className="fmatch" title="All: a record must match every filter (AND). Any: one matching filter is enough (OR).">
             <span>Match</span>
-            <select value={match} aria-label="Match all or any of the filters" onChange={(e) => onChange({ ...state, match: e.target.value as 'all' | 'any' })}>
-              <option value="all">all (and)</option>
-              <option value="any">any (or)</option>
-            </select>
+            <Dropdown label="Match all or any of the filters" value={match} options={[{ value: 'all', label: 'all (and)' }, { value: 'any', label: 'any (or)' }]} onPick={(v) => onChange({ ...state, match: v as 'all' | 'any' })} />
           </label>
         ))}
       {(c.filterBar ?? []).filter((b) => b.field).map((b) => {
         const [cond, kind] = effective(b, columns, state)
         const col = colOf(columns, cond.field)
         return (
-          <Chip key={pkey(b)} label={b.label || b.field} kind={kind} cond={cond} lockOp={b.lockOp}
+          <Chip key={pkey(b)} label={b.label || b.field} kind={kind} cond={cond} lockOp={b.lockOp} colors={col?.colors}
             fields={b.changeField ? fieldOptions(b, columns) : undefined} kindFor={(f) => kindOf(colOf(columns, f)?.uidt)}
             options={openChoices(choices(col, cond.field, rows), cond.field, fixed, kind)} onPatch={(p) => patchPreset(b, p)} />
         )
@@ -187,7 +183,7 @@ function SmallBar({ block, columns, rows, state, onChange, fixed }: BarProps) {
         const col = colOf(columns, a.field)
         const kind = kindOf(col?.uidt)
         return (
-          <Chip key={a.id} kind={kind} cond={a} fields={allowed} kindFor={(f) => kindOf(colOf(columns, f)?.uidt)} options={openChoices(choices(col, a.field, rows), a.field, fixed, kind)}
+          <Chip key={a.id} kind={kind} cond={a} colors={col?.colors} fields={allowed} kindFor={(f) => kindOf(colOf(columns, f)?.uidt)} options={openChoices(choices(col, a.field, rows), a.field, fixed, kind)}
             onPatch={(p) => onChange({ ...state, adhoc: state.adhoc.map((x) => (x.id === a.id ? { ...x, ...p } : x)) })}
             onRemove={() => onChange({ ...state, adhoc: state.adhoc.filter((x) => x.id !== a.id) })} />
         )

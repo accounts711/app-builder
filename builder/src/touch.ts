@@ -17,6 +17,8 @@ export const useUpright = () => useSyncExternalStore(listen, () => !!tall?.match
 /** True inside the finished app (and Preview) when it is used with a finger. Always false on the builder's own canvas and settings. */
 export const TouchCtx = createContext(false)
 export const useTouch = () => useContext(TouchCtx)
+/** True inside the finished app (and Preview), however it is used. The builder's canvas and settings share controls with it but keep their own look. */
+export const InAppCtx = createContext(false)
 
 /** Counts what is open over a record (its editors, a linked record, a picture), for whoever shows that record. */
 export const OverCtx = createContext<{ n: number } | undefined>(undefined)

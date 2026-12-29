@@ -2,6 +2,7 @@ import { useContext, useEffect, useId, useMemo, useRef, useState } from 'react'
 import type { FocusEvent, FormEvent, KeyboardEvent } from 'react'
 import { createRecord, uploadAttachments } from './api'
 import { allows } from './access-core'
+import { Dropdown } from './Dropdown'
 import { EditCtx } from './editing'
 import { canScan, initialValues, labelOf, missingFields, pendingUploads, stepOf, validate, valuesToSend, widgetOf } from './form-core'
 import type { FormValue } from './form-core'
@@ -46,12 +47,8 @@ export function Field({ f, col, value, error, block, appId, sourceId, busy, onCh
   } else if (w === 'checkbox') {
     input = <label className="fm-check"><input {...common} type="checkbox" checked={value === true} onChange={(e) => onChange(e.target.checked)} /> {f.placeholder || 'Yes'}</label>
   } else if (w === 'select') {
-    input = (
-      <select {...common} value={text} onChange={(e) => onChange(e.target.value)}>
-        <option value="">{f.placeholder || 'Choose…'}</option>
-        {(col.options ?? []).map((o) => <option key={o}>{o}</option>)}
-      </select>
-    )
+    input = <Dropdown id={id} label={labelOf(f)} required={f.required} invalid={!!error} describedBy={common['aria-describedby']} disabled={busy} value={text} onPick={onChange}
+      options={[{ value: '', label: f.placeholder || 'Choose…' }, ...options.map((o) => ({ value: o, label: o, color: col.colors?.[o] }))]} />
   } else if (w === 'longtext') {
     input = <textarea {...common} readOnly={busy} rows={4} value={text} placeholder={f.placeholder} onChange={(e) => onChange(e.target.value)} />
   } else if (w === 'files') {

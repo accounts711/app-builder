@@ -1,6 +1,8 @@
 import { useEffect, useId, useLayoutEffect, useRef, useState } from 'react'
 import type { CSSProperties, FocusEvent, KeyboardEvent, ReactNode, SyntheticEvent } from 'react'
 import { createPortal } from 'react-dom'
+import { Choices } from './Choices'
+import type { Choice } from './dropdown-core'
 import { oneTap } from './one-tap'
 import { useKeyboardRoom, useOver, useTouch } from './touch'
 import './css/sheet.css'
@@ -61,21 +63,14 @@ export function Sheet({ title, sub, head, footer, kind = 'panel', width, classNa
     </div>, host)
 }
 
-export interface BigChoice { value: string; label: string; /** a CSS colour for the dot in front */ color?: string; disabled?: boolean }
-/** A few big choices to tap: a status, a lane. The one it has now is ticked; tapping it just closes the sheet. */
-export function ChoiceSheet({ title, sub, options, value, onPick, onClose, footer }: {
-  title: ReactNode; sub?: ReactNode; options: BigChoice[]; value?: string; onPick: (v: string) => void; onClose: () => void; footer?: ReactNode
+export type BigChoice = Choice
+/** Choices to tap in a card at the bottom, with a box to type in above them: a status, a lane. The one it has now is ticked; tapping it just closes the sheet. `values`: several may be on, and the card stays open. */
+export function ChoiceSheet({ title, sub, options, value, values, typed, onPick, onClose, footer }: {
+  title: string; sub?: ReactNode; options: BigChoice[]; value?: string; values?: string[]; typed?: string; onPick: (v: string) => void; onClose: () => void; footer?: ReactNode
 }) {
   return (
-    <Sheet kind="choose" title={title} sub={sub} onClose={onClose} footer={footer}>
-      <div className={'big-choices' + (options.length > 8 ? ' many' : '')} role="listbox" aria-label={typeof title === 'string' ? title : 'Choices'}>
-        {options.map((o) => (
-          <button key={o.value} type="button" role="option" aria-selected={o.value === value} disabled={o.disabled} className={'big-choice' + (o.value === value ? ' on' : '')}
-            onClick={() => (o.value === value ? onClose() : onPick(o.value))}>
-            {o.color && <i style={{ background: o.color }} />}<span>{o.label}</span>{o.value === value && <b aria-hidden="true">✓</b>}
-          </button>
-        ))}
-      </div>
+    <Sheet kind="choose" className="choices" title={title} sub={sub} onClose={onClose} footer={footer}>
+      <Choices label={title} options={options} picked={values ?? (value === undefined ? [] : [value])} multi={!!values} typed={typed} onPick={(v) => (!values && v === value ? onClose() : onPick(v))} />
     </Sheet>
   )
 }

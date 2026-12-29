@@ -23,7 +23,7 @@ import { PortalFrame } from './PortalFrame'
 import { go as routerGo, Link } from './router'
 import { cssVarsFor, fontLinkFor, logoSrc, themeClass } from './theme'
 import type { AppLayout, Filter, NcRecord, Page } from './types'
-import { TouchCtx, useCoarse, useUpright } from './touch'
+import { InAppCtx, TouchCtx, useCoarse, useUpright } from './touch'
 import './css/theme.css'
 import './css/print.css'
 import { ColumnOf } from './ColumnOf'
@@ -223,7 +223,7 @@ export function AppFrame({ layout, pageId, onPage, pageTo, actions, footer, appI
   const first = navItems(layout.pages).flatMap((it) => (it.kind === 'page' ? [it.page] : it.pages)).slice(0, 4)
 
   return (
-    <TouchCtx.Provider value={touch}><EditCtx.Provider value={{ appId, role, user }}><PopupViewsCtx.Provider value={layout.popupViews ?? []}><FieldMapCtx.Provider value={layout.fieldMap}>
+    <InAppCtx.Provider value><TouchCtx.Provider value={touch}><EditCtx.Provider value={{ appId, role, user }}><PopupViewsCtx.Provider value={layout.popupViews ?? []}><FieldMapCtx.Provider value={layout.fieldMap}>
     <NavCtx.Provider value={nav}><DateRangeCtx.Provider value={dates}><ChartsCtx.Provider value={charts}>
     <div className={'frame ' + themed.className + (bar ? ' has-bar' : '') + (page?.print?.breaks === 'lists' ? ' print-lists' : '')} style={themed.style}>
       {!bar && <nav className="appnav">{head}{pages}{footer && <div className="nav-foot">{footer}</div>}</nav>}
@@ -253,6 +253,6 @@ export function AppFrame({ layout, pageId, onPage, pageTo, actions, footer, appI
       {idleOut && <IdleGuard minutes={layout.idleMinutes} />}
     </div>
     </ChartsCtx.Provider></DateRangeCtx.Provider></NavCtx.Provider>
-    </FieldMapCtx.Provider></PopupViewsCtx.Provider></EditCtx.Provider></TouchCtx.Provider>
+    </FieldMapCtx.Provider></PopupViewsCtx.Provider></EditCtx.Provider></TouchCtx.Provider></InAppCtx.Provider>
   )
 }

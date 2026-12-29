@@ -37,7 +37,7 @@ function PromptForm({ ask: { button, cols, row, count, preset, resolve }, appId,
     document.addEventListener('keydown', k); window.addEventListener('app-visit-ended', over)
     return () => { document.removeEventListener('keydown', k); window.removeEventListener('app-visit-ended', over) }
   })
-  useEffect(() => { if (!touch) form.current?.querySelector<HTMLElement>('input, select, textarea')?.focus() }, [touch])
+  useEffect(() => { if (!touch) form.current?.querySelector<HTMLElement>('input, select, textarea, .dd')?.focus() }, [touch])
   const get = (f: string) => { const a = answersOf(values); return f in a ? a[f] : row?.[f] }
   const save = async () => {
     const answers = answersOf(values), bad = promptProblems(prompts, answers, row ?? {})

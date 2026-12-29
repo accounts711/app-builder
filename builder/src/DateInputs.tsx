@@ -2,6 +2,7 @@
 // "exact date" (with a date picker), and for "is within" the past / next week, month, year, a number of days, or a calendar
 // week / month / year. Shared by the fixed filters (FilterEditor) and the filters people can change (FilterBar).
 import { useState } from 'react'
+import { Dropdown } from './Dropdown'
 import { DATE_MODES, WITHIN_PRESETS, dateMode, dateValue } from './filter-core'
 import { FIRST_DAYS, FIRST_PERIODS, periodLabel, spanOf, spanValue } from './touch-forms-core'
 import { Stepper } from './TouchInputs'
@@ -12,12 +13,8 @@ export function DateValueInput({ value, onChange }: { value?: string; onChange: 
   const { mode, days, date } = dateMode(value)
   return (
     <span className="datein">
-      <select value={mode} aria-label="Which day" onChange={(e) => {
-        const m = e.target.value
-        onChange(dateValue(m, m === 'days_ago' || m === 'days_from_now' ? (days || '7') : undefined, m === 'exact' ? date : undefined))
-      }}>
-        {DATE_MODES.map((m) => <option key={m.id} value={m.id}>{m.label}</option>)}
-      </select>
+      <Dropdown label="Which day" value={mode} options={DATE_MODES.map((m) => ({ value: m.id, label: m.label }))}
+        onPick={(m) => onChange(dateValue(m, m === 'days_ago' || m === 'days_from_now' ? (days || '7') : undefined, m === 'exact' ? date : undefined))} />
       {(mode === 'days_ago' || mode === 'days_from_now') && (
         <input type="number" min={0} step={1} inputMode="numeric" className="days" value={days ?? ''} aria-label="Number of days" placeholder="days"
           onChange={(e) => onChange(dateValue(mode, e.target.value))} />
@@ -42,16 +39,10 @@ export function WithinInput({ value, onChange, hide, spans }: { value?: string; 
   const sel = listed ? v : n ? `${n[1]}_N` : span ? 'span' : v
   return (
     <span className="datein">
-      <select value={sel} aria-label="Period" onChange={(e) => {
-        const id = e.target.value
+      <Dropdown label="Period" value={sel} onPick={(id) => {
         setAsked(id === 'span')
         onChange(id === 'past_N' || id === 'next_N' ? `${id.slice(0, 4)}_${n?.[2] || '14'}` : id === 'span' ? spanValue('', '') : id)
-      }}>
-        <option value="">choose…</option>
-        {presets.map((p) => <option key={p.id} value={p.id}>{p.label}</option>)}
-        {spans && <option value="span">pick dates on a calendar…</option>}
-        {v && !listed && !n && !span && <option value={v}>{v}</option>}
-      </select>
+      }} options={[{ value: '', label: 'choose…' }, ...presets.map((p) => ({ value: p.id, label: p.label })), ...(spans ? [{ value: 'span', label: 'pick dates on a calendar…' }] : []), ...(v && !listed && !n && !span ? [{ value: v, label: v }] : [])]} />
       {span && <RangeButton from={span.from} to={span.to} startOpen={asked} onChange={(f, t) => onChange(spanValue(f, t))} />}
       {n && !listed && (
         <input type="number" min={1} step={1} inputMode="numeric" className="days" value={n[2]} aria-label="Number of days"

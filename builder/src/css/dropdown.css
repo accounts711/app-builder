@@ -1,0 +1,75 @@
+/* Dropdowns in the finished app (Dropdown.tsx, Choices.tsx, Floating.tsx): the closed box, the list to type in, and its roomy choices.
+   The builder's own dropdowns are the browser's <select> (styles.css). */
+
+/* ---- the closed box: looks like the other boxes ---- */
+.dd, .dd:hover { display: inline-flex; align-items: center; gap: 8px; min-width: 0; max-width: 100%; min-height: 40px; padding: 5px 30px 5px 12px; text-align: left; font-weight: inherit; line-height: 1.25;
+  background-color: var(--panel); background-image: var(--chev); background-repeat: no-repeat; background-position: right 11px center; background-size: 10px 6px; }
+.dd > span { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.dd > i, .dd-opt > i { flex: none; width: 11px; height: 11px; border-radius: 50%; }
+.dd.unset > span { color: var(--mute); }
+.dd:hover:not(:disabled), .dd[aria-expanded=true] { border-color: var(--iface, var(--accent)); }
+.dd:focus-visible { outline: none; border-color: var(--iface, var(--accent)); box-shadow: 0 0 0 3px color-mix(in srgb, var(--iface, var(--accent)) 22%, transparent); }
+.rec-look:is(.filled, .on-fill) .dd { background-color: #fff; color: #1d2433; }
+
+/* where it stands */
+.fchip .dd { min-height: 34px; padding: 3px 26px 3px 9px; font-size: 13px; border-color: transparent; background-color: color-mix(in srgb, var(--ink) 4%, transparent); background-position: right 9px center; }
+.fchip .dd:hover:not(:disabled) { background-color: color-mix(in srgb, var(--ink) 9%, transparent); }
+.fchip .dd:is(.ffield, .fopsel, .fval) { max-width: 240px; }
+.datein > .dd { flex: 1 1 auto; }
+.fm-field .dd { display: flex; width: 100%; box-sizing: border-box; min-height: 42px; }
+.fm-field.bad .dd { border-color: #dc2626; }
+.dup-link > .dd, .rec-side.editing .dd { width: 100%; box-sizing: border-box; }
+.tc .vq-g .dd { min-height: 34px; padding: 4px 28px 4px 10px; font-size: 12.5px; border-radius: 8px; }
+.ask-inline .dd { min-width: 140px; max-width: 220px; min-height: 40px; }
+.dd.pick, .dd.pick:hover { gap: 6px; padding: 4px 28px 4px 13px; min-height: 36px; border: 1.5px solid currentColor; border-radius: 99px; font-weight: 700; background-image: none; position: relative; }
+.dd.pick::after { content: ''; position: absolute; right: 11px; top: 50%; width: 10px; height: 6px; margin-top: -3px; background: currentColor; -webkit-mask: var(--chev-shape) no-repeat center / 10px 6px; mask: var(--chev-shape) no-repeat center / 10px 6px; }
+.dd.pick > span { color: inherit; } .dd.pick > i { display: none; }
+.dd.celled { width: 100%; border: 0; border-radius: 0; box-sizing: border-box; outline: 2px solid var(--accent); outline-offset: -2px; }
+td.picking > .dd.celled { position: absolute; inset: 0; height: 100%; min-height: 0; padding-block: 0; }
+td.picking:has(> .dd.celled)::after { display: none; }
+
+/* ---- what floats beside it ---- */
+.floating { position: fixed; left: 0; top: 0; z-index: 95; box-sizing: border-box; display: flex; flex-direction: column; overflow: auto; overscroll-behavior: contain; background: var(--panel); color: var(--ink); border: 1px solid var(--line);
+  border-radius: 13px; box-shadow: 0 14px 40px rgba(15, 23, 42, .24), 0 2px 6px rgba(15, 23, 42, .1); font-size: 15px; font-weight: 400; text-align: left; cursor: default; outline: 0; }
+.dd-pop { overflow: hidden; }
+.dd-in { display: flex; flex-direction: column; min-height: 0; flex: 0 1 auto; }
+
+/* ---- the list ---- */
+.dd-choices { display: flex; flex-direction: column; min-height: 0; }
+.dd-head { flex: none; padding: 8px 8px 6px; background: var(--panel); }
+.dd-choices .dd-find { width: 100%; box-sizing: border-box; min-height: 40px; padding: 6px 12px; font-size: 15px; border: 1px solid color-mix(in srgb, var(--ink) 24%, var(--panel)); border-radius: 9px; background: var(--bg); color: var(--ink); }
+.dd-choices .dd-find:focus { outline: none; border-color: var(--iface, var(--accent)); box-shadow: 0 0 0 3px color-mix(in srgb, var(--iface, var(--accent)) 22%, transparent); }
+.dd-list { position: relative; min-height: 0; overflow: auto; overscroll-behavior: contain; display: flex; flex-direction: column; gap: 6px; padding: 2px 8px 8px; }
+.dd-list .dd-opt, .dd-list .dd-opt:hover { flex: none; display: flex; align-items: center; gap: 11px; width: 100%; min-height: 44px; padding: 6px 12px; text-align: left; font-size: 15px; font-weight: 400; line-height: 1.25; color: var(--ink); background: var(--panel); border: 1px solid color-mix(in srgb, var(--ink) 20%, var(--panel)); border-radius: 9px; }
+.dd-opt > span { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+.dd-opt > b { flex: none; color: var(--iface, var(--accent)); }
+.dd-list .dd-opt.none:not(.on) > span { color: var(--mute); }
+.dd-list .dd-opt.on { font-weight: 650; border-color: var(--iface, var(--accent)); }
+.dd-list .dd-opt.hi { border-color: var(--iface, var(--accent)); background: color-mix(in srgb, var(--iface, var(--accent)) 12%, var(--panel)); }
+.dd-opt mark { background: color-mix(in srgb, var(--iface, var(--accent)) 28%, transparent); color: inherit; border-radius: 3px; }
+.dd-note { flex: none; margin: 0; padding: 6px 14px 12px; color: var(--mute); font-size: 14px; }
+.dd-note:empty { display: none; }
+.dd-foot { flex: none; display: flex; gap: 8px; padding: 8px; border-top: 1px solid var(--line); }
+.dd-foot > button { flex: 1; min-height: 40px; border-radius: 9px; }
+
+/* ---- with a finger: a card at the bottom (ChoiceSheet), over question windows too ---- */
+.sheet-bg:has(> .sheet.choices) { z-index: 95; }
+.sheet.choose.choices { width: min(560px, 100%); }
+.sheet.choices > .sheet-body { padding: 0; display: flex; flex-direction: column; }
+.sheet .dd-choices { display: block; }
+.sheet .dd-head { position: sticky; top: 0; z-index: 1; padding: 2px 16px 10px; }
+.sheet .dd-list { overflow: visible; gap: 8px; padding: 2px 16px 16px; }
+.touch .frame .dd { min-height: var(--tap, 48px); font-size: 16px; }
+.touch .frame .sheet .dd-choices .dd-find { min-height: 52px; font-size: 17px; border-radius: 12px; background: var(--bg); }
+.sheet .dd-list .dd-opt, .sheet .dd-list .dd-opt:hover { min-height: 54px; padding: 8px 16px; font-size: 17px; border-width: 1.5px; border-radius: 12px; }
+
+/* the record picker of a link field: the same room and edges */
+.frame .lp-list, .dialog .lp-list { max-height: 330px; padding: 8px; display: flex; flex-direction: column; gap: 6px; }
+:is(.frame, .dialog) .lp-list li:not(.lp-msg) { flex: none; display: flex; align-items: center; min-height: 44px; box-sizing: border-box; padding: 6px 12px; border: 1px solid color-mix(in srgb, var(--ink) 20%, var(--panel)); border-radius: 9px; font-size: 15px; white-space: normal; overflow-wrap: anywhere; }
+:is(.frame, .dialog) .lp-list li:is(.on, .sel):not(.lp-msg) { border-color: var(--accent); }
+.touch .frame .lp-rows { gap: 8px; }
+.touch .frame .lp-row, .touch .frame .lp-row:hover { border: 1.5px solid color-mix(in srgb, var(--ink) 20%, var(--panel)); border-radius: 12px; }
+.touch .frame .lp-row.on { border-color: var(--pick); }
+
+@media (forced-colors: active) { .dd-opt.hi { outline: 2px solid; outline-offset: -3px; } }
+@media print { .floating { display: none !important; } }

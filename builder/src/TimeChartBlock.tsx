@@ -2,6 +2,7 @@
 // year to compare. The maths is in timechart-core.ts (buildChart); this file loads the rows, keeps them live, and draws the
 // model like the approved mockup's staff card: headline, summary, quick controls, a legend in words, an SVG chart with one
 // tooltip per period (mouse and keyboard), small multiples, "Show as table", notes and "Based on…".
+import { Dropdown } from './Dropdown'
 import { Loading, Skeleton } from './Loading'
 import { drillReady } from './drill-core'
 import type { DrillAt } from './drill-core'
@@ -860,14 +861,12 @@ export function TimeChartBlock({ block, fieldMap: fmProp, editor }: { block: Blo
     const was = design0.range === 'custom' && !dates, custom = cfg.range === 'custom'
     ctr.push(
       <div className="vq-g" key="dates" role="group" aria-label="Dates"><span className="vq-l" aria-hidden="true">Dates</span>
-        <select data-chart-viewer="dates" aria-label="Dates" value={was ? 'own' : cfg.range} onChange={(e) => {
-          const v = e.target.value, r = rangeOf(cfg, now)
+        <Dropdown data={{ 'data-chart-viewer': 'dates' }} label="Dates" value={was ? 'own' : cfg.range} onPick={(v) => {
+          const r = rangeOf(cfg, now)
           setTip(null); setStops({})
           setDates(v === 'own' ? undefined : v === 'custom' ? { range: 'custom', from: ymd(r.start), to: ymd(r.end - 1) } : { range: v as TcRange })
-        }}>
-          {design0.range === 'custom' && <option value="own">{windowOf({ range: 'custom', from: design0.from, to: design0.to }, now).label}</option>}
-          {RANGE_OPTIONS.map((o) => <option key={o.value} value={o.value}>{o.value === 'custom' ? 'Pick dates…' : o.label}</option>)}
-        </select>
+        }} options={[...(design0.range === 'custom' ? [{ value: 'own', label: windowOf({ range: 'custom', from: design0.from, to: design0.to }, now).label }] : []),
+          ...RANGE_OPTIONS.map((o) => ({ value: o.value as string, label: o.value === 'custom' ? 'Pick dates…' : o.label }))]} />
         {custom && !was && <PickDates from={cfg.from ?? ''} to={cfg.to ?? ''} onPick={(from, to) => setDates({ range: 'custom', from, to })} />}
       </div>)
   }

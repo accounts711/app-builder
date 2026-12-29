@@ -1,3 +1,4 @@
+import { Dropdown } from './Dropdown'
 import { useEffect, useRef, useState } from 'react'
 import type { DuplicatePlan } from './api'
 import { dayDate, dayText, MAX_COPIES, monthDays, ready, toggleDay } from './duplicate-core'
@@ -135,10 +136,7 @@ function DuplicateWindow({ req, onClose }: { req: DuplicateRequest; onClose: () 
               <div className="dup-link fixed" key={t.field}><span>{t.field}</span><i>{t.from ? `← ${t.from}` : 'left empty'}</i></div>
             ) : (
               <label className="dup-link" key={t.field}><span>{t.field}</span>
-                <select value={connect[t.field] ?? ''} disabled={busy} onChange={(e) => setConnect((c) => ({ ...c, [t.field]: e.target.value }))}>
-                  <option value="">Leave empty</option>
-                  {t.options.map((o) => <option key={o} value={o}>Copy {o}</option>)}
-                </select>
+                <Dropdown label={t.field} value={connect[t.field] ?? ''} disabled={busy} onPick={(v) => setConnect((c) => ({ ...c, [t.field]: v }))} options={[{ value: '', label: 'Leave empty' }, ...t.options.map((o) => ({ value: o, label: `Copy ${o}` }))]} />
               </label>
             ))}
             <small>{days.locked ? 'The admin set these.' : 'A copied value is stored on each new day. Money fields are never offered.'}</small>

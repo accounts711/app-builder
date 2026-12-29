@@ -61,7 +61,7 @@ export function QuickDates({ value, time, disabled, onChange }: { value: string;
   )
 }
 
-/** One choice out of many: a box that opens big choices (with a search box when the list is long). */
+/** One choice out of many: a box that opens the choices in a card, with a search box. */
 export function PickBox({ id, title, options, colors, value, placeholder, required, disabled, invalid, describedBy, onChange }: {
   id?: string; title: string; options: string[]; colors?: Record<string, string>; value: string; placeholder?: string; required?: boolean
   disabled?: boolean; invalid?: boolean; describedBy?: string; onChange: (v: string) => void
@@ -74,9 +74,7 @@ export function PickBox({ id, title, options, colors, value, placeholder, requir
       <button id={id} type="button" className={'pickbox' + (value ? '' : ' empty')} aria-haspopup="dialog" aria-invalid={invalid || undefined} aria-describedby={describedBy} disabled={disabled} onClick={() => setOpen(true)}>
         {value && colors?.[value] && <i style={{ background: colors[value] }} />}<span>{value || placeholder || 'Choose…'}</span><b aria-hidden="true">▾</b>
       </button>
-      {open && (options.length > 16
-        ? <Sheet title={title} className="flt-sheet tall" onClose={close} footer={none}><Tiles options={options} picked={value ? [value] : []} colors={colors} onTap={(o) => (o === value ? close() : pick(o))} /></Sheet>
-        : <ChoiceSheet title={title} options={options.map((o) => ({ value: o, label: o, color: colors?.[o] }))} value={value} onPick={pick} onClose={close} footer={none} />)}
+      {open && <ChoiceSheet title={title} options={options.map((o) => ({ value: o, label: o, color: colors?.[o] }))} value={value} onPick={pick} onClose={close} footer={none} />}
     </>
   )
 }

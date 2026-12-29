@@ -6,13 +6,14 @@ import { runRecordAction } from './api'
 import { canPress, conditionText, holdsAll, rulesOf } from './action-core'
 import { cellText } from './data'
 import { askConfirm } from './dialogs'
+import { Dropdown } from './Dropdown'
 import { ActionCtx, EditCtx } from './editing'
 import { notify, runAction } from './n8n'
 import { btnStyle, shapeCls } from './button-look'
 import { getColumns } from './nocodb'
 import { usePromptForm } from './PromptForm'
 import { offered, promptConfirms, promptProblems, promptsOf, ruleHolds, seenOf } from './prompts-core'
-import { soft } from './select-colors'
+import { soft, solid } from './select-colors'
 import type { ActionButton, Block, ColumnMeta, NcRecord } from './types'
 import { saved } from './undo'
 import './css/lists.css'
@@ -42,6 +43,8 @@ function useSaving(button: ActionButton, block: Block, row: NcRecord) {
   return { cols, busy, lock, save }
 }
 
+const dot = (c?: string) => solid(c)?.bg
+
 export function PickButton({ button, block, row, disabled }: { button: ActionButton; block: Block; row: NcRecord; disabled?: boolean }) {
   const ctx = useContext(EditCtx), scope = useContext(ActionCtx), { cols, busy, lock, save } = useSaving(button, block, row)
   const form = usePromptForm({ appId: ctx.appId, block: { ...block, id: scope.blockId ?? block.id }, sourceId: scope.sourceId })
@@ -70,11 +73,9 @@ export function PickButton({ button, block, row, disabled }: { button: ActionBut
   }
   return (
     <span className="pick-wrap" onClick={(e) => e.stopPropagation()} onDoubleClick={(e) => e.stopPropagation()}>
-      <select className="pick" style={look} value="" aria-label={`${button.label || first.label || first.field}, now ${now || 'empty'}`} disabled={disabled || busy || !fits || !cols.length}
-        title={fits ? undefined : `Only works when ${conditionText(rulesOf(button))}`} onChange={(e) => void choose(e.target.value)}>
-        <option value="">{busy ? 'Saving…' : shown}</option>
-        {choices.map((o) => <option key={o.value} value={o.value}>{o.label || o.value}</option>)}
-      </select>
+      <Dropdown className="pick" style={look} value="" label={button.label || first.label || first.field} disabled={disabled || busy || !fits || !cols.length}
+        title={fits ? undefined : `Only works when ${conditionText(rulesOf(button))}`} onPick={(v) => void choose(v)}
+        options={[{ value: '', label: busy ? 'Saving…' : shown, color: dot(here?.color ?? col?.colors?.[now]) }, ...choices.map((o) => ({ value: o.value, label: o.label || o.value, color: dot(own.find((x) => x.value === o.value)?.color ?? col?.colors?.[o.value]) }))]} />
       {form.window}
     </span>
   )
@@ -118,9 +119,7 @@ export function InlineButton({ button, block, row, disabled, window: otherwise }
         const label = p.label || p.field, v = typed[p.field] ?? now, on = (e: { target: { value: string } }) => setTyped((t) => ({ ...t, [p.field]: e.target.value })), need = !!p.required || ruleHolds(p.requiredWhen, get)
         const known = list?.find((o) => o.value.toLowerCase() === v.toLowerCase())
         return list ? (
-          <select key={p.field} aria-label={label} aria-required={need} disabled={busy || disabled || !fits} value={known?.value ?? ''} onChange={on}>
-            <option value="">{label}</option>{list.map((o) => <option key={o.value} value={o.value}>{o.label}</option>)}
-          </select>
+          <Dropdown key={p.field} label={label} required={need} disabled={busy || disabled || !fits} value={known?.value ?? ''} onPick={(value) => on({ target: { value } })} options={[{ value: '', label }, ...list]} />
         ) : <input key={p.field} type={box} aria-label={label} aria-required={need} placeholder={label} disabled={busy || disabled || !fits} value={v} onChange={on} onKeyDown={(e) => { e.stopPropagation(); if (e.key === 'Enter' && !wrong && !nothing) void press() }} />
       })}
       <button type="button" className={'action-btn' + shapeCls(button)} style={btnStyle(button)} disabled={busy || disabled || !fits || !!wrong || nothing} title={!fits ? `Only works when ${conditionText(rulesOf(button))}` : wrong} onClick={() => void press()}>{busy ? 'Saving…' : button.label}</button>

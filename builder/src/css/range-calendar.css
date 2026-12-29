@@ -3,8 +3,8 @@
 .rcal-btn { white-space: nowrap; display: inline-flex; align-items: center; gap: 5px; }
 .fchip .rcal-btn { border-color: transparent; padding: 4px 6px; font-size: 13px; background: color-mix(in srgb, var(--ink) 4%, transparent); }
 .fchip .rcal-btn:hover { background: color-mix(in srgb, var(--ink) 9%, transparent); }
-.rcal-pop { position: fixed; inset: auto; margin: 0; z-index: 60; color: var(--ink); font-size: 14px; outline: 0; background: var(--panel, #fff); border: 1px solid var(--line, #d9dde3); border-radius: 10px; box-shadow: 0 8px 24px rgb(0 0 0 / 0.14); padding: 10px; }
-.rcal { display: flex; flex-direction: column; gap: 6px; min-width: 260px; user-select: none; }
+.rcal-pop { padding: 10px; font-size: 14px; }
+.rcal { display: flex; flex-direction: column; gap: 6px; min-width: 260px; user-select: none; outline: 0; }
 .rcal-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
 .rcal-head strong { font-size: 14px; }
 .rcal-head button { border: 0; background: transparent; font-size: 18px; line-height: 1; padding: 4px 10px; border-radius: 6px; cursor: pointer; }

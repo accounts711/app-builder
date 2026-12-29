@@ -10,6 +10,9 @@ import { fromDateTimeLocal, linkKey, stepOf, toDateTimeLocal } from './form-core
 import { httpUrl } from './link-core'
 import { LinkPicker } from './LinkPicker'
 import { solid } from './select-colors'
+import { Choices } from './Choices'
+import { Dropdown } from './Dropdown'
+import { InAppCtx } from './touch'
 import { ChoiceSheet, Sheet } from './Sheet'
 import { choicesOf, nudge, quickDay } from './touch-edit-core'
 import { isLinkType } from './types'
@@ -164,7 +167,7 @@ function AttachmentEditor({ col, value, block, sourceId, onCommit, onCancel, tou
   )
 }
 
-function Choices({ col, now }: { col: ColumnMeta; now: string }) {
+function OptionTags({ col, now }: { col: ColumnMeta; now: string }) {
   const opts = col.options ?? []
   return <><option value="">(empty)</option>{now && !opts.includes(now) ? <option value={now}>{now}</option> : null}{opts.map((o) => <option key={o}>{o}</option>)}</>
 }
@@ -175,11 +178,12 @@ function Choices({ col, now }: { col: ColumnMeta; now: string }) {
  */
 const OPENS = typeof HTMLSelectElement === 'undefined' || 'showPicker' in HTMLSelectElement.prototype
 export function QuickSelect({ col, value, onPick }: { col?: ColumnMeta; value: unknown; onPick: (v: unknown) => void }) {
-  if (OPENS || !col || editKind(col) !== 'select') return null
+  const inApp = useContext(InAppCtx)
+  if (OPENS || inApp || !col || editKind(col) !== 'select') return null   // (the app's own dropdown opens by itself in any browser)
   const now = toText(value), stop = (e: React.SyntheticEvent) => e.stopPropagation()
   return (
     <select className="quick-sel" tabIndex={-1} aria-label={col.title} title={editTip('single')} value={now} onClick={stop} onDoubleClick={stop} onKeyDown={stop}
-      onChange={(e) => { e.target.blur(); onPick(e.target.value || null) }}><Choices col={col} now={now} /></select>
+      onChange={(e) => { e.target.blur(); onPick(e.target.value || null) }}><OptionTags col={col} now={now} /></select>
   )
 }
 
@@ -190,7 +194,7 @@ export function QuickSelect({ col, value, onPick }: { col?: ColumnMeta; value: u
 export function CellEditor({ col, value, onCommit, onCancel, block, sourceId }: {
   col: ColumnMeta; value: unknown; onCommit: (v: unknown) => void; onCancel: () => void; block?: Block; sourceId?: string
 }) {
-  const ctx = useContext(EditCtx)
+  const ctx = useContext(EditCtx), inApp = useContext(InAppCtx)
   const [start] = useState(() => draftOf(col, value))   // what it was when it opened: a colleague's change meanwhile is not "a change" made here
   const [draft, setDraft] = useState<string>(start)
   const done = useRef(false)
@@ -233,6 +237,11 @@ export function CellEditor({ col, value, onCommit, onCancel, block, sourceId }: 
   }
   if (col.uidt === 'SingleSelect') {
     const choose = (v: string) => finish(v || null, v !== start)
+    if (inApp) {
+      const list = col.options ?? [], all = start && !list.includes(start) ? [start, ...list] : list
+      return <Dropdown cell className="celled" label={col.title} value={start} onPick={choose} onClose={() => finish(null, false)}
+        options={[...all.map((o) => ({ value: o, label: o, color: solid(col.colors?.[o])?.bg })), { value: '', label: '(empty)' }]} />
+    }
     // Where the browser draws the open list itself (styles.css), clicks and keys on it arrive here with the option as their target.
     // Picking the choice it already has is no "change", but it closes the box as well.
     const optionOf = (e: React.SyntheticEvent) => (e.target as HTMLElement).closest?.('option') as HTMLOptionElement | null
@@ -259,7 +268,7 @@ export function CellEditor({ col, value, onCommit, onCancel, block, sourceId }: 
         onChange={(e) => { if (Date.now() > skip.current) choose(e.target.value) }}
         // focus moving onto the options of the open list is not leaving the box
         onBlur={(e) => { if (!e.currentTarget.contains(e.relatedTarget as Node | null)) finish(null, false) }}>
-        <Choices col={col} now={start} />
+        <OptionTags col={col} now={start} />
       </select>
     )
   }
@@ -342,18 +351,9 @@ function TouchMulti({ col, value, title, onDone }: { col: ColumnMeta; value: unk
   const list = all.filter((x) => on.includes(x))
   const save = () => onDone(list.length !== start.length || list.some((x) => !start.includes(x)) ? { v: list.join(',') || null } : undefined)
   return (
-    <Sheet kind="choose" className="touch-ed" title={title} sub="Tap all that apply" onClose={() => onDone()}
+    <Sheet kind="choose" className="touch-ed choices" title={title} sub="Tap all that apply" onClose={() => onDone()}
       footer={<><button type="button" onClick={() => onDone()}>Cancel</button><button type="button" className="primary" onClick={save}>Save</button></>}>
-      <div className={'big-choices' + (all.length > 8 ? ' many' : '')}>
-        {all.map((o) => {
-          const is = on.includes(o), color = solid(col.colors?.[o])?.bg
-          return (
-            <button key={o} type="button" aria-pressed={is} className={'big-choice' + (is ? ' on' : '')} onClick={() => setOn(is ? on.filter((x) => x !== o) : [...on, o])}>
-              {color && <i style={{ background: color }} />}<span>{o}</span>{is && <b aria-hidden="true">✓</b>}
-            </button>
-          )
-        })}
-      </div>
+      <Choices multi label={title} picked={on} options={all.map((o) => ({ value: o, label: o, color: solid(col.colors?.[o])?.bg }))} onPick={(o) => setOn(on.includes(o) ? on.filter((x) => x !== o) : [...on, o])} />
     </Sheet>
   )
 }

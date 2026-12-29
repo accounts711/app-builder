@@ -1,3 +1,4 @@
+import { Dropdown } from './Dropdown'
 import { useContext, useEffect, useId, useRef, useState } from 'react'
 import type { KeyboardEvent } from 'react'
 import { backLabel, barSpan, defaultSel, presetsOf, singleDay, stepLabel, stepRange, stepWords } from './daterange-core'
@@ -132,10 +133,7 @@ export function DateRangeBar({ range }: { range?: PageDateRange }) {
       </div>
       {/* the same choices as a list, on narrow screens (css/daterange.css shows one or the other) */}
       <label className="dr-select">Dates
-        <select value={cur ?? ''} onChange={(e) => pick(e.target.value as TcRange)}>
-          {stepped && <option value="">{stepped}</option>}
-          {list.map((r) => <option key={r} value={r}>{RANGE_LABELS[r]}</option>)}
-        </select>
+        <Dropdown label="Dates" value={cur ?? ''} onPick={(r) => { if (r) pick(r as TcRange) }} options={[...(stepped ? [{ value: '', label: stepped }] : []), ...list.map((r) => ({ value: r, label: RANGE_LABELS[r] }))]} />
       </label>
       {cur === 'custom' && <CustomDates from={sel.from} to={sel.to} onChange={(from, to) => setSel({ range: 'custom', from, to })} />}
       {span}
