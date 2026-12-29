@@ -7,7 +7,7 @@
   .rl { container-type: normal; display: block; }
   .rl-item { margin-bottom: 8px; }
   .frame-main { height: auto !important; overflow: visible !important; padding: 0 !important; }
-  .appnav, .bottombar, .toasts, .page-head button, .page-head a, .page-search, .dr-bar :is(button, select, input), .filterbar, .flt-bar, .paste, .start-hidden, .grid-search, .pager, .live, .editchip, .list-part button,
+  .appnav, .bottombar, .toasts, .page-head button, .page-head a, .page-search, .dr-bar :is(button, select, input), .filterbar, .flt-bar, .paste, .start-hidden, .grid-search, .cal-find, .pager, .live, .editchip, .list-part button,
   .actions-cell, .tick-cell, .open-cell, .chev-cell, .row-open, .row-chev, .rl-open, .row-go, .bulkbar, .block.print-hide, .frame > :is(.sheet-bg, .modal-bg), .print-btn, .card-actions, .times-side, .times-save, .times-bar button, .times-bar .check { display: none !important; }
   .view-canvas { display: block !important; padding: 0 !important; overflow: visible !important; }
   /* tiles and other narrow elements still sit side by side */

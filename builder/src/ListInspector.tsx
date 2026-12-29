@@ -9,9 +9,9 @@ import type { Block, BlockConfig, ColumnMeta, Page } from './types'
 type SetC = (p: Partial<BlockConfig>) => void
 const toggle = (list: string[], f: string, on: boolean) => (on ? [...list.filter((x) => x !== f), f] : list.filter((x) => x !== f))
 /** Fields that can hold a number to look up or a text to search. */
-const LOOKUP = new Set(['SingleLineText', 'LongText', 'Email', 'PhoneNumber', 'URL', 'Number', 'Decimal', 'ID', 'AutoNumber', 'Formula', 'Lookup', 'Rollup', 'Barcode', 'SingleSelect', 'MultiSelect', 'LinkToAnotherRecord'])
+export const LOOKUP = new Set(['SingleLineText', 'LongText', 'Email', 'PhoneNumber', 'URL', 'Number', 'Decimal', 'ID', 'AutoNumber', 'Formula', 'Lookup', 'Rollup', 'Barcode', 'SingleSelect', 'MultiSelect', 'LinkToAnotherRecord'])
 
-function Fields({ legend, hint, picked, columns, onChange }: { legend: string; hint: string; picked: string[]; columns: ColumnMeta[]; onChange: (f: string[]) => void }) {
+export function Fields({ legend, hint, picked, columns, onChange }: { legend: string; hint: string; picked: string[]; columns: ColumnMeta[]; onChange: (f: string[]) => void }) {
   const gone = columns.length ? picked.filter((f) => !columns.some((c) => c.title === f)) : []
   return (
     <fieldset className="pick-fields"><legend>{legend}</legend>

@@ -18,7 +18,7 @@ function calendarSource(s: Record<string, unknown>, i: number): Record<string, u
   mode('fill', 'auto'); mode('border', 'none'); mode('text', 'auto')
   if (typeof s.id !== 'string' || !s.id) fix.id = `cal${i + 1}`
   if (typeof s.label !== 'string') fix.label = ''
-  for (const k of ['filters', 'detailFields', 'rules', 'actions']) if (s[k] !== undefined && !Array.isArray(s[k])) fix[k] = undefined
+  for (const k of ['filters', 'detailFields', 'searchFields', 'rules', 'actions']) if (s[k] !== undefined && !Array.isArray(s[k])) fix[k] = undefined
   return Object.keys(fix).length ? { ...s, ...fix } : s
 }
 const figure = (f: Record<string, unknown>, i: number) => { const p: Record<string, unknown> = {}; if (typeof f.id !== 'string' || !f.id) p.id = `f${i + 1}`; if (typeof f.name !== 'string') p.name = `figure${i + 1}`; if (f.filters !== undefined && !Array.isArray(f.filters)) p.filters = undefined; return Object.keys(p).length ? { ...f, ...p } : f }

@@ -108,6 +108,7 @@ export function layoutIssues(layout) {
         else v.forEach((x, i) => {
           if (!isObj(x)) bad(`${g}.${k}[${i}]`, 'a group of settings ({ … })')
           else if (x.filters !== undefined && x.filters !== null && !Array.isArray(x.filters)) bad(`${g}.${k}[${i}].filters`, 'a list', `${g}.${k}[${idOf(x, i)}].filters`)
+          else if (g === 'calendar' && x.searchFields !== undefined && x.searchFields !== null && !Array.isArray(x.searchFields)) bad(`${g}.${k}[${i}].searchFields`, 'a list', `${g}.${k}[${idOf(x, i)}].searchFields`)
         })
       }
     })

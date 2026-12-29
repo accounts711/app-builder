@@ -92,7 +92,7 @@ Prompts that work well:
 | `sensitive` | `true` = asks for the person's PIN every time they open it |
 | `dateRange` | One date choice at the top that elements can follow (Part 5) |
 | `blocks` | The elements, in reading order |
-| `search` | `{ "enabled": true, "placeholder": "Name, phone or number" }` = one search box for every list on the page, linked rows too. A list opts out with `config.pageSearch: false`; `config.searchFields` adds fields that are not shown |
+| `search` | `{ "enabled": true, "placeholder": "Name, phone or number" }` = one search box for every list on the page, linked rows and calendars too. A list opts out with `config.pageSearch: false`; `config.searchFields` adds fields that are not shown |
 | `print` | `{ "enabled": true, "breaks": "lists" }` = a Print button. `lists` starts every list on a new sheet, `marked` only elements with `config.printBreak: true`. `config.printHide: true` leaves an element off the paper |
 | `portal` | Set = the page is your own HTML instead of elements. Don't add elements to it |
 
@@ -178,7 +178,7 @@ These settings work on any element with rows: `filters`, `sort` (`{ "field": "Du
 
 **`bar`**: `groupBy`, `agg`, `field`.
 
-**`calendar`**: `calendar.sources` (one per table: `id`, `label`, `tableId`, `startField`, `endField`, `titleField` or `titleTemplate` like `"{Customer} · {Item}"`, `fill`, `border`, `text`), `calendar.view` = month / week / agenda, `calendar.weekStart` (1 = Monday). A colour is `{ "mode": "fixed", "color": "#2563eb" }` or `{ "mode": "option", "field": "Status", "map": { "Ready": "#16a34a" } }`; for text use `{ "mode": "auto" }`.
+**`calendar`**: `calendar.sources` (one per table: `id`, `label`, `tableId`, `startField`, `endField`, `titleField` or `titleTemplate` like `"{Customer} · {Item}"`, `fill`, `border`, `text`), `calendar.view` = month / week / agenda, `calendar.weekStart` (1 = Monday). `calendar.search: true` = a search box on the calendar: the days show only what matches, and a list under the box shows matches in every month (a tap goes to that day). It looks through the title and `detailFields`, plus each source's `searchFields` (a list of field names; missing = phone, email, booking and order number fields; `[]` = none). Details from a linked main record are not searched. The page's `search` box does the same on every calendar of entries unless the calendar has `config.pageSearch: false`; the heat calendar ignores both. A colour is `{ "mode": "fixed", "color": "#2563eb" }` or `{ "mode": "option", "field": "Status", "map": { "Ready": "#16a34a" } }`; for text use `{ "mode": "auto" }`.
 
 **`timeline`**: `timeline.startField`, `endField`, `titleField`, `groupField`, `colorField`, `days` = 7 / 14 / 30.
 

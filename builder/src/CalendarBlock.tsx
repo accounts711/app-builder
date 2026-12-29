@@ -7,6 +7,8 @@ import { ConnContext } from './attachments'
 import { addDays, buildEntries, CAL_PALETTE, cleanColor, dayKey, groupByDay, parseWhen, startOfDay, timeLabel, titleOf } from './calendar'
 import type { Entry } from './calendar'
 import { canHide, displayName, perDay, startsHidden } from './calendar-core'
+import { FOUND_ROWS, inOrder, LISTED, rowHit, searchedFields, searchTries, withFound } from './calendar-search-core'
+import './css/calendar-search.css'
 import { scopeSel } from './daterange-core'
 import { DateRangeCtx, useToday } from './daterange-ctx'
 import './css/daterange.css'
@@ -15,7 +17,7 @@ import { heightOf } from './height-core'
 import { cellText, showText } from './data'
 import { ActionCtx, canEditBlock, EditCtx, makeEditApi, sourceAsBlock } from './editing'
 import { startLive } from './live'
-import { LiveScopeCtx } from './page-ctx'
+import { LiveScopeCtx, PageSearchCtx } from './page-ctx'
 import { ymd } from './filter-core'
 import { isDateColumn } from './timeline-core'
 import { getColumns, getPage, getSignature } from './nocodb'
@@ -31,6 +33,9 @@ import { saved, savedText } from './undo'
 type View = 'month' | 'week' | 'agenda'
 /** What was read of one table: `win` = the weeks it was read for; `newest` = it could only be read the old way (its newest entries, whatever the month); `total` = how many entries there are for those weeks (or in all). */
 interface Loaded { rows: NcRecord[]; cols: ColumnMeta[]; err?: string; win?: string; newest?: boolean; total?: number }
+/** What a search found in one table, whatever the month. `total` = how many match in all; `near` = its fields can't be asked for, so only the entries loaded were looked through. */
+interface Found { rows: NcRecord[]; total?: number; err?: string; near?: boolean }
+const NO_FINDS: { key: string; by: Record<string, Found> } = { key: '', by: {} }
 /** The most entries of one table read for the weeks on screen. */
 const WINDOW_ROWS = 5000
 
@@ -117,6 +122,17 @@ export function CalendarBlock({ block, popupViews }: { block: Block; popupViews:
   const [moreDay, setMoreDay] = useState<string>()
   const [synced, setSynced] = useState<Date>()
   const touch = useTouch(), [tappedDay, setTappedDay] = useState<Date>()   // with a finger: the month shows dots, and the day tapped is listed beside it
+  // What people look for: typed in the calendar's own box, and in the page's. The days then show only what matches, and the
+  // list under the box what was found in any month.
+  const pageSearch = useContext(PageSearchCtx), [typed, setTyped] = useState('')
+  const ownText = cfg?.search ? typed.trim() : '', pageText = block.config.pageSearch !== false ? pageSearch.trim() : ''
+  const texts = useMemo(() => [...new Set([ownText, pageText].filter(Boolean))], [ownText, pageText])
+  const textKey = texts.length ? JSON.stringify(texts) : '', searching = texts.length > 0
+  const [askedKey, setAskedKey] = useState('')   // the search the database was asked, a moment after the typing stops
+  useEffect(() => { const t = window.setTimeout(() => setAskedKey(textKey), textKey ? 300 : 0); return () => window.clearTimeout(t) }, [textKey])
+  const [finds, setFinds] = useState(NO_FINDS), [again, setAgain] = useState(0)
+  const [foundAt, setFoundAt] = useState<string>()   // the find someone picked: marked on its day
+  const box = useRef<HTMLDivElement>(null), toFind = useRef(false)
   const sec = block.config.refreshSec
   const weekStart = cfg?.weekStart ?? 1
   const weekends = cfg?.showWeekends ?? true
@@ -180,16 +196,53 @@ export function CalendarBlock({ block, popupViews }: { block: Block; popupViews:
   const liveScope = useContext(LiveScopeCtx)   // (nothing is read while the page is kept in the background)
   useEffect(() => startLive(
     sources.filter((s) => s.tableId).map((s) => ({
-      id: s.id, tableId: s.tableId!, conn: s.connectionId, reload: () => { void loadOne(s) },
+      id: s.id, tableId: s.tableId!, conn: s.connectionId, reload: () => { void loadOne(s); setAgain((n) => n + 1) },   // (a search in force is asked again too)
       signature: () => getSignature(s.tableId!, { viewId: s.viewId, filters: s.filters, conn: s.connectionId }),
     })), sec, liveScope),
     // eslint-disable-next-line react-hooks/exhaustive-deps
     [keyAll, sec, loadOne])
 
+  // The search, asked of every table that is switched on. The answers are checked again below, so they may hold a little too much.
+  const searched = sources.filter((s) => !(hidden.has(s.id) && canHide(cfg, s)))
+  const searchKey = JSON.stringify(searched.map((s) => [s.id, s.connectionId, s.tableId, s.viewId, s.filters, s.startField, s.titleField, s.titleTemplate, s.detailFields, s.searchFields]))
+  const findTurn = useRef(0)
+  useEffect(() => {
+    const n = ++findTurn.current
+    if (!askedKey) { setFinds(NO_FINDS); return }
+    const asked = JSON.parse(askedKey) as string[]
+    const lookUp = async (s: CalSource): Promise<Found> => {
+      try {
+        const cols = await getColumns(s.tableId!, s.connectionId), tries = searchTries(asked, searchedFields(s, cols))
+        if (!tries.length) return { rows: [], near: true }
+        for (const [i, extra] of tries.entries()) {
+          try {
+            const got = await getPage(s.tableId!, FOUND_ROWS, { viewId: s.viewId, conn: s.connectionId, sort: { field: s.startField!, dir: 'desc' }, filters: [...(s.filters ?? []), { field: s.startField!, op: 'notblank' }], extra })
+            return { rows: got.rows, total: got.total }
+          } catch (e) { if (i === tries.length - 1 || [401, 403].includes((e as { status?: number }).status ?? 0)) throw e }
+        }
+        return { rows: [], near: true }
+      } catch (e) { return { rows: [], err: String((e as Error).message ?? e) } }
+    }
+    for (const s of searched) void lookUp(s).then((got) => { if (findTurn.current === n) setFinds((f) => ({ key: askedKey, by: { ...(f.key === askedKey ? f.by : {}), [s.id]: got } })) })
+    return () => { findTurn.current++ }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [askedKey, searchKey, again])
+  const looking = searching && (textKey !== askedKey || searched.some((s) => finds.key !== askedKey || !finds.by[s.id]))
+  /** Every record held of each table: the weeks on screen, and what a search found in other months. */
+  const all = useMemo(() => Object.fromEntries(sources.map((s) => {
+    const d = data[s.id]
+    return [s.id, withFound(d?.rows ?? [], finds.by[s.id]?.rows ?? [], d?.cols.find((c) => c.pk)?.title)]
+  })) as Record<string, NcRecord[]>, [sources, data, finds])
+  /** The same, narrowed to what is being looked for. */
+  const held = useMemo(() => (!texts.length ? all : Object.fromEntries(sources.map((s) => {
+    const cols = data[s.id]?.cols ?? [], look = searchedFields(s, cols)
+    return [s.id, all[s.id].filter((r) => rowHit(r, look, titleOf(s, r, cols), texts))]
+  })) as Record<string, NcRecord[]>), [sources, data, all, texts])
+
   // Details of the main records some entries point at (extra days of an event). The server hands back only the ticked fields.
   const { appId } = useContext(EditCtx)
   const [mains, setMains] = useState<Record<string, Main>>({})
-  const mainKeys = (s: CalSource) => [...new Set((data[s.id]?.rows ?? []).map((r) => String(r[s.linked!.linkField!] ?? '')).filter(Boolean))].sort()
+  const mainKeys = (s: CalSource) => [...new Set((all[s.id] ?? []).map((r) => String(r[s.linked!.linkField!] ?? '')).filter(Boolean))].sort()
   const withMain = sources.filter(hasMain)
   const mainAll = JSON.stringify(withMain.map((s) => [s.id, s.connectionId, s.linked, mainKeys(s)]))
   const readMain = (s: CalSource) => { const keys = mainKeys(s); return keys.length ? getLinked(appId, block.id, s.id, s.linked!, keys) : Promise.resolve<LinkedData>({ fields: [], records: {} }) }
@@ -222,18 +275,19 @@ export function CalendarBlock({ block, popupViews }: { block: Block; popupViews:
   /** What the buttons in an entry's popup need: where the server finds them, and how to refresh afterwards. */
   const scopeFor = (s: CalSource): ContextType<typeof ActionCtx> => ({
     blockId: block.id, sourceId: s.id,
-    reload: () => { sources.forEach((x) => { void loadOne(x) }) }, // new rows may land in this table or another one shown here
+    reload: () => { sources.forEach((x) => { void loadOne(x) }); setAgain((n) => n + 1) }, // new rows may land in this table or another one shown here
     applyRow: (key: unknown, row: NcRecord) => {
       const pk = data[s.id]?.cols.find((c) => c.pk)?.title
       if (!pk) return
       setData((d) => ({ ...d, [s.id]: { ...d[s.id], rows: d[s.id].rows.map((r) => (r[pk] === key ? { ...r, ...row } : r)) } }))
+      setFinds((f) => (f.by[s.id] ? { ...f, by: { ...f.by, [s.id]: { ...f.by[s.id], rows: f.by[s.id].rows.map((r) => (r[pk] === key ? { ...r, ...row } : r)) } } } : f))
       setOpen((o) => (o && o.src.id === s.id && o.row[pk] === key ? { ...o, row: { ...o.row, ...row } } : o))
     },
   })
 
   const entries = useMemo(
-    () => sources.flatMap((s, i) => (hidden.has(s.id) && canHide(cfg, s) ? [] : buildEntries(s, i, data[s.id]?.rows ?? [], data[s.id]?.cols ?? [], cfg?.radius))),
-    [sources, data, hidden, cfg?.radius, cfg?.allowHide],
+    () => sources.flatMap((s, i) => (hidden.has(s.id) && canHide(cfg, s) ? [] : buildEntries(s, i, held[s.id] ?? [], data[s.id]?.cols ?? [], cfg?.radius))),
+    [sources, data, held, hidden, cfg?.radius, cfg?.allowHide],
   )
   const errors = sources.filter((s) => data[s.id]?.err)
   const mainErrors = withMain.filter((s) => mains[s.id]?.err)
@@ -256,10 +310,10 @@ export function CalendarBlock({ block, popupViews }: { block: Block; popupViews:
     const m: Record<string, number | undefined> = {}
     sources.forEach((s, i) => {
       const d = data[s.id]
-      m[s.id] = !d || (d.win !== winKey && !d.err) ? undefined : buildEntries(s, i, d.rows, d.cols).filter((e) => +e.firstDay <= +range.to && +e.lastDay >= +range.from).length
+      m[s.id] = !d || (d.win !== winKey && !d.err) ? undefined : buildEntries(s, i, held[s.id] ?? [], d.cols).filter((e) => +e.firstDay <= +range.to && +e.lastDay >= +range.from).length
     })
     return m
-  }, [sources, data, winKey, range])
+  }, [sources, data, held, winKey, range])
   const waiting = sources.some((s) => !(hidden.has(s.id) && canHide(cfg, s)) && counts[s.id] === undefined)
   // Entries that are not on screen although they exist: said in words, or the days just look empty.
   const older = useMemo(() => sources.flatMap((s) => {
@@ -273,8 +327,23 @@ export function CalendarBlock({ block, popupViews }: { block: Block; popupViews:
   }), [sources, data, hidden, range, cfg])
   const byDay = useMemo(() => groupByDay(entries, range.from, range.to), [entries, range])
 
-  const step = (n: number) => { setTappedDay(undefined); setCursor((c) => view === 'week' ? addDays(c, 7 * n) : new Date(c.getFullYear(), c.getMonth() + n, 1)) }
-  const goToday = () => { setTappedDay(undefined); setCursor(startOfDay(new Date())) }
+  // the entry picked from the finds comes into view once its day is drawn
+  useEffect(() => {
+    const el = toFind.current && foundAt ? box.current?.querySelector('[data-found]') : undefined
+    if (!el) return
+    toFind.current = false
+    el.scrollIntoView({ block: 'center', behavior: matchMedia('(prefers-reduced-motion: reduce)').matches ? 'auto' : 'smooth' })
+  }, [foundAt, byDay, view])
+  /** To the day of a find. A weekend the calendar doesn't show has no day to go to: its record opens instead. */
+  const goTo = (e: Entry) => {
+    const day = e.firstDay, off = !weekends && view !== 'agenda' && [0, 6].includes(day.getDay())
+    toFind.current = !off
+    setCursor(day); setTappedDay(day); setMoreDay(dayKey(day)); setFoundAt(e.key)
+    if (off) setOpen(e)
+  }
+
+  const step = (n: number) => { setFoundAt(undefined); setTappedDay(undefined); setCursor((c) => view === 'week' ? addDays(c, 7 * n) : new Date(c.getFullYear(), c.getMonth() + n, 1)) }
+  const goToday = () => { setFoundAt(undefined); setTappedDay(undefined); setCursor(startOfDay(new Date())) }
   const today = startOfDay(new Date())
   const title = view === 'week'
     ? `${range.from.toLocaleDateString(undefined, { month: 'short', day: 'numeric' })} – ${range.to.toLocaleDateString(undefined, { month: 'short', day: 'numeric', year: 'numeric' })}`
@@ -299,7 +368,7 @@ export function CalendarBlock({ block, popupViews }: { block: Block; popupViews:
       const time = showTime && e.hasTime && !contL ? timeLabel(e) : ''
       const meta = [contL ? '◂ continued' : time, sources.length > 1 ? e.src.label : '', contR ? 'continues ▸' : ''].filter(Boolean).join(' · ')
       return (
-        <button key={e.key + dayKey(day)} className={'cal-chip big ' + look + (e.style.fontWeight ? ' b' : '')} style={e.style} title={title} onClick={pick}>
+        <button key={e.key + dayKey(day)} data-found={e.key === foundAt ? '' : undefined} className={'cal-chip big ' + look + (e.style.fontWeight ? ' b' : '')} style={e.style} title={title} onClick={pick}>
           <span className="cal-t">{e.title}</span>
           {meta && <span className="cal-meta">{meta}</span>}
           {look === 'card' && pairs.length > 0 && (
@@ -311,7 +380,7 @@ export function CalendarBlock({ block, popupViews }: { block: Block; popupViews:
       )
     }
     return (
-      <button key={e.key + dayKey(day)} className={'cal-chip' + (contL ? ' cl' : '') + (contR ? ' cr' : '')} style={e.style} title={title} onClick={pick}>
+      <button key={e.key + dayKey(day)} data-found={e.key === foundAt ? '' : undefined} className={'cal-chip' + (contL ? ' cl' : '') + (contR ? ' cr' : '')} style={e.style} title={title} onClick={pick}>
         {contL && <span className="cal-arr">◂</span>}
         {showTime && !contL && e.hasTime && <span className="cal-time">{timeLabel(e)}</span>}
         <span className="cal-t">{e.title}</span>
@@ -342,7 +411,7 @@ export function CalendarBlock({ block, popupViews }: { block: Block; popupViews:
     const when = whenText({ start: e.start, startTime: e.hasTime, end: end?.date, endTime: end?.hasTime }, showTime)
     const more = [sources.length > 1 ? e.src.label : '', ...(e.src.detailFields ?? []).map((f) => showText(e.row[f], e.cols.find((c) => c.title === f))), ...mainOf(e).filter(([, v]) => v).map(([f, v]) => `${f}: ${v}`)].filter(Boolean).join(' · ')
     return (
-      <button key={e.key} type="button" className="tcal-row" style={{ ['--c' as string]: e.accent }} onClick={() => setOpen(e)}>
+      <button key={e.key} type="button" data-found={e.key === foundAt ? '' : undefined} className="tcal-row" style={{ ['--c' as string]: e.accent }} onClick={() => setOpen(e)}>
         <span><b>{e.title}</b>{(when || more) && <small>{when && <em>{when}</em>}{when && more ? ' · ' : ''}{more}</small>}</span>
         <i aria-hidden="true">›</i>
       </button>
@@ -367,16 +436,52 @@ export function CalendarBlock({ block, popupViews }: { block: Block; popupViews:
         </div>
         <section ref={dayList} className="tcal-list" aria-live="polite" aria-label="The day's entries">
           <h3>{sel.toLocaleDateString(undefined, { weekday: 'long', day: 'numeric', month: 'long' })}</h3>
-          {list.length ? list.map(entryRow) : <p>Nothing on this day.</p>}
+          {list.length ? list.map(entryRow) : <p>{searching ? 'Nothing that matches on this day.' : 'Nothing on this day.'}</p>}
         </section>
       </div>
+    )
+  }
+
+  // ---- what was found, in any month ----
+  const finding = () => {
+    const { next, past } = inOrder(entries, today), n = entries.length
+    const first = next.slice(0, LISTED), rest = past.slice(0, LISTED - first.length)
+    const off = sources.filter((s) => !searched.includes(s))
+    const more = searched.filter((s) => { const f = finds.by[s.id]; return f && !f.err && f.total !== undefined && f.total > f.rows.length })
+    const names = (l: CalSource[]) => l.map((s) => `“${s.label}”`).join(', ')
+    const row = (e: Entry) => {
+      const detail = [sources.length > 1 ? e.src.label : '', ...(e.src.detailFields ?? []).map((f) => showText(e.row[f], e.cols.find((c) => c.title === f)))].filter(Boolean).join(' · ')
+      return (
+        <li key={e.key} className={'cal-hit' + (e.key === foundAt ? ' on' : '')}>
+          <button type="button" className="cal-hit-go" title="Go to this day" onClick={() => goTo(e)}>
+            <i style={{ background: e.accent }} aria-hidden="true" />
+            <span className="cal-hit-t"><b>{e.title}</b>{detail && <small>{detail}</small>}</span>
+            <span className="cal-hit-when">{e.start.toLocaleDateString(undefined, { weekday: 'short', day: 'numeric', month: 'short', year: 'numeric' })}{showTime && e.hasTime ? `, ${timeLabel(e)}` : ''}</span>
+          </button>
+          <button type="button" className="cal-hit-open" aria-label={`Open ${e.title}`} onClick={() => setOpen(e)}>Open</button>
+        </li>
+      )
+    }
+    const failed = searched.filter((s) => finds.by[s.id]?.err), near = searched.filter((s) => finds.by[s.id]?.near)
+    return (
+      <section className="cal-hits" aria-label="What was found">
+        <p className="cal-hits-n" role="status">{looking ? (n ? `${n} found so far, looking in other months…` : 'Looking in every month…') : n ? `${n}${more.length ? '+' : ''} found` : `Nothing found for “${texts.join('” and “')}”.`}</p>
+        {n > 0 && <div className="cal-hits-list">
+          {first.length > 0 && <><h4>Today and later</h4><ul>{first.map(row)}</ul></>}
+          {rest.length > 0 && <><h4>Earlier</h4><ul>{rest.map(row)}</ul></>}
+        </div>}
+        {!looking && (more.length > 0 || n > LISTED) && <p className="warn">There are more matches than are listed. Type more to narrow it down.</p>}
+        {failed.map((s) => <p key={s.id} className="warn" role="alert">Other months of “{s.label}” could not be searched: {finds.by[s.id].err}</p>)}
+        {near.length > 0 && <p className="warn">Only the entries around this month were searched in {names(near)}.</p>}
+        {off.length > 0 && <p className="warn">Not searched, because it is switched off: {names(off)}.</p>}
+      </section>
     )
   }
 
   const agendaDays = [...byDay.keys()].sort()
 
   return (
-    <div className="cal" onClick={(e) => e.stopPropagation()}>
+    <div className="cal" ref={box} onClick={(e) => e.stopPropagation()}>
       <div className="cal-bar">
         <div className="cal-nav">
           <button onClick={() => step(-1)} aria-label="Previous">‹</button>
@@ -392,6 +497,17 @@ export function CalendarBlock({ block, popupViews }: { block: Block; popupViews:
           ))}
         </div>
       </div>
+
+      {(cfg?.search || searching) && (
+        <div className="cal-find">
+          {cfg?.search && <div className="cal-find-box" role="search">
+            <input type="search" value={typed} aria-label="Search this calendar" placeholder="Search every month: a name, phone or number" autoComplete="off" enterKeyHint="search"
+              onChange={(e) => setTyped(e.target.value)} onKeyDown={(e) => { e.stopPropagation(); if (e.key === 'Escape') setTyped('') }} />
+            {typed && <button type="button" onClick={() => setTyped('')}>Clear</button>}
+          </div>}
+          {searching && finding()}
+        </div>
+      )}
 
       {waiting && <div className="dr-note" role="status">Loading this month’s entries…</div>}
       {older.map((t) => <div key={t} className="dr-note warn" role="note">{t}</div>)}
@@ -417,7 +533,7 @@ export function CalendarBlock({ block, popupViews }: { block: Block; popupViews:
 
       {view === 'agenda' ? (
         <div className="cal-agenda">
-          {agendaDays.length === 0 && <div className="empty">Nothing on the calendar this month.</div>}
+          {agendaDays.length === 0 && <div className="empty">{searching ? 'Nothing that matches this month.' : 'Nothing on the calendar this month.'}</div>}
           {agendaDays.map((k) => {
             const d = new Date(+k.slice(0, 4), +k.slice(5, 7) - 1, +k.slice(8, 10))
             return (
@@ -425,7 +541,7 @@ export function CalendarBlock({ block, popupViews }: { block: Block; popupViews:
                 <div className="cal-adate"><b>{d.getDate()}</b><small>{d.toLocaleDateString(undefined, { weekday: 'short' })}</small></div>
                 <div className="cal-alist">
                   {touch ? byDay.get(k)!.map(entryRow) : byDay.get(k)!.map((e) => (
-                    <button key={e.key} className="cal-aitem" onClick={() => setOpen(e)}>
+                    <button key={e.key} data-found={e.key === foundAt ? '' : undefined} className="cal-aitem" onClick={() => setOpen(e)}>
                       <span className="cal-bar-mark" style={{ background: e.accent, ...(e.style.border ? { outline: String(e.style.border) } : {}) }} />
                       <span className="cal-atext">
                         <b>{e.title}</b>

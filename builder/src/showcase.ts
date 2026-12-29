@@ -198,9 +198,9 @@ export function buildShowcase(tableId: string, tableName: string, cols: ColumnMe
     }
     pages.push(page('Calendar',
       note(DEMO && tableId === 'orders'
-        ? 'Try: two tables on one calendar. “Orders to collect” are coloured by Status (soft fill, dashed border). “Classes” take their own fill and border colour from fields on each row. Switch Month / Week / Agenda, click a legend entry to hide a table, click an entry to open it, and look at the multi-day Raku weekend. In Edit, open the block to see every colour option.'
+        ? 'Try: two tables on one calendar. “Orders to collect” are coloured by Status (soft fill, dashed border). “Classes” take their own fill and border colour from fields on each row. Search for a customer or a class: matches in other months are listed too, and a tap goes to that day. Switch Month / Week / Agenda, click a legend entry to hide a table, click an entry to open it, and look at the multi-day Raku weekend. In Edit, open the block to see every colour option.'
         : 'Try: Month / Week / Agenda, click an entry to open it. In Edit, select the block to add another table and change fill, border and text colours.'),
-      { ...newBlock('calendar'), title: 'Combined calendar', config: { calendar: { sources, view: 'month', weekStart: 1, legend: true } } },
+      { ...newBlock('calendar'), title: 'Combined calendar', config: { calendar: { sources, view: 'month', weekStart: 1, legend: true, search: true } } },
     ))
   }
 

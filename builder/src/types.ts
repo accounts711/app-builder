@@ -696,6 +696,7 @@ export interface CalSource {
   titleField?: string
   titleTemplate?: string          // e.g. "{Customer} · {Item}" (overrides titleField)
   detailFields?: string[]         // extra lines in the tooltip and agenda
+  searchFields?: string[]         // fields a search looks through besides the title and details (missing = phones, emails, booking and order numbers)
   fill: CalColor
   fillStyle?: 'solid' | 'soft' | 'outline'
   border: CalColor
@@ -723,6 +724,7 @@ export interface CalendarConfig {
   weekStart?: 0 | 1               // 0 = Sunday, 1 = Monday (default)
   showWeekends?: boolean          // default true
   legend?: boolean                // default true
+  search?: boolean                // a search box on the calendar (missing = none, so older apps look as before; new calendars start with it)
   allowHide?: boolean             // people may hide/show calendars from the legend (missing = on, so older apps work as before; new calendar blocks start with it off)
   maxPerDay?: number              // month view: entries shown before "+N more" (default 4; 0 = all)
   weekMaxPerDay?: number          // week view: the same (missing = as month view; 0 = all)

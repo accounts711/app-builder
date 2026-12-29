@@ -1,5 +1,7 @@
 import { HeatInspector } from './HeatInspector'
 import { FiltersEditor } from './FilterEditor'
+import { Fields, LOOKUP } from './ListInspector'
+import { usualFields } from './calendar-search-core'
 import { useEffect, useRef, useState } from 'react'
 import { ActionsInspector } from './Actions'
 import { getConnections, isDb } from './api'
@@ -98,8 +100,8 @@ function ColorSource({ label, spec, onChange, columns, rows, modes, hint }: {
   )
 }
 
-function SourceCard({ src, index, conns, popupViews, blockAllowsHide, legendOn, onChange, onRemove }: {
-  src: CalSource; index: number; conns: ConnInfo[]; popupViews: PopupView[]; blockAllowsHide: boolean; legendOn: boolean; onChange: (s: CalSource) => void; onRemove: () => void
+function SourceCard({ src, index, conns, popupViews, blockAllowsHide, legendOn, searchOn, onChange, onRemove }: {
+  src: CalSource; index: number; conns: ConnInfo[]; popupViews: PopupView[]; blockAllowsHide: boolean; legendOn: boolean; searchOn: boolean; onChange: (s: CalSource) => void; onRemove: () => void
 }) {
   const [tables, setTables] = useState<TableMeta[]>([])
   const [columns, setColumns] = useState<ColumnMeta[]>([])
@@ -165,7 +167,7 @@ function SourceCard({ src, index, conns, popupViews, blockAllowsHide, legendOn, 
           </label>
         )}
         <label>Table
-          <select value={src.tableId ?? ''} onChange={(e) => set({ label: nameAfterTableChange(src.label, tables.find((t) => t.id === src.tableId)?.title, tables.find((t) => t.id === e.target.value)?.title, index), tableId: e.target.value || undefined, viewId: undefined, startField: undefined, endField: undefined, titleField: undefined, filters: [], rules: [], detailFields: [], actions: undefined, linked: undefined, fill: src.fill.mode === 'fixed' ? src.fill : { mode: 'fixed', color: CAL_PALETTE[index % CAL_PALETTE.length] }, border: { mode: 'none' }, text: { mode: 'auto' } })}>
+          <select value={src.tableId ?? ''} onChange={(e) => set({ label: nameAfterTableChange(src.label, tables.find((t) => t.id === src.tableId)?.title, tables.find((t) => t.id === e.target.value)?.title, index), tableId: e.target.value || undefined, viewId: undefined, startField: undefined, endField: undefined, titleField: undefined, filters: [], rules: [], detailFields: [], searchFields: undefined, actions: undefined, linked: undefined, fill: src.fill.mode === 'fixed' ? src.fill : { mode: 'fixed', color: CAL_PALETTE[index % CAL_PALETTE.length] }, border: { mode: 'none' }, text: { mode: 'auto' } })}>
             <option value="">— choose —</option>
             {tables.map((t) => <option key={t.id} value={t.id}>{t.title}</option>)}
           </select>
@@ -196,6 +198,10 @@ function SourceCard({ src, index, conns, popupViews, blockAllowsHide, legendOn, 
                   <small className="hint">Shown when hovering an entry and under each entry in the Agenda view.</small>
                 </div>
               </details>
+              {searchOn && <details className="sect"><summary>Also search in{(src.searchFields ?? usualFields(columns)).length ? ` · ${(src.searchFields ?? usualFields(columns)).length}` : ''}</summary>
+                <Fields legend="Fields to search" hint="A search always looks through the title and the extra details. Tick others people should be found by. Phone, email, booking and order numbers start ticked."
+                  columns={columns.filter((c) => LOOKUP.has(c.uidt))} picked={src.searchFields ?? usualFields(columns)} onChange={(searchFields) => set({ searchFields })} />
+              </details>}
             </fieldset>
 
             <LinkedCfg src={src} columns={columns} tables={tables} onChange={(linked) => set({ linked })} />
@@ -328,7 +334,7 @@ function LinkedCfg({ src, columns, tables, onChange }: { src: CalSource; columns
   )
 }
 
-export function CalendarInspector({ block, popupViews, onChange }: { block: Block; popupViews: PopupView[]; onChange: (b: Block) => void }) {
+export function CalendarInspector({ block, popupViews, onChange, pageHasSearch = false }: { block: Block; popupViews: PopupView[]; onChange: (b: Block) => void; pageHasSearch?: boolean }) {
   const [conns, setConns] = useState<ConnInfo[]>([])
   useEffect(() => { getConnections().then(setConns).catch(() => {}) }, [])
   const c = block.config
@@ -350,7 +356,7 @@ export function CalendarInspector({ block, popupViews, onChange }: { block: Bloc
       {kind}
       <small className="hint">Show rows from one or more tables on one calendar. Each table gets its own colours.</small>
       {sources.map((s, i) => (
-        <SourceCard key={s.id} src={s} index={i} conns={conns} popupViews={popupViews} blockAllowsHide={cal.allowHide ?? true} legendOn={cal.legend ?? true}
+        <SourceCard key={s.id} src={s} index={i} conns={conns} popupViews={popupViews} blockAllowsHide={cal.allowHide ?? true} legendOn={cal.legend ?? true} searchOn={!!cal.search || (pageHasSearch && c.pageSearch !== false)}
           onChange={(n) => setCal({ sources: sources.map((x) => (x.id === s.id ? n : x)) })}
           onRemove={() => setCal({ sources: sources.filter((x) => x.id !== s.id) })} />
       ))}
@@ -367,6 +373,8 @@ export function CalendarInspector({ block, popupViews, onChange }: { block: Bloc
           <label>Week starts on
             <select value={cal.weekStart ?? 1} onChange={(e) => setCal({ weekStart: +e.target.value as 0 | 1 })}><option value={1}>Monday</option><option value={0}>Sunday</option></select>
           </label>
+          <label className="check"><input type="checkbox" checked={!!cal.search} data-calendar-search="" onChange={(e) => setCal({ search: e.target.checked || undefined })} />Search box (finds entries in every month)</label>
+          {pageHasSearch && <label className="check"><input type="checkbox" checked={c.pageSearch !== false} onChange={(e) => setC({ pageSearch: e.target.checked ? undefined : false })} />The page’s search box works on this calendar</label>}
           <label className="check"><input type="checkbox" checked={cal.showWeekends ?? true} onChange={(e) => setCal({ showWeekends: e.target.checked })} />Show weekends</label>
           <label className="check"><input type="checkbox" checked={cal.showTime ?? true} onChange={(e) => setCal({ showTime: e.target.checked })} />Show start times</label>
           <label className="check"><input type="checkbox" checked={cal.legend ?? true} onChange={(e) => setCal({ legend: e.target.checked })} />Show the legend</label>

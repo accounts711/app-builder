@@ -139,7 +139,7 @@ function KnownInspector({ block, tables, columns, views, siblings, pages, popupV
       ) : block.type === 'button' ? (
         <ButtonInspector block={block} siblings={siblings} onChange={onChange} />
       ) : block.type === 'calendar' ? (
-        <CalendarInspector block={block} popupViews={popupViews} onChange={onChange} />
+        <CalendarInspector block={block} popupViews={popupViews} onChange={onChange} pageHasSearch={pageHasSearch} />
       ) : block.type === 'supersum' ? (
         <SuperSumInspector block={block} onChange={onChange} pageHasRange={pageHasRange} pages={pages} />
       ) : block.type === 'summary' ? (
