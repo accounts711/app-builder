@@ -32,7 +32,7 @@ export function LastTry({ people, shared, onPick, onLeave }: { people: PcPerson[
         <b>Who are you logging in as?</b>
         <div className="lk-pick">
           {[...(shared ? [{ username: '', name: shared, pin: false as const }] : []), ...people].map((p) => (
-            <button key={p.username} type="button" onClick={() => onPick(p)}><span className="lk-who sm" aria-hidden="true">{initialOf(p.name)}</span><span>{p.name}{p.pin === false && <small>with a password</small>}</span></button>
+            <button key={p.username} type="button" onClick={() => onPick(p)}><span className="lk-who sm" aria-hidden="true">{initialOf(p.name)}</span><span>{p.name}{p.pin === false && <small>{p.username ? 'normal sign-in' : 'with the password'}</small>}</span></button>
           ))}
         </div>
         <button type="button" className="lk-wide" onClick={onLeave}>I’m not here: sign in the normal way</button>

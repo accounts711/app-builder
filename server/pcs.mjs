@@ -33,7 +33,10 @@ export function createPcs({ dataDir, now = Date.now }) {
     note(id, name, { pv, proved = false, use = true } = {}) {
       if (!id || !name) return
       const pc = pcs[id] ?? { people: {} }, was = Object.hasOwn(pc.people, name) && recent(pc.people[name]) ? pc.people[name] : undefined
-      if (was && !use) return
+      if (was && !use) {
+        if (pv && was.pv !== pv) { was.pv = pv; delete was.proved; save() }   // they changed their password or PIN here
+        return
+      }
       const same = was && was.pv === pv
       const e = { at: now(), ...(pv ? { pv } : {}), ...(proved || (same && was.proved) ? { proved: true } : {}) }
       if (same && !was.out && !!was.proved === !!e.proved && e.at - was.at < DAY / 4) return   // nothing worth writing down
@@ -43,10 +46,10 @@ export function createPcs({ dataDir, now = Date.now }) {
       if (ids.length > MAX_PCS) for (const k of ids.sort((a, b) => last(a) - last(b)).slice(0, ids.length - MAX_PCS)) delete pcs[k]
       save()
     },
-    /** Signed out: off the list, though the PC still counts as used by them. */
+    /** Signed out here (still one of its people: who may come back with only a PIN after that is decided in index.mjs). */
     out(id, name) { const e = id && Object.hasOwn(pcs[id]?.people ?? {}, name) ? pcs[id].people[name] : undefined; if (e && !e.out) { e.out = true; save() } },
-    /** Everyone who may open this PC's lock screen: [{ name, pv }], last seen first. */
-    here: (id) => entries(id).filter(([, e]) => !e.out).sort((a, b) => b[1].at - a[1].at).map(([name, e]) => ({ name, pv: e.pv })),
+    /** Everyone who used this PC lately: [{ name, pv, out? }], last seen first. */
+    here: (id) => entries(id).sort((a, b) => b[1].at - a[1].at).map(([name, e]) => ({ name, pv: e.pv, ...(e.out ? { out: true } : {}) })),
     /** Is this PC one person's own? Only when nobody else used it lately, and they have proved here that it is them. */
     ownOf(id, name) { const all = entries(id); return all.length === 1 && all[0][0] === name && !!all[0][1].proved },
     sweep() {

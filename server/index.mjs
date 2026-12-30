@@ -408,9 +408,13 @@ const pcName = (who) => who.account?.username ?? (who.kind === 'shared' ? ':admi
 /** What has to stay the same for their PIN to go on opening this PC: their sign-in version, and with Google the very Google account. */
 const pcStamp = (u) => (u ? u.pv + (google ? '~' + (users.googleSub(u.email) ?? '') : '') : undefined)
 const notePc = (id, who, o = {}) => pcs.note(id, pcName(who), { pv: pcStamp(who.account), ...o })
-/** The people whose PIN opens this PC's lock screen: used it in the last month, not signed out since, account still on, and allowed to use the app from here. */
+/**
+ * This PC's people: used it in the last month, account still on, and allowed to use the app from here. `pin`: their PIN opens its lock
+ * screen. Floor staff take turns by signing out and in, so signing out changes nothing for them; a supervisor or admin who signed
+ * out has to sign in the normal way again. (Someone whose password or PIN was reset, or who was signed out everywhere, is off the list.)
+ */
 function pcPeople(id, ip) {
-  return pcs.here(id).map((p) => ({ at: p.pv, u: users.get(p.name) })).map(({ at, u }) => ({ at, u, p: u && { name: u.username, pv: u.pv } }))
+  return pcs.here(id).map(({ name, pv, out }) => ({ at: pv, out, u: users.get(name) })).map(({ at, out, u }) => ({ at, u, p: u && { name: u.username, pv: u.pv }, pin: !!u?.pinHash && (u.role === 'floor' || (!!google && !out)) }))
     .filter(({ at, u }) => u && !u.disabled && pcStamp(u) === at && (!google || users.googleSub(u.email)) && allowedHere({ role: u.role === 'admin' ? 'editor' : u.role, kind: 'user', account: u }, ip))
 }
 /** Must this person type a password (not their PIN) for a locked page here? When others use this PC too, or it is not known to be theirs, and they have a password. */
@@ -434,10 +438,11 @@ async function sessionAnswer(req) {
   if (!who || who.kind === 'open' || !body.role) return { body, headers: {} }
   const pc = pcOf(req), locked = body.lock.locked
   notePc(pc.id, who, { use: !locked })   // also people who signed in before this was kept
-  const all = pcPeople(pc.id, ip)
+  // (with Google, anyone on the account that is signed in here now can type their PIN, as at sign-in)
+  const all = pcPeople(pc.id, ip).map((x) => (google && x.u.pinHash && x.u.email === who.account?.email ? { ...x, pin: true } : x))
   body.pc = {
-    people: all.map(({ u }) => ({ username: u.username, name: u.displayName || u.username, ...(u.pinHash && (google || u.role === 'floor') ? {} : { pin: false }) })),   // pin: false = signs in with a password
-    pins: all.some(({ u }) => u.pinHash && (google || u.role === 'floor')),                                    // somebody here can open it with a PIN
+    people: all.map(({ u, pin }) => ({ username: u.username, name: u.displayName || u.username, ...(pin ? {} : { pin: false }) })),   // pin: false = signs in the normal way
+    pins: all.some((x) => x.pin),                                    // somebody here can open it with a PIN
     quick: !!google || all.every(({ u }) => !u.pinHash || u.role !== 'floor' || u.pinShort),                    // every PIN here is 4 numbers: no ✓ needed
     password: wantsPassword(who, pc.id), days: REMEMBER_DAYS,
   }
@@ -2340,7 +2345,7 @@ async function unlockQuick(req, res, who, pin, as) {
   const nobody = 'That PIN doesn’t belong to anyone on this PC.'
   if (pinProblem(pin) && (google || pin.length === 4)) return json(res, 401, { error: nobody, attemptsLeft: Math.max(1, left()), ...(left() <= 1 ? { lastTry: true } : {}) }) // nobody's: a key held down
   const mine = a && (!as || as === a.username) && (google || a.role === 'floor') ? [{ name: a.username, pv: a.pv }] : []
-  const others = pcPeople(id, ip).filter(({ u }) => u.username !== a?.username && (!as || u.username === as) && (google || !users.pinLocked(u.username))).map(({ p }) => p)
+  const others = pcPeople(id, ip).filter(({ u, pin: may }) => may && u.username !== a?.username && (!as || u.username === as) && (google || !users.pinLocked(u.username))).map(({ p }) => p)
   // A PIN is short, so wrong ones are counted for the whole Google account, or without Google for this PC, over a day (pinguard.mjs):
   // else someone could try two of a colleague's, open the screen with their own, and go on for ever.
   const look = async () => await users.whosePin(mine, pin) ?? await users.whosePin(others, pin)
@@ -2371,7 +2376,7 @@ async function unlockQuick(req, res, who, pin, as) {
       audit({ kind: 'login-blocked', who: u.username, role: u.role, ip, method: 'pin', reason: 'not on the studio network' })
       return json(res, 403, { error: 'That person’s account can only be used on the studio network.', attemptsLeft: left() })
     }
-    users.pinWorked(u.username, pin)
+    users.pinWorked(u.username, pin); notePc(id, who, { use: false })
     sessions.end(who.sid); visits.closeAll(who.sid)
     audit({ kind: 'logout', who: name, role: who.role, reason: 'someone else took over the screen with their PIN' })
     const as2 = google ? personSession(u) : { sess: { k: 'user', u: u.username, pv: u.pv }, role: u.role, account: u, method: 'pin' }
@@ -2617,11 +2622,12 @@ const server = createServer(async (req, res) => {
     }
     if (p === '/api/logout' && req.method === 'POST') {
       if (!sameOrigin(req)) return json(res, 403, { error: 'Bad origin' })
-      const was = identity(req)
+      const was = identity(req), live = !!was && !sessions.isEnded(was.sid)   // (a copy of a cookie that was signed out before says nothing about this PC)
       if (was && !isOpen()) { audit({ kind: 'logout', who: whoName(was), role: was.role }); sessions.end(was.sid) } // a kept copy of the cookie is no good now
       const how = await readObj(req), leaving = how.switch !== true || !googleStep(req)
-      // (keep: someone else ended it from the lock screen, so whoever locked it stays one of this PC's people)
-      if (was?.kind === 'user' && leaving && how.keep !== true) pcs.out(pcId(req), was.account.username) // off the list at the bottom of this PC's lock screen
+      // (keep: someone else ended it from the lock screen, so whoever locked it did not sign out)
+      // (noted first: with a new PIN or password of their own since they signed in, they are still one of its people)
+      if (live && was.kind === 'user') { notePc(pcId(req), was); if (leaving && how.keep !== true) pcs.out(pcId(req), was.account.username) }
       // { switch: true }: only the person goes; the Google account stays, so the next one just types their PIN
       const step = googleStep(req)
       if (!google || (step && !leaving)) return json(res, 200, { ok: true }, { 'set-cookie': cookieHeader(req, '', 0) })
@@ -2805,6 +2811,7 @@ const server = createServer(async (req, res) => {
           if (b.removePasskey !== undefined) audit({ kind: 'passkey', action: 'removed', who: whoName(who), role, target: user.username, detail: { name: was?.passkeys?.find((k) => k.id === b.removePasskey)?.name } })
           // An admin who resets their own password here stays signed in on this device (everywhere else is signed out).
           const keep = self && (b.password || (google && b.pin)) && !b.signOutEverywhere ? { 'set-cookie': cookieHeader(req, makeSession({ k: 'user', u: user.username, pv: users.get(user.username).pv, ...(google ? googleClaims(user) : {}), sid: who.sid }), SESSION_DAYS * 86400) } : {}
+          if (keep['set-cookie']) notePc(pcId(req), { kind: 'user', account: users.get(user.username) })   // still at this PC, with the new password
           return json(res, 200, { ok: true, user }, keep)
         }
         if (m && req.method === 'DELETE') {

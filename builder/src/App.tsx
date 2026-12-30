@@ -1,6 +1,6 @@
 import { Loading } from './Loading'
 import { useCallback, useEffect, useRef, useState } from 'react'
-import { getSession, logout, primeSaved, switchPerson } from './api'
+import { getSession, logout, primeSaved, switchPerson, whoseScreen } from './api'
 import type { Session } from './api'
 import { Account } from './Account'
 import { Builder } from './Builder'
@@ -45,7 +45,7 @@ function Routes() {
     location.assign(app ?? '/')
   }, [afresh])
   const me = useRef<string>(undefined)
-  me.current = session?.role ? session.user : undefined
+  me.current = whoseScreen(session)
   const tabs = useRef<BroadcastChannel>(undefined)
   useEffect(() => {
     if (typeof BroadcastChannel === 'undefined') return
@@ -53,7 +53,7 @@ function Routes() {
     c.onmessage = (e) => { if (me.current && typeof e.data === 'string' && e.data !== me.current) setAfresh(true) }
     return () => { tabs.current = undefined; c.close() }
   }, [])
-  const signedInAs = session?.role ? session.user : undefined
+  const signedInAs = whoseScreen(session)
   useEffect(() => { if (signedInAs) tabs.current?.postMessage(signedInAs) }, [signedInAs])
   // Forget the typed password as soon as no PIN prompt needs it.
   useEffect(() => { if (session && !(session.role === 'floor' && session.account?.kind === 'user' && !session.account.hasPin && !pinLater(session.user))) typed.current = undefined }, [session, laterFor])

@@ -71,7 +71,7 @@ missing), and setting a new password signs them out everywhere straight away.
   After **10 wrong PINs in a row**, PIN sign-in stops for that person (People shows "PIN locked") until they sign in once
   with their password or an admin sets a new PIN.
 - **A PC several people use:** its lock screen shows who used it in the last 31 days, and any of them can type their own PIN to
-  carry on as themselves. After two wrong PINs it asks who they are; a third wrong one goes back to the normal sign-in. On such a PC
+  carry on as themselves, also after signing out (a supervisor or admin who signed out signs in the normal way again). After two wrong PINs it asks who they are; a third wrong one goes back to the normal sign-in. On such a PC
   pages with a 🔒 ask for the person's **password** instead of their PIN (with Google sign-in, one they choose under My account).
 - **Passkeys:** each person can add passkeys in **My account** (the person menu at the top right; it asks for their
   password first). Then they sign in and

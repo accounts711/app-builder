@@ -27,7 +27,7 @@ export { PERSON_ROLE_LABELS } from './people-core'
 export interface SessionAccount { kind: 'user' | 'shared' | 'none'; hasPin: boolean; passkeys: number | unknown[] }
 /** When the screen locks after no use (`minutes` 0 = never), whether it is locked now, and what unlocks it. */
 export interface SessionLock { minutes: number; locked: boolean; method: 'pin' | 'password'; /** two wrong PINs already: the next is the last */ lastTry?: boolean }
-export interface PcPerson { username: string; name: string; /** false: they have no PIN and sign in with a password */ pin?: false }
+export interface PcPerson { username: string; name: string; /** false: no PIN opens this screen for them (they have none, or signed out as a supervisor): the normal sign-in does */ pin?: false }
 /**
  * This PC: who used it in the last `days` days and has not signed out (any of them can open its lock screen with their PIN),
  * whether some of them have a PIN (`pins`), whether every PIN here is 4 numbers (`quick`: no ✓ needed), and whether locked pages ask
@@ -143,6 +143,8 @@ export const passkeyLogin = (challengeId: string, credential: PasskeyAssertionJS
 /** Tells the server this screen is in use (keeps it from locking). */
 export const reportActivity = () => call<{ ok: boolean; lockMinutes?: number }>('/api/activity', { method: 'POST', body: '{}' })
 /** Locks this browser's session now. */
+/** Whose screen this is: the person, or the shared password (which has no name). Two tabs with different answers belong to different people. */
+export const whoseScreen = (s?: Session) => (s?.role ? s.user ?? ':' + s.role : undefined)
 export const lockNow = () => call<{ ok: boolean }>('/api/lock', { method: 'POST', body: '{}' })
 export type UnlockBody = { pin: string; /** anyone's who uses this PC */ quick?: true; /** the last try: whose it should be */ as?: string } | { password: string } | { challengeId: string; credential: PasskeyAssertionJSON }
 export type UnlockResult = { ok: true; switched?: boolean; user?: string; saved?: string } | { ok: false; error: string; attemptsLeft?: number; signedOut?: boolean; lastTry?: boolean }

@@ -19,8 +19,8 @@ test('who used a PC: 31 days, signing out, resets, and whose own it is', () => {
   p.note('a', 'ann', { pv: '1', proved: true }); assert.equal(p.ownOf('a', 'ann'), true)
   p.note('a', 'ann', { pv: '1' }); assert.equal(p.ownOf('a', 'ann'), true, 'stays proved')
   t += 1000; p.note('a', 'bob', { pv: '2' }); assert.deepEqual(names(), ['bob', 'ann']); assert.equal(p.ownOf('a', 'ann'), false)
-  p.out('a', 'bob'); assert.deepEqual(names(), ['ann']); assert.equal(p.ownOf('a', 'ann'), false, 'signed out, but the PC is still shared')
-  assert.deepEqual(names(make()), ['ann'], 'kept over a restart')
+  p.out('a', 'bob'); assert.deepEqual(p.here('a').map((x) => [x.name, !!x.out]).sort(), [['ann', false], ['bob', true]]); assert.equal(p.ownOf('a', 'ann'), false, 'signed out, but the PC is still shared')
+  assert.deepEqual(make().here('a'), p.here('a'), 'kept over a restart')
   t += 20 * DAY; p.note('a', 'ann', { pv: '1', use: false }); t += 12 * DAY; assert.deepEqual(names(), [], 'looking at a locked screen is not use')
   p.note('a', 'ann', { pv: '9' }); assert.equal(p.here('a')[0].pv, '9'); assert.equal(p.ownOf('a', 'ann'), false, 'a reset has to be proved again')
   t += 32 * DAY; p.sweep(); assert.equal(p.size, 0)
@@ -91,12 +91,12 @@ test('someone else’s PIN on a locked PC signs them in, and the row names who u
   const old = a.client(); old.jar.set('session', was); assert.equal((await old('GET', '/api/apps')).status, 401, 'the last person’s sign-in is over')
   await pc.lock(); assert.deepEqual((await pc.quick('2580')).json.switched, undefined); assert.equal((await pc.me()).user, 'ann')
 })
-test('a PIN of someone who never used this PC, or signed out of it, does nothing', async () => {
+test('a PIN of someone who never used this PC does nothing; signing out to let the next person in keeps them on it', async () => {
   const pc = await shared('ann', 'bob')
   await pc.lock(); assert.equal((await pc.quick('3690')).status, 401); assert.equal((await pc.quick('1470')).status, 200)
   await pc('POST', '/api/logout'); await pc.login('ann', 'ann-password')
-  let s = await pc.me(); assert.deepEqual(s.pc.people.map((x) => x.username), ['ann']); assert.equal(s.pc.password, true, 'still a shared PC')
-  await pc.lock(); assert.equal((await pc.quick('1470')).status, 401)
+  let s = await pc.me(); assert.deepEqual(s.pc.people.map((x) => x.username).sort(), ['ann', 'bob']); assert.equal(s.pc.password, true)
+  await pc.lock(); assert.equal((await pc.quick('1470')).json.user, 'bob')
   // reset, or disabled: off the list as well
   const two = await shared('cat', 'ann'); await ad('PUT', '/api/users/cat', { signOutEverywhere: true })
   await two.lock(); assert.equal((await two.quick('3690')).status, 401); assert.deepEqual((await two.me()).pc.people.map((x) => x.username), ['ann'])
@@ -158,7 +158,7 @@ test('with Google: a PIN takes over whichever account they used here, until they
   await pc.lock(); assert.equal((await pc.quick('1470')).status, 401, 'gus never used this PC, and it is another Google account'); assert.equal((await pc.quick('2580')).json.user, 'flo')
   await pc.lock(); assert.equal((await pc.quick('1470')).json.user, 'gus', 'the same Google account: as before')
   await pc.lock(); await pc.quick('3690'); await pc('POST', '/api/logout'); await pc.google('shop@example.com', '2580'); await pc.lock()
-  assert.equal((await pc.quick('3690')).status, 401, 'signed out: Google again')
+  assert.equal((await pc.quick('3690')).status, 401, 'a supervisor who signed out: Google again'); assert.deepEqual((await pc.me()).pc.people.find((x) => x.username === 'max'), { username: 'max', name: 'Max', pin: false }, 'still shown')
   await pc.quick('2580'); await boss('PUT', '/api/users/flo', { resetGoogle: true })
   assert.equal((await pc.me()).role, null, 'a reset Google account ends it everywhere')
 })
@@ -185,4 +185,40 @@ test('hundreds of PINs at the same moment get three tries like anyone, and the r
 test('the row says who has no PIN, so nobody is sent to a keypad that can’t let them in', async () => {
   const pc = await shared('sue', 'bob'), p = (await pc.me()).pc.people
   assert.deepEqual(p.map((x) => [x.username, x.pin]).sort(), [['bob', undefined], ['sue', false]])
+})
+
+test('new people taking turns the ordinary way: sign in, sign out, the next one; all of them are in the row and any PIN works', async () => {
+  for (const [i, out] of [{}, { keep: true }, undefined].entries()) {
+    const names = ['dee', 'eli', 'fay'].map((n) => n + i), pins = ['2461', '7315', '8206'], pc = a.client()
+    for (const [k, n] of names.entries()) {
+      assert.equal((await ad('POST', '/api/users', { username: n, displayName: n, role: 'floor', password: `${n}-password`, pin: String(+pins[k] + i), apps: 'all' })).status, 200)
+      if (k) await pc('POST', '/api/logout', out)
+      assert.equal((await pc.login(n, `${n}-password`)).status, 200)
+    }
+    await pc.lock(); assert.deepEqual((await pc.me()).pc.people.map((x) => x.username).sort(), names); assert.equal((await pc.quick(String(+pins[0] + i))).json.user, names[0])
+  }
+})
+test('someone who chose a new PIN and signed out at once is still one of this PC’s people', async () => {
+  await ad('POST', '/api/users', { username: 'gil', displayName: 'Gil', role: 'floor', password: 'gil-password', apps: 'all' })
+  const pc = a.client(); await pc.login('gil', 'gil-password'); const r = await pc('POST', '/api/me/pin', { currentPassword: 'gil-password', pin: '6284' }); assert.equal(r.status, 200, JSON.stringify(r.json))
+  await pc('POST', '/api/logout'); await pc.login('ann', 'ann-password'); await pc.lock(); assert.equal((await pc.quick('6284')).json.user, 'gil')
+})
+test('a copy of a signed-out cookie does not put anyone back on a PC', async () => {
+  const x = b.client(); await x.google('max@example.com', '3690'); const dead = x.jar.get('session'); await x('POST', '/api/logout')
+  const pc = b.client(); await pc.google('shop@example.com', '2580'); const live = pc.jar.get('session')
+  pc.jar.set('session', dead); assert.equal((await pc('POST', '/api/logout', { keep: true })).status, 200); pc.jar.set('session', live)
+  await pc.lock(); assert.equal((await pc.quick('3690')).status, 401)
+})
+test('a named admin who changes their own password at this PC stays in the row', async () => {
+  await ad('POST', '/api/users', { username: 'hal', displayName: 'Hal', role: 'admin', password: 'hal-long-password' })
+  const pc = await shared('ann'); await pc('POST', '/api/logout'); await pc.login('hal', 'hal-long-password')
+  const r = await pc('PUT', '/api/users/hal', { password: 'hal-other-password' }); assert.equal(r.status, 200, JSON.stringify(r.json))
+  await pc.lock(); assert.ok((await pc.me()).pc.people.some((x) => x.username === 'hal'))
+  await pc.quick('2580'); assert.ok((await pc.me()).pc.people.some((x) => x.username === 'hal'), 'also after someone took over')
+})
+test('a screen the admin or a supervisor locked opens with floor staff’s PINs', async () => {
+  for (const who of [['sue', 'sue-password'], [undefined, 'server-admin-pass']]) {
+    const pc = await shared('bob'); await pc('POST', '/api/logout'); assert.equal((await pc('POST', '/api/login', { ...(who[0] ? { username: who[0] } : {}), password: who[1] })).status, 200)
+    await pc.lock(); const s = await pc.me(); assert.equal(s.pc.pins, true); assert.ok(s.pc.people.some((x) => x.username === 'bob')); assert.equal((await pc.quick('1470')).json.user, 'bob')
+  }
 })
