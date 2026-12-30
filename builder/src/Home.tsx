@@ -1,3 +1,5 @@
+import { AppIcon } from './AppIcon'
+import './css/appswitch.css'
 import { Skeleton } from './Loading'
 import { whoKey } from './apps-memory-core'
 import { useEffect, useState } from 'react'
@@ -85,7 +87,7 @@ export function Home({ role, session, onSignOut, onSwitch }: { role: Role; sessi
       <div className="appgrid">
         {apps?.map((a) => (
           <div key={a.rowId} className="appcard">
-            <span className="iface-icon big" style={{ background: a.layout.theme?.primary || a.layout.color || '#166ee1' }}>{a.layout.icon || '📋'}</span>
+            <AppIcon layout={a.layout} big />
             <Link to={`/app/${a.rowId}`} className="appname">{a.layout.name}</Link>
             <small>
               {a.layout.pages.length} page{a.layout.pages.length === 1 ? '' : 's'}

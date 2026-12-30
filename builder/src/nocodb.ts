@@ -5,6 +5,8 @@ import { FilterCodeError, filterMatches, filtersWhere, markDateFilters } from '.
 import type { ColumnMeta, Filter, NcRecord, Sort, TableMeta, ViewMeta } from './types'
 import { parseWhere, whereFields, whereMatches } from './where'
 import type { WhereNode } from './where'
+import { pokeLive } from './live'
+import { dropSaved, putSaved, savedSlot, takeSaved } from './saved'
 
 export const LAYOUT_TABLE = 'app_builder_layouts'
 
@@ -35,6 +37,31 @@ async function req<T>(path: string, conn?: string): Promise<T> {
   return r.json() as Promise<T>
 }
 
+const asked = new Map<string, number>()   // the newest request per address: an older one that lands later is not kept
+/**
+ * Like req, but the first time on this screen it answers with this person's own last copy when there is one (saved.ts), so a page
+ * draws at once. The database is asked at the same moment; when it says something else, whatever shows `table` reads it again.
+ */
+async function reqSaved<T>(path: string, conn: string | undefined, table: string, signal?: AbortSignal, fresh?: (now: T) => void): Promise<T> {
+  const url = nocoPrefix(conn) + path
+  const ask = async () => {
+    const mine = savedSlot(), n = (asked.get(url) ?? 0) + 1
+    asked.set(url, n)
+    const r = await fetch(url, { signal })
+    if (r.status === 401) { window.dispatchEvent(new Event('app-signed-out')); throw new Error('Not allowed (401). You may be signed out, or the token saved for this connection has run out.') }
+    if (!r.ok) { if (r.status < 500) dropSaved(url); throw await ncError(r, path) }
+    const text = await r.text(), now = JSON.parse(text) as T
+    if (asked.get(url) === n) putSaved(url, text, mine)
+    fresh?.(now)
+    return text
+  }
+  const old = await takeSaved(url)
+  if (old === undefined) return JSON.parse(await ask()) as T
+  // (told to read again rather than handed this answer: someone may have changed a record while it was on its way)
+  ask().then((text) => { if (text !== old) pokeLive(conn, table) }, () => { if (!signal?.aborted) pokeLive(conn, table) })   // (an error is then said by the element itself)
+  return JSON.parse(old) as T
+}
+
 /** Like req, but an empty answer (or null) is undefined instead of an error. */
 async function reqMaybe<T>(path: string, conn?: string): Promise<T | undefined> {
   const r = await fetch(nocoPrefix(conn) + path)
@@ -62,9 +89,11 @@ function together<T>(parts: unknown[], run: () => Promise<T>): Promise<T> {
 
 // Caches are dropped when connections change in Settings.
 const columnCache = new Map<string, ColumnMeta[]>()
+const columnCopies = new Map<string, ColumnMeta[]>()   // from this person's last copy, until the real ones are in
+let columnsTurn = 0
 const columnsComing = new Map<string, Promise<ColumnMeta[]>>()   // being read now: elements of one table wait for the same answer
 const tableCache = new Map<string, TableMeta[]>()
-if (typeof window !== 'undefined') window.addEventListener('connections-changed', () => { columnCache.clear(); columnsComing.clear(); tableCache.clear(); noUpdatedAt.clear() })
+if (typeof window !== 'undefined') window.addEventListener('connections-changed', () => { columnCache.clear(); columnCopies.clear(); columnsComing.clear(); columnsTurn++; tableCache.clear(); noUpdatedAt.clear() })
 
 /**
  * Every table of a connection. A NocoDB connection can hold several bases: their tables are listed together, each tagged with
@@ -114,19 +143,22 @@ export function toColumnMeta(c: NcColumn): ColumnMeta {
   return out
 }
 
-export async function getColumns(tableId: string, conn?: string): Promise<ColumnMeta[]> {
+/** `saved`: may be this person's last copy at first (see reqSaved). Only for elements startLive reads again; forms and the builder need the real ones. */
+export async function getColumns(tableId: string, conn?: string, saved?: boolean): Promise<ColumnMeta[]> {
   const ck = (conn ?? '') + '|' + tableId
-  const hit = columnCache.get(ck)
+  const hit = columnCache.get(ck) ?? (saved ? columnCopies.get(ck) : undefined)
   if (hit) return hit
   if (DEMO) return demoColumns[tableId] ?? []
-  const coming = columnsComing.get(ck)
+  const key = saved ? 'saved|' + ck : ck, coming = columnsComing.get(key)
   if (coming) return coming
-  const p = req<{ columns: NcColumn[] }>(`/api/v2/meta/tables/${tableId}`, conn).then((res) => {
-    const cols = (res.columns ?? []).map(toColumnMeta)
-    if (columnsComing.get(ck) === p) columnCache.set(ck, cols)   // (not when the connections changed while it was on its way)
-    return cols
-  }).finally(() => { if (columnsComing.get(ck) === p) columnsComing.delete(ck) })
-  columnsComing.set(ck, p)
+  const path = `/api/v2/meta/tables/${tableId}`, turn = columnsTurn, read = (res: { columns: NcColumn[] }) => (res.columns ?? []).map(toColumnMeta)
+  // (not kept when the connections changed while it was on its way)
+  const keep = (res: { columns: NcColumn[] }) => { const cols = read(res); if (turn === columnsTurn) { columnCache.set(ck, cols); columnCopies.delete(ck) } return cols }
+  const p = (saved
+    ? reqSaved<{ columns: NcColumn[] }>(path, conn, tableId, undefined, keep).then((res) => { const now = columnCache.get(ck); if (now) return now; const cols = read(res); if (turn === columnsTurn) columnCopies.set(ck, cols); return cols })
+    : req<{ columns: NcColumn[] }>(path, conn).then(keep)
+  ).finally(() => { if (columnsComing.get(key) === p) columnsComing.delete(key) })
+  columnsComing.set(key, p)
   return p
 }
 
@@ -152,7 +184,7 @@ async function withDates(tableId: string, opts: QueryOpts): Promise<QueryOpts> {
     ? await getConnections().then((cs) => cs.find((c) => (opts.conn ? c.id === opts.conn : c.isDefault && c.type !== 'n8n'))?.type === 'postgres', () => false)
     : false
   if (!opts.filters?.length) return { ...opts, postgres }
-  const cols = await getColumns(tableId, opts.conn).catch(() => [] as ColumnMeta[])
+  const cols = await getColumns(tableId, opts.conn, opts.saved).catch(() => [] as ColumnMeta[])
   return { ...opts, postgres, filters: markDateFilters(opts.filters, cols) }
 }
 
@@ -163,7 +195,7 @@ export async function countRecords(tableId: string, opts: QueryOpts = {}): Promi
   const where = buildWhere(opts.filters, opts.where, opts.postgres, opts.extra)
   const path = `/api/v2/tables/${tableId}/records/count?` +
     (opts.viewId ? `viewId=${encodeURIComponent(opts.viewId)}&` : '') + (where ? `where=${encodeURIComponent(where)}` : '')
-  const r = await together(['count', opts.conn, path], () => req<{ count?: number }>(path, opts.conn))
+  const r = await together(['count', opts.conn, path, !!opts.saved], () => (opts.saved ? reqSaved<{ count?: number }>(path, opts.conn, tableId) : req<{ count?: number }>(path, opts.conn)))
   if (typeof r.count !== 'number') throw new Error('No count')
   return r.count
 }
@@ -183,6 +215,8 @@ export interface QueryOpts {
   fields?: string[]
   /** One more condition that must hold as well: what people chose in the filters above a list, and what they typed in its search box. */
   extra?: WhereNode
+  /** May be answered with this person's last copy first (see reqSaved). Only for elements kept up to date by startLive. */
+  saved?: boolean
   /** set by withDates */
   postgres?: boolean
 }
@@ -256,17 +290,17 @@ export async function getPage(tableId: string, limit = 200, opts: QueryOpts = {}
     (where ? `&where=${encodeURIComponent(where)}` : '') +
     (opts.sort?.field ? `&sort=${encodeURIComponent((opts.sort.dir === 'desc' ? '-' : '') + opts.sort.field)}` : '')
   const fields = fieldsPart(opts.fields)
-  const got = await together(['rows', opts.conn, tableId, limit, fields, extra], () => readRows(tableId, limit, fields, extra, opts.conn))
+  const got = await together(['rows', opts.conn, tableId, limit, fields, extra, !!opts.saved], () => readRows(tableId, limit, fields, extra, opts.conn, opts.saved))
   // a list of its own for every caller (the rows in it are shared: nothing changes a loaded row in place)
   return { rows: [...got.rows], total: got.total }
 }
-async function readRows(tableId: string, limit: number, fields: string, extra: string, conn?: string): Promise<RowsPage> {
-  const read = (f: string) => readPages((offset, n) => req<Page>(`/api/v2/tables/${tableId}/records?limit=${n}&offset=${offset}${f}${extra}`, conn), limit)
+async function readRows(tableId: string, limit: number, fields: string, extra: string, conn?: string, saved?: boolean): Promise<RowsPage> {
+  const read = (f: string) => readPages((offset, n) => { const path = `/api/v2/tables/${tableId}/records?limit=${n}&offset=${offset}${f}${extra}`; return saved ? reqSaved<Page>(path, conn, tableId) : req<Page>(path, conn) }, limit)
   try { return await read(fields) } catch (e) {
     // A field renamed or removed since the table's fields were read is refused by name. Read everything, as without a list,
     // rather than lose the whole element, and look the fields up again next time.
     if (!fields || ![400, 404, 422].includes((e as { status?: number }).status ?? 0)) throw e
-    columnCache.delete((conn ?? '') + '|' + tableId)
+    columnCache.delete((conn ?? '') + '|' + tableId); columnCopies.delete((conn ?? '') + '|' + tableId)
     return read('')
   }
 }
@@ -395,6 +429,8 @@ export interface AllRecordsOpts {
   viewId?: string
   /** One more condition that must hold as well (see QueryOpts.extra). */
   extra?: WhereNode
+  /** See QueryOpts.saved. */
+  saved?: boolean
   /** The most rows read; past it the answer is `truncated`. */
   cap?: number
   /** Rows per request (at most 1000). */
@@ -445,7 +481,8 @@ export async function getAllRecords(tableId: string, o: AllRecordsOpts = {}): Pr
   const onOuter = () => inner.abort(o.signal?.reason)
   if (o.signal?.aborted) inner.abort(o.signal.reason); else o.signal?.addEventListener('abort', onOuter, { once: true })
   const page = async (offset: number, limit: number) => {
-    try { return await reqAbortable<Page>(`/api/v2/tables/${encodeURIComponent(tableId)}/records?limit=${limit}&offset=${offset}${extra}`, o.conn, inner.signal) }
+    const path = `/api/v2/tables/${encodeURIComponent(tableId)}/records?limit=${limit}&offset=${offset}${extra}`
+    try { return await (o.saved ? reqSaved<Page>(path, o.conn, tableId, inner.signal) : reqAbortable<Page>(path, o.conn, inner.signal)) }
     catch (e) { inner.abort(e); throw e }
   }
   try {

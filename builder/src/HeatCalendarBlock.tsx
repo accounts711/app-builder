@@ -38,9 +38,9 @@ export function HeatCalendarBlock({ block, editor }: { block: Block; editor?: bo
     if (!ready) return
     let on = true
     const days = { field: c.dateField!, start: need.start, end: need.end }, filters = [...(c.filters ?? []), ...windowFilters(days.field, days)]
-    getColumns(c.tableId!, c.connectionId).then(async (cols) => {
+    getColumns(c.tableId!, c.connectionId, true).then(async (cols) => {
       const has = new Set(cols.map((x) => x.title)), fields = heatFields(c, cols.find((x) => x.pk)?.title).filter((f) => has.has(f))
-      const ask = (f: Filter[]) => getRecords(c.tableId!, LIMIT, { viewId: c.viewId, conn: c.connectionId, filters: f, fields, sort: { field: c.dateField!, dir: 'desc' } })
+      const ask = (f: Filter[]) => getRecords(c.tableId!, LIMIT, { saved: true, viewId: c.viewId, conn: c.connectionId, filters: f, fields, sort: { field: c.dateField!, dir: 'desc' } })
       const { rows } = await rowsOfDays(ask, filters, days, LIMIT)
       if (on) setData({ key, rows, cols, cut: rows.length >= LIMIT })
     }).catch((e: Error) => { if (on) setData({ key, rows: [], cols: [], err: e.message }) })

@@ -122,9 +122,9 @@ export function ReviewBlock({ block, popupViews }: { block: Block; popupViews: P
     const limit = Math.min(MOST, clampLimit(s.limit) * (1 + more))
     const q = { viewId: s.viewId, filters: s.filters, sort: s.sort, conn: s.connectionId }
     try {
-      const cols = await getColumns(s.tableId!, s.connectionId)
+      const cols = await getColumns(s.tableId!, s.connectionId, true)
       // The filters stand for the same thing in every table of the review (see mergeColumns), so they are read against all of them.
-      const merged = mergeColumns(await Promise.all(every.map((x) => (x.id === s.id ? cols : getColumns(x.tableId!, x.connectionId).catch(() => [] as ColumnMeta[])))))
+      const merged = mergeColumns(await Promise.all(every.map((x) => (x.id === s.id ? cols : getColumns(x.tableId!, x.connectionId, true).catch(() => [] as ColumnMeta[])))))
       const { live, any } = liveConds(config, asking.bar, merged)
       const fromBar = live.length ? barNode(live, any, cols) : {}
       const text = asking.query.trim()
@@ -143,7 +143,7 @@ export function ReviewBlock({ block, popupViews }: { block: Block; popupViews: P
         }
         return undefined
       }
-      const [base, found] = await Promise.all([getPage(s.tableId!, limit, q), wanted ? narrowed() : undefined])
+      const [base, found] = await Promise.all([getPage(s.tableId!, limit, { ...q, saved: true }), wanted ? narrowed() : undefined])
       // the records that match come first; the ones read anyway follow, so nothing that was listed before is lost
       // (told apart by their key, or by everything in them when the table has none)
       const pks = cols.filter((c) => c.pk).map((c) => c.title)

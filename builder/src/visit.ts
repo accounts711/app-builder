@@ -10,13 +10,13 @@ export const visitToken = () => token
 /** The server says this visit is over: stop sending it, even when the page that opened it is long gone. */
 export const dropVisit = (t: string) => { if (token === t) token = undefined }
 
-export type OpenResult = { ok: true; visit: string; layout?: AppLayout } | { ok: false; error: string; attemptsLeft?: number; signedOut?: boolean }
+export type OpenResult = { ok: true; visit: string; layout?: AppLayout } | { ok: false; error: string; attemptsLeft?: number; signedOut?: boolean; code?: string }
 const post = (path: string, body: unknown, keepalive = false) => fetch('/api/sensitive/' + path, { method: 'POST', keepalive, headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) })
 async function openVisit(appId: number, pageId: string, secret: UnlockBody): Promise<OpenResult> {
   const r = await post('open', { appId, pageId, ...secret })
-  const j = await r.json().catch(() => ({})) as { visit?: string; layout?: AppLayout; error?: string; attemptsLeft?: number; signedOut?: boolean }
+  const j = await r.json().catch(() => ({})) as { visit?: string; layout?: AppLayout; error?: string; attemptsLeft?: number; signedOut?: boolean; code?: string }
   if (r.ok && j.visit) return { ok: true, visit: j.visit, layout: j.layout }
-  return { ok: false, error: j.error || `Could not check that (${r.status}).`, attemptsLeft: j.attemptsLeft, signedOut: j.signedOut || (r.status === 401 && j.attemptsLeft === undefined) }
+  return { ok: false, error: j.error || `Could not check that (${r.status}).`, attemptsLeft: j.attemptsLeft, code: j.code, signedOut: j.signedOut || (r.status === 401 && j.attemptsLeft === undefined) }
 }
 
 const KEEP_MS = 30000, OVER_MS = 2 * 60 * 1000   // the server forgets a visit it has not heard of for two minutes (visits.mjs)

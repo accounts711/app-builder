@@ -55,7 +55,7 @@ export function createUsers({ dataDir, google = false }) {
   /** Browser-safe view (no hashes, no keys). */
   const pub = (u) => ({
     username: u.username, displayName: u.displayName ?? '', role: u.role, ...(u.email ? { email: u.email } : {}), apps: u.apps, disabled: !!u.disabled, anywhere: !!u.anywhere,
-    hasPin: !!u.pinHash, pinSetAt: u.pinSetAt, pinLocked: (Number(u.pinFails) || 0) >= PIN_SIGNIN_TRIES,
+    hasPin: !!u.pinHash, pinSetAt: u.pinSetAt, ...(google ? { hasLockPassword: !!u.lockHash } : {}), pinLocked: (Number(u.pinFails) || 0) >= PIN_SIGNIN_TRIES,
     passkeys: (u.passkeys ?? []).map((k) => ({ id: k.id, name: k.name, createdAt: k.createdAt, lastUsedAt: k.lastUsedAt })),
     createdAt: u.createdAt, lastLogin: u.lastLogin, lastLoginIp: u.lastLoginIp,
   })
@@ -78,11 +78,18 @@ export function createUsers({ dataDir, google = false }) {
     u.pv = newPv() // signs the person out everywhere
   }
   const setPin = (u, pin) => {
-    if (pin === null) { delete u.pinSalt; delete u.pinHash; delete u.pinSetAt; return }
+    if (pin === null) { delete u.pinSalt; delete u.pinHash; delete u.pinSetAt; delete u.pinShort; return }
     const salt = randomBytes(16)
-    u.pinSalt = salt.toString('base64'); u.pinHash = hash(pin, salt).toString('base64'); u.pinSetAt = now()
+    u.pinSalt = salt.toString('base64'); u.pinHash = hash(pin, salt).toString('base64'); u.pinSetAt = now(); u.pinShort = true
     delete u.pinFails // a new PIN starts with a clean slate
   }
+
+  /**
+   * Without Google sign-in a PIN alone can say who it is on a shared PC's lock screen, so no two people may have the same one.
+   * (PINs from before this rule stay as they are; if two are the same, neither can take over a screen, and both still work as before.)
+   */
+  const pinTaken = (data, u, pin) => data.users.some((x) => x !== u && x.pinHash && x.pinSalt && timingSafeEqual(hash(pin, Buffer.from(x.pinSalt, 'base64')), Buffer.from(x.pinHash, 'base64')))
+  const freePin = (data, u, pin) => { if (!google && pin && pinTaken(data, u, pin)) throw Object.assign(httpError(409, 'Someone else already has that PIN. Choose another one.'), { pinTaken: true }) }
 
   function checkFields(b, { creating, role }) {
     if (creating && !/^[a-z0-9][a-z0-9._@-]{1,39}$/.test(b.username)) throw httpError(400, 'Username: 2 to 40 letters, numbers, dots, dashes or underscores.')
@@ -155,6 +162,7 @@ export function createUsers({ dataDir, google = false }) {
       if (body.anywhere) u.anywhere = true
       setPassword(u, google ? randomBytes(32).toString('base64') : body.password) // with Google: one nobody knows
       const pin = typeof body.pin === 'string' && body.pin ? body.pin : undefined
+      freePin(data, u, pin)
       if (normEmail(body.email)) setGoogle(data, u, normEmail(body.email), pin)
       else if (pin) setPin(u, pin)
       data.users.push(u)
@@ -174,6 +182,8 @@ export function createUsers({ dataDir, google = false }) {
         if (body.displayName !== undefined) { const dn = cleanName(body.displayName, 60, 'The name'); if (dn) u.displayName = dn; else delete u.displayName }
         if (body.password) setPassword(u, body.password)
         const pin = typeof body.pin === 'string' && body.pin ? body.pin : undefined
+        freePin(data, u, pin)
+        if (body.resetLockPassword === true) { delete u.lockSalt; delete u.lockHash }
         if (google) {
           const email = body.email === undefined ? u.email ?? '' : normEmail(body.email), moved = email !== (u.email ?? '')
           if (pin && !email) throw httpError(400, 'Add the Google account they sign in with first.')
@@ -258,9 +268,42 @@ export function createUsers({ dataDir, google = false }) {
       return change(username, (u, data) => { setGoogle(data, u, u.email, pin); u.pv = newPv(); return u.pv })
     },
 
+    // ---- the lock screen of a PC several people use: the PIN alone says who it is ----
+    /** Whose PIN is this, of these people ([{ name, pv }], see pcs.mjs)? Everyone is compared. Two with the same PIN: neither. */
+    async whosePin(people, pin) {
+      const text = String(pin ?? '').slice(0, 20), data = read()
+      const list = people.map((p) => data.users.find((u) => u.username === p.name && u.pv === p.pv && !u.disabled && u.pinHash && u.pinSalt && (google ? u.email : u.role === 'floor'))).filter(Boolean)
+      const hits = await Promise.all((list.length ? list : [{ pinSalt: '', pinHash: '' }]).map(async (u) => {
+        const got = await scryptAsync(text, Buffer.from(u.pinSalt, 'base64'), 32), want = Buffer.from(u.pinHash, 'base64')
+        return want.length === 32 && timingSafeEqual(got, want)
+      }))
+      const found = list.filter((_, i) => hits[i])
+      return found.length === 1 ? { ...found[0] } : undefined
+    },
+    /** A PIN of 4 numbers that worked: from now on the screen need not wait for the ✓ (older PINs may be longer). */
+    pinWorked(username, pin) {
+      const u = read().users.find((x) => x.username === norm(username))
+      if (u?.pinHash && !u.pinShort && String(pin).length === 4) try { change(username, (x) => { x.pinShort = true }) } catch { /* removed meanwhile */ }
+    },
+
+    // ---- with Google sign-in: a password of their own, only for locked pages on a PC several people use ----
+    lockPasswordOk(username, password) {
+      const u = read().users.find((x) => x.username === norm(username)), has = !!(u?.lockHash && u?.lockSalt)
+      const got = hash(String(password ?? ''), has ? Buffer.from(u.lockSalt, 'base64') : Buffer.alloc(16)), want = has ? Buffer.from(u.lockHash, 'base64') : Buffer.alloc(32)
+      return timingSafeEqual(got, want) && has && !u.disabled
+    },
+    setLockPassword(username, password) {
+      return change(username, (u) => {
+        checkPassword(password, u.role)
+        const salt = randomBytes(16)
+        u.lockSalt = salt.toString('base64'); u.lockHash = hash(password, salt).toString('base64')
+        return pub(u)
+      })
+    },
+
     /** Floor staff who can sign in with their PIN (on the studio network): enabled, with a PIN. Names only. */
     pinPeople: () => read().users.filter((u) => u.role === 'floor' && u.pinHash && !u.disabled)
-      .map((u) => ({ username: u.username, ...(u.displayName ? { displayName: u.displayName } : {}) }))
+      .map((u) => ({ username: u.username, ...(u.displayName ? { displayName: u.displayName } : {}), ...(u.pinShort ? { quick: true } : {}) }))
       .sort((a, b) => (a.displayName ?? a.username).localeCompare(b.displayName ?? b.username)),
 
     /** The person sets their own PIN; their current password proves it is them. */
@@ -271,6 +314,7 @@ export function createUsers({ dataDir, google = false }) {
         if (!passwordOk(u, currentPassword)) throw wrongPassword()
         // (Google is switched off for now.) Saying "that one is taken" would give a colleague's PIN away, so an admin sets it
         if (sharing(data, u.email).length > 1) throw httpError(400, 'You share a Google account with someone, so ask an admin to change your PIN.')
+        freePin(data, u, pin)
         setPin(u, pin)
         return pub(u)
       })

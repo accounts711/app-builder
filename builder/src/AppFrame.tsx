@@ -22,19 +22,22 @@ import { NavGroup, useFolded } from './NavGroup'
 import { PortalFrame } from './PortalFrame'
 import { go as routerGo, Link } from './router'
 import { cssVarsFor, fontLinkFor, logoSrc, themeClass } from './theme'
-import type { AppLayout, Filter, NcRecord, Page } from './types'
+import type { AppLayout, AppRow, Filter, NcRecord, Page } from './types'
 import { InAppCtx, TouchCtx, useCoarse, useUpright } from './touch'
 import './css/theme.css'
 import './css/print.css'
 import { ColumnOf } from './ColumnOf'
 import { columnsOf, shownBlocks } from './page-layout-core'
+import './css/appswitch.css'
+import { IconFace, iconCls } from './AppIcon'
+import { AppSwitcher } from './AppSwitcher'
 import { LockedBlock } from './Sensitive'
 import type { Gate } from './Sensitive'
 import { blockSensitive, pageAsks, pageSensitive } from './sensitive-core'
 import { Sheet } from './Sheet'
 
 export const DEFAULT_COLOR = '#166ee1'
-export const DEFAULT_ICON = '📋'
+export { DEFAULT_ICON } from './AppIcon'
 
 /** Loads a theme's Google Fonts: one <link> per address in the page head, shared by every screen that asks for it. */
 export function useFontLink(href?: string) {
@@ -121,10 +124,11 @@ function PageBody({ page, active, layout, appId, draft, nav, dates, search, prin
 }
 
 /** The finished app, as people use it: coloured left nav, page title, element canvas. Used by the app screen and by Preview. */
-export function AppFrame({ layout, pageId, onPage, pageTo, actions, footer, appId, role, user, draft, idleOut, gate }: {
+export function AppFrame({ layout, pageId, onPage, pageTo, actions, footer, appId, role, user, draft, idleOut, gate, apps }: {
   layout: AppLayout; pageId?: string; appId?: number; role?: Role; user?: string; draft?: boolean
   idleOut?: boolean                   // the finished app: a screen left alone times out (not in Preview)
   gate?: Gate                         // the finished app, on a page with something sensitive: has the PIN been entered, and what asks for it
+  apps?: AppRow[]                     // the finished app: the apps to switch to, from the icon at the top left
   onPage?: (id: string) => void       // preview: switch page in memory
   pageTo?: (id: string) => string     // deployed: real URLs
   actions?: ReactNode; footer?: ReactNode
@@ -134,7 +138,7 @@ export function AppFrame({ layout, pageId, onPage, pageTo, actions, footer, appI
   const page = layout.pages.find((p) => p.id === pageId) ?? layout.pages[0]
   const closed = !!gate && !gate.opened
   const getRows = useCallback((id: string) => {
-    if (closed && page?.blocks.some((b) => b.id === id && blockSensitive(b))) { delete rowsRef.current[id]; throw new Error('Nothing was sent: the list this button sends asks for your PIN first. Open it, then try again.') }
+    if (closed && page?.blocks.some((b) => b.id === id && blockSensitive(b))) { delete rowsRef.current[id]; throw new Error('Nothing was sent: the list this button sends asks for your PIN or password first. Open it, then try again.') }
     return id in rowsRef.current ? rowsRef.current[id] : []
   }, [closed, page])
   const [isFolded, toggleFold] = useFolded(String(appId ?? 'preview'), cleanGroup(page?.group))
@@ -197,7 +201,7 @@ export function AppFrame({ layout, pageId, onPage, pageTo, actions, footer, appI
   const clear = () => setIncoming(undefined)
 
   const item = (p: (typeof layout.pages)[number], cls = 'navitem' + (p.id === page?.id ? ' on' : '')) => {
-    const name = pageAsks(layout, p) ? <><span className="nav-label">{p.name}</span><span className="nav-pin" title="Asks for your PIN" aria-label="Asks for your PIN">🔒</span></> : cls.startsWith('bar-item') ? <span className="nav-label">{p.name}</span> : p.name
+    const name = pageAsks(layout, p) ? <><span className="nav-label">{p.name}</span><span className="nav-pin" title={`Asks for your ${gate?.password ? 'password' : 'PIN'}`} aria-label={`Asks for your ${gate?.password ? 'password' : 'PIN'}`}>🔒</span></> : cls.startsWith('bar-item') ? <span className="nav-label">{p.name}</span> : p.name
     const again = () => { clear(); setAllPages(false) }   // also when it is the page they are on
     return pageTo
       ? <Link key={p.id} to={pageTo(p.id)} className={cls} onNavigate={() => { again(); return true }}>{name}</Link>
@@ -207,8 +211,10 @@ export function AppFrame({ layout, pageId, onPage, pageTo, actions, footer, appI
   const head = (
     <div className={'nav-head' + (logo ? ' haslogo' : '')}>
       {logo && <img className="nav-logo" src={logo} alt="" />}
-      <span className="iface-icon">{layout.icon || DEFAULT_ICON}</span>
-      <strong className="navname">{layout.name}</strong>
+      {apps ? <AppSwitcher layout={layout} appId={appId} apps={apps} /> : <>
+        <span className={iconCls(layout)}><IconFace layout={layout} /></span>
+        <strong className="navname">{layout.name}</strong>
+      </>}
     </div>
   )
   const pages = (
@@ -228,7 +234,7 @@ export function AppFrame({ layout, pageId, onPage, pageTo, actions, footer, appI
     <div className={'frame ' + themed.className + (bar ? ' has-bar' : '') + (page?.print?.breaks === 'lists' ? ' print-lists' : '')} style={themed.style}>
       {!bar && <nav className="appnav">{head}{pages}{footer && <div className="nav-foot">{footer}</div>}</nav>}
       <main className="frame-main" ref={main} onScroll={(e) => { if (page && e.target === e.currentTarget) scrolls.current[page.id] = e.currentTarget.scrollTop }}>
-        <header className="page-head"><h1>{page?.name}</h1><span className="spacer" />{page?.print?.enabled && !page.portal && !waiting && <button type="button" className="print-btn" disabled={printing.busy} onClick={printing.print}>🖨 {page.print.label || 'Print'}</button>}{actions}</header>
+        <header className="page-head">{bar && apps && <AppSwitcher layout={layout} appId={appId} apps={apps} small />}<h1>{page?.name}</h1><span className="spacer" />{page?.print?.enabled && !page.portal && !waiting && <button type="button" className="print-btn" disabled={printing.busy} onClick={printing.print}>🖨 {page.print.label || 'Print'}</button>}{actions}</header>
         {waiting && <div className="sens-page">{gate!.card()}</div>}
         {!waiting && (
           <div className={'page-top' + (page?.oneRow ? ' one-row' : '')}>

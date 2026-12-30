@@ -1,3 +1,6 @@
+import { iconSrc } from './app-icon-core'
+import { IconFace, iconCls, makeIcon } from './AppIcon'
+import './css/appswitch.css'
 import { useEffect, useRef, useState } from 'react'
 import type { ReactNode } from 'react'
 import { COLORS, ELEMENT_GROUPS, ICONS, TEMPLATES, buildTemplate } from './elements'
@@ -107,17 +110,19 @@ export function HexInput({ value, onChange, fallback = '#2563eb', placeholder = 
 }
 
 /** Icon tile that opens a small colour + icon chooser, with a door to the app's full theme. */
-export function IdentityPicker({ color, icon, idleMinutes, theme, onChange, onTheme }: {
-  color: string; icon: string; idleMinutes?: number; theme?: AppTheme
-  onChange: (p: { color?: string; icon?: string; idleMinutes?: number }) => void
+export function IdentityPicker({ color, icon, image, plain, idleMinutes, theme, onChange, onTheme }: {
+  color: string; icon: string; image?: string; plain?: boolean; idleMinutes?: number; theme?: AppTheme
+  onChange: (p: { color?: string; icon?: string; iconImage?: string; iconPlain?: boolean; idleMinutes?: number }) => void
   onTheme?: (t?: AppTheme) => void   // set: a "Theme…" button opens the theme panel
 }) {
   const [open, setOpen] = useState(false)
   const [themeOpen, setThemeOpen] = useState(false)
+  const look = { icon, iconImage: image, iconPlain: plain }, hasPic = !!iconSrc(look)
+  const [bad, setBad] = useState(''), pick = useRef<HTMLInputElement>(null)
   const [typed, setTyped] = useState<string>()   // the hex box while someone is typing in it
   return (
     <div className="rel">
-      <button className="iface-icon big" style={{ background: color }} title="Change colour and icon" onClick={() => { setOpen(!open); setThemeOpen(false) }}>{icon}</button>
+      <button className={iconCls(look, 'big')} style={{ background: hasPic && plain ? undefined : color }} title="Change colour and icon" onClick={() => { setOpen(!open); setThemeOpen(false); setBad('') }}><IconFace layout={look} /></button>
       {themeOpen && onTheme && <ThemePanel theme={theme} onChange={onTheme} onClose={() => setThemeOpen(false)} />}
       {open && (
         <Popover onClose={() => setOpen(false)} className="down">
@@ -134,8 +139,19 @@ export function IdentityPicker({ color, icon, idleMinutes, theme, onChange, onTh
           {onTheme && <button type="button" className="idpick-theme" onClick={() => { setOpen(false); setThemeOpen(true) }}>🎨 Theme… {theme && Object.keys(theme).length ? '(on)' : ''}</button>}
           <div className="pop-title">Icon</div>
           <div className="swatches">
-            {ICONS.map((i) => <button key={i} className={'emoji' + (i === icon ? ' on' : '')} onClick={() => onChange({ icon: i })}>{i}</button>)}
+            {ICONS.map((i) => <button key={i} className={'emoji' + (i === icon && !hasPic ? ' on' : '')} onClick={() => onChange({ icon: i, iconImage: undefined, iconPlain: undefined })}>{i}</button>)}
           </div>
+          <div className="idpick-pic">
+            <button type="button" onClick={() => pick.current?.click()}>{hasPic ? 'Change picture…' : '🖼 Use a PNG…'}</button>
+            {hasPic && <button type="button" onClick={() => onChange({ iconImage: undefined, iconPlain: undefined })}>Use emoji</button>}
+            <input ref={pick} type="file" accept="image/png,image/jpeg,image/webp" hidden aria-label="Picture for the icon" onChange={async (e) => {
+              const f = e.target.files?.[0]; e.target.value = ''
+              if (!f) return
+              try { setBad(''); onChange({ iconImage: await makeIcon(f) }) } catch (x) { setBad((x as Error).message) }
+            }} />
+          </div>
+          {bad && <div className="idpick-bad" role="alert">{bad}</div>}
+          {hasPic && <label className="check pop-check"><input type="checkbox" checked={!plain} onChange={(e) => onChange({ iconPlain: e.target.checked ? undefined : true })} />Colour behind it</label>}
           <div className="pop-title">When nobody is using it</div>
           <select className="idle-select" value={idleMinutes ?? 5} aria-label="Time out after" onChange={(e) => onChange({ idleMinutes: +e.target.value === 5 ? undefined : +e.target.value })}>
             <option value={5}>Time out after 5 minutes (recommended)</option>

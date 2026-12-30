@@ -47,7 +47,7 @@ function client() {
   let cookie = ''
   return async (method, path, body, headers = {}, extra = {}) => {
     const r = await fetch(BASE + path, { method, redirect: 'manual', headers: { ...(body !== undefined && typeof body !== 'string' ? { 'content-type': 'application/json' } : {}), ...(cookie ? { cookie } : {}), ...headers }, body: body === undefined ? undefined : typeof body === 'string' ? body : JSON.stringify(body), ...extra })
-    const sc = r.headers.get('set-cookie'); if (sc) cookie = sc.split(';')[0]
+    const sc = r.headers.get('set-cookie'); if (sc?.startsWith('session=')) cookie = sc.split(';')[0]
     const text = await r.text()
     let json; try { json = JSON.parse(text) } catch { json = undefined }
     return { status: r.status, json, text, headers: r.headers }

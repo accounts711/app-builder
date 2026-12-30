@@ -1,8 +1,9 @@
 import { blockedOf, joinerOf, planDay } from './times-core'
 import type { TimesChange } from './times-core'
-import { createAppsMemory } from './apps-memory-core'
+import { createAppsMemory, whoKey } from './apps-memory-core'
 import { DEMO, demoColumns, demoRows, demoTables } from './demo'
 import { dropVisit, visitToken } from './visit'
+import { openSaved, putSaved, savedSlot, takeSaved, wipeSaved } from './saved'
 import { migrateLayout, stampVersion } from './portable'
 import { buildShowcase } from './showcase'
 import { promptProblems, promptsOf } from './prompts-core'
@@ -25,10 +26,19 @@ export { PERSON_ROLE_LABELS } from './people-core'
 /** Who is signed in on this browser: `kind` user = a named person, shared = the shared admin (or viewer) password. */
 export interface SessionAccount { kind: 'user' | 'shared' | 'none'; hasPin: boolean; passkeys: number | unknown[] }
 /** When the screen locks after no use (`minutes` 0 = never), whether it is locked now, and what unlocks it. */
-export interface SessionLock { minutes: number; locked: boolean; method: 'pin' | 'password' }
+export interface SessionLock { minutes: number; locked: boolean; method: 'pin' | 'password'; /** two wrong PINs already: the next is the last */ lastTry?: boolean }
+export interface PcPerson { username: string; name: string; /** false: they have no PIN and sign in with a password */ pin?: false }
+/**
+ * This PC: who used it in the last `days` days and has not signed out (any of them can open its lock screen with their PIN),
+ * whether some of them have a PIN (`pins`), whether every PIN here is 4 numbers (`quick`: no ✓ needed), and whether locked pages ask
+ * the person signed in for their password instead of their PIN. Missing: a server from before this.
+ */
+export interface SessionPc { people: PcPerson[]; pins: boolean; quick: boolean; password: boolean; days: number }
 export interface Session {
   role: Role | null; user?: string; displayName?: string; open: boolean; configured: { nocodb: boolean; baseId: boolean; n8n: boolean }
-  account?: SessionAccount; lock?: SessionLock; passkeysEnabled?: boolean
+  account?: SessionAccount; lock?: SessionLock; pc?: SessionPc; passkeysEnabled?: boolean
+  /** The key this person's own copies are kept under on this device (saved.ts); only while unlocked. */
+  saved?: string
   /** This browser is on the studio network: floor staff may sign in with their name and PIN here. */
   pinSignIn?: boolean
   /** Set when this account may only be used on the studio network and this browser is somewhere else. */
@@ -49,7 +59,7 @@ export async function errorText(r: Response, who: string): Promise<string> {
 }
 
 // Requests whose 401 means "that password / PIN was wrong", not "you have been signed out".
-const CHECKS_A_SECRET = new Set(['/api/login', '/api/pin-login', '/api/passkey/login', '/api/unlock', '/api/me/pin', '/api/me/password', '/api/google/pin', '/api/google/setup', '/api/google/unblock'])
+const CHECKS_A_SECRET = new Set(['/api/login', '/api/pin-login', '/api/passkey/login', '/api/unlock', '/api/me/pin', '/api/me/password', '/api/me/lock-password', '/api/google/pin', '/api/google/setup', '/api/google/unblock'])
 
 async function call<T>(path: string, init?: RequestInit): Promise<T> {
   const r = await fetch(path, { ...init, headers: { 'content-type': 'application/json', ...(init?.headers ?? {}) } })
@@ -102,14 +112,27 @@ export async function getSession(): Promise<Session> {
   return call<Session>('/api/session')
 }
 export const login = (username: string, password: string) => call<{ role: Role; user?: string }>('/api/login', { method: 'POST', body: JSON.stringify({ username, password }) })
-export const logout = () => { dropApps(); return call('/api/logout', { method: 'POST' }) }
+export const logout = () => { dropApps(); return Promise.all([call('/api/logout', { method: 'POST' }), wipeSaved()]) }
+/** From the lock screen, by someone else: the sign-in here ends, but whoever locked it is still one of this PC's people. */
+export const leaveScreen = () => { dropApps(); void openSaved(); return call('/api/logout', { method: 'POST', body: JSON.stringify({ keep: true }) }) }
+/** Their own last copies can be read from now on; the list of apps at once, so the first screen needs no waiting. */
+export async function primeSaved(s: Session, key = s.saved): Promise<void> {
+  if (DEMO) return
+  await openSaved(s.role ? key : undefined)
+  if (!key || !s.role || peekApps(whoKey(s))) return
+  const text = await takeSaved(APPS)
+  if (text) try { appsMemory.keep(whoKey(s), (JSON.parse(text) as AppRow[]).map(openRow)) } catch { /* read from the server then */ }
+}
+const APPS = '/api/apps'
 /** Signs this person out but keeps the Google account, so the next one just types their PIN. */
-export const switchPerson = () => { dropApps(); return call('/api/logout', { method: 'POST', body: JSON.stringify({ switch: true }) }) }
+export const switchPerson = () => { dropApps(); void openSaved(); return call('/api/logout', { method: 'POST', body: JSON.stringify({ switch: true }) }) }
 /** Leaves for Google's sign-in page, and comes back to the page we are on. */
 export const googleStart = () => { const u = new URL(location.href); u.searchParams.delete('signin'); location.assign('/auth/google/start?next=' + encodeURIComponent(u.pathname + u.search + u.hash)) }
 export const googlePin = (pin: string) => call<{ role: Role; user?: string }>('/api/google/pin', { method: 'POST', body: JSON.stringify({ pin }) })
 export const googleSetup = (body: { name: string; pin: string; password: string }) => call<{ role: Role; user?: string }>('/api/google/setup', { method: 'POST', body: JSON.stringify(body) })
 export const googleUnblock = (password: string) => call('/api/google/unblock', { method: 'POST', body: JSON.stringify({ password }) })
+/** With Google sign-in: the password for locked pages on a PC several people use. `current`: their PIN the first time, then the old password. */
+export const setMyLockPassword = (current: string, password: string) => call<UserInfo>('/api/me/lock-password', { method: 'POST', body: JSON.stringify({ current, password }) })
 export const setMyGooglePin = (currentPin: string, pin: string) => call<UserInfo>('/api/me/pin', { method: 'POST', body: JSON.stringify({ currentPin, pin }) })
 
 // ---- passkeys, the lock screen and "My account" ----
@@ -121,16 +144,16 @@ export const passkeyLogin = (challengeId: string, credential: PasskeyAssertionJS
 export const reportActivity = () => call<{ ok: boolean; lockMinutes?: number }>('/api/activity', { method: 'POST', body: '{}' })
 /** Locks this browser's session now. */
 export const lockNow = () => call<{ ok: boolean }>('/api/lock', { method: 'POST', body: '{}' })
-export type UnlockBody = { pin: string } | { password: string } | { challengeId: string; credential: PasskeyAssertionJSON }
-export type UnlockResult = { ok: true; switched?: boolean; user?: string } | { ok: false; error: string; attemptsLeft?: number; signedOut?: boolean }
+export type UnlockBody = { pin: string; /** anyone's who uses this PC */ quick?: true; /** the last try: whose it should be */ as?: string } | { password: string } | { challengeId: string; credential: PasskeyAssertionJSON }
+export type UnlockResult = { ok: true; switched?: boolean; user?: string; saved?: string } | { ok: false; error: string; attemptsLeft?: number; signedOut?: boolean; lastTry?: boolean }
 /** Unlocks the screen. A wrong PIN is an answer, not an error: it says how many tries are left, or that the session has ended. */
 export async function unlock(body: UnlockBody): Promise<UnlockResult> {
   const r = await fetch('/api/unlock', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) })
-  if (r.ok) { const a = await r.json().catch(() => ({})) as { switched?: boolean; user?: string }; return { ok: true, switched: !!a.switched, user: a.user } }
-  let j: { error?: string; attemptsLeft?: number; signedOut?: boolean; code?: string } = {}
+  if (r.ok) { const a = await r.json().catch(() => ({})) as { switched?: boolean; user?: string; saved?: string }; return { ok: true, switched: !!a.switched, user: a.user, saved: a.saved } }
+  let j: { error?: string; attemptsLeft?: number; signedOut?: boolean; lastTry?: boolean; code?: string } = {}
   try { j = await r.json() } catch { /* not json */ }
   if (r.status === 403 && j.code === 'network') window.dispatchEvent(new Event('app-blocked'))
-  return { ok: false, error: j.error || `Could not unlock (${r.status}).`, attemptsLeft: j.attemptsLeft, signedOut: j.signedOut || (r.status === 401 && j.attemptsLeft === undefined) }
+  return { ok: false, error: j.error || `Could not unlock (${r.status}).`, attemptsLeft: j.attemptsLeft, lastTry: j.lastTry, signedOut: j.signedOut || (r.status === 401 && j.attemptsLeft === undefined) }
 }
 
 export interface PasskeyInfo { id: string; name: string; createdAt?: string; lastUsedAt?: string }
@@ -140,11 +163,13 @@ export interface UserInfo {
   hasPin?: boolean; pinSetAt?: string; pinLocked?: boolean; passkeys?: PasskeyInfo[]; createdAt?: string; lastLogin?: string; lastLoginIp?: string
   /** With Google sign-in: the account they sign in with, whether they are the super admin, and (My account) what they may change themselves. */
   email?: string; superAdmin?: boolean; canChangePin?: boolean; canChangeName?: boolean
+  /** With Google sign-in: they chose a password for locked pages. */
+  hasLockPassword?: boolean
 }
 export const getMe = () => call<UserInfo>('/api/me')
 export const updateMe = (body: { displayName: string }) => call<UserInfo>('/api/me', { method: 'PUT', body: JSON.stringify(body) })
 /** Floor staff who can sign in with their PIN on this (studio) network: names only. */
-export const pinPeople = () => call<{ username: string; displayName?: string }[]>('/api/pin-people')
+export const pinPeople = () => call<{ username: string; displayName?: string; quick?: boolean }[]>('/api/pin-people')
 export const pinLogin = (username: string, pin: string) => call<{ role: Role; user?: string }>('/api/pin-login', { method: 'POST', body: JSON.stringify({ username, pin }) })
 export const setMyPin = (currentPassword: string, pin: string) => call<unknown>('/api/me/pin', { method: 'POST', body: JSON.stringify({ currentPassword, pin }) })
 export const setMyPassword = (currentPassword: string, password: string) => call<unknown>('/api/me/password', { method: 'POST', body: JSON.stringify({ currentPassword, password }) })
@@ -180,9 +205,17 @@ const DEMO_CONNS: ConnInfo[] = [
   { id: 'demo-n8n', type: 'n8n', name: 'Demo n8n', isDefault: true },
 ]
 let conns: Promise<ConnInfo[]> | undefined
+/** The person's last copy first, when there is one; if the server says otherwise, everything that uses it is told. */
+async function readConns(): Promise<ConnInfo[]> {
+  const url = '/api/config', ask = async () => { const mine = savedSlot(), c = await call<{ connections: ConnInfo[] }>(url), text = JSON.stringify(c.connections); putSaved(url, text, mine); return { text, list: c.connections } }
+  const old = await takeSaved(url)
+  if (old === undefined) return (await ask()).list
+  ask().then(({ text }) => { if (text !== old) changed() }, () => { conns = undefined })
+  return JSON.parse(old) as ConnInfo[]
+}
 export function getConnections(): Promise<ConnInfo[]> {
   if (DEMO) return Promise.resolve(DEMO_CONNS)
-  conns ??= call<{ connections: ConnInfo[] }>('/api/config').then((c) => c.connections).catch((e) => { conns = undefined; throw e })
+  conns ??= readConns().catch((e) => { conns = undefined; throw e })
   return conns
 }
 export async function getBaseId(conn?: string): Promise<string> {
@@ -250,7 +283,9 @@ async function readApps(): Promise<AppRow[]> {
     try { localStorage.setItem(DEMO_KEY, JSON.stringify([seeded])) } catch { /* storage blocked */ }
     return [openRow(seeded)]
   }
-  return (await call<AppRow[]>('/api/apps')).map(openRow)
+  const mine = savedSlot(), list = await call<AppRow[]>(APPS)
+  putSaved(APPS, JSON.stringify(list), mine)
+  return list.map(openRow)
 }
 /**
  * Saves the working copy `app.layout`.
@@ -287,7 +322,7 @@ export async function deleteApp(rowId: number): Promise<void> {
 export interface UserBody {
   username?: string; displayName?: string; password?: string; pin?: string | null; role?: PersonRole; apps?: 'all' | number[]
   disabled?: boolean; anywhere?: boolean; signOutEverywhere?: boolean; removePasskey?: string
-  email?: string; resetGoogle?: boolean; clearPinTries?: boolean
+  email?: string; resetGoogle?: boolean; clearPinTries?: boolean; resetLockPassword?: boolean
 }
 export const listUsers = () => call<UserInfo[]>('/api/users')
 export const createUser = (body: UserBody) => call('/api/users', { method: 'POST', body: JSON.stringify(body) })

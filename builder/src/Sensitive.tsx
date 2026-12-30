@@ -8,6 +8,7 @@ import { PinPad } from './PinPad'
 import { gridColumnOf } from './page-layout-core'
 import { collectRefs } from './portable'
 import { alsoOpenOn, pageSensitive, sectionSensitive } from './sensitive-core'
+import { Link } from './router'
 import { Sheet } from './Sheet'
 import type { AppLayout, Block, Page, TableMeta } from './types'
 import type { OpenResult } from './visit'
@@ -21,7 +22,8 @@ export function SensitiveCard({ session, name, onOpen, onDone }: { session: Sess
   const google = !!session.google?.on, person = session.account?.kind === 'user'
   const hasPin = google || (person && session.lock?.method === 'pin')
   const canPasskey = !google && person && passkeyCount(session) > 0 && session.passkeysEnabled !== false && passkeysSupported()
-  const [mode, setMode] = useState<'pin' | 'password'>(hasPin ? 'pin' : 'password')
+  const [mode, setMode] = useState<'pin' | 'password'>(hasPin && !session.pc?.password ? 'pin' : 'password')
+  const strict = !!session.pc?.password   // others use this PC too: a PIN is not enough here
   const [pw, setPw] = useState(''), [err, setErr] = useState(''), [busy, setBusy] = useState(false)
   const box = useRef<HTMLInputElement>(null)
   const who = session.displayName || session.user || (session.role === 'viewer' ? 'Viewer' : 'Admin')
@@ -30,7 +32,11 @@ export function SensitiveCard({ session, name, onOpen, onDone }: { session: Sess
   /** '' when it was right, else what to say. */
   const send = async (secret: UnlockBody): Promise<string> => {
     const r = await onOpen(secret)
-    if (r.ok) { onDone?.(); return '' }
+    // (their password on a PC only they use: from now on their PIN will do there)
+    if (r.ok) { if (strict && 'password' in secret) window.dispatchEvent(new Event('app-session-changed')); onDone?.(); return '' }
+    if (r.code === 'password') { setMode('password'); setErr(r.error); return '' }
+    // (the super admin removed their password while this page was open: the PIN opens it again)
+    if (r.code === 'pin' && google) { setMode('pin'); window.dispatchEvent(new Event('app-session-changed')); return r.error }
     if (r.signedOut) { window.dispatchEvent(new Event('app-signed-out')); return r.error }
     return r.error + (r.attemptsLeft ? ` ${r.attemptsLeft} ${r.attemptsLeft === 1 ? 'try' : 'tries'} left before you are signed out.` : '')
   }
@@ -44,7 +50,7 @@ export function SensitiveCard({ session, name, onOpen, onDone }: { session: Sess
     <div className="sens-card">
       <div className="sens-lock" aria-hidden="true">{initialOf(who)}<i>🔒</i></div>
       <h2>{mode === 'pin' ? 'Enter your PIN' : person ? 'Enter your password' : 'Enter the password'}</h2>
-      <p>“{name}” is sensitive, so it asks each time you open it.<br /><small>Signed in as {who}</small></p>
+      <p>“{name}” is sensitive, so it asks each time you open it.{strict && ' Other people may use this PC too, so it needs your password, not your PIN.'}<br /><small>Signed in as {who}</small></p>
       {mode === 'pin' ? <PinPad key={name} label={`PIN for ${name}`} onPin={(pin) => send({ pin })} /> : (
         <form className="lk-pwform" onSubmit={(e) => { e.preventDefault(); if (pw) void run(async () => ({ password: pw })) }}>
           <input ref={box} type="password" value={pw} aria-label={person ? 'Your password' : 'Password'} placeholder={person ? 'Your password' : 'Password'} autoComplete="current-password" onChange={(e) => { setPw(e.target.value); setErr('') }} />
@@ -54,14 +60,15 @@ export function SensitiveCard({ session, name, onOpen, onDone }: { session: Sess
       {(mode === 'password' || err) && <div className="lk-msg" role="alert">{err}</div>}
       <div className="lk-links">
         {canPasskey && <button type="button" className="lk-link" disabled={busy} onClick={() => void run(async () => { const o = await passkeyOptions(); return { challengeId: o.challengeId, credential: await getPasskey(o.publicKey) } })}>Use a passkey</button>}
-        {hasPin && !google && <button type="button" className="lk-link" onClick={() => { setErr(''); setMode(mode === 'pin' ? 'password' : 'pin') }}>{mode === 'pin' ? 'Use password instead' : 'Use PIN instead'}</button>}
+        {google && mode === 'pin' && (session.pc?.people.length ?? 0) > 1 && <Link to="/account" className="lk-link">Other people use this PC. Choose a password for locked pages</Link>}
+        {hasPin && !google && !strict && <button type="button" className="lk-link" onClick={() => { setErr(''); setMode(mode === 'pin' ? 'password' : 'pin') }}>{mode === 'pin' ? 'Use password instead' : 'Use PIN instead'}</button>}
       </div>
     </div>
   )
 }
 
 /** What the finished app needs to know about sensitive parts of the page that is open. Missing (Preview, the demo, no sign-in): nothing is closed. */
-export interface Gate { opened: boolean; card: (done?: () => void) => ReactNode }
+export interface Gate { opened: boolean; /** asks for their password, not their PIN */ password?: boolean; card: (done?: () => void) => ReactNode }
 
 /** Stands in for a sensitive element until the PIN has been entered. */
 export function LockedBlock({ block, gate }: { block: Block; gate: Gate }) {
@@ -69,7 +76,7 @@ export function LockedBlock({ block, gate }: { block: Block; gate: Gate }) {
   return (
     <section data-block={block.id} className={'block sens-block' + (block.newRow ? ' row-start' : '')} style={{ gridColumn: gridColumnOf({ span: block.span || 12, newRow: block.newRow }), ['--span' as string]: block.span || 12 }}>
       <button type="button" className="sens-open" onClick={() => setAsk(true)}>
-        <span aria-hidden="true">🔒</span><b>{block.title || 'Sensitive'}</b><small>Enter your PIN to see this</small>
+        <span aria-hidden="true">🔒</span><b>{block.title || 'Sensitive'}</b><small>Enter your {gate.password ? 'password' : 'PIN'} to see this</small>
       </button>
       {ask && <Sheet kind="choose" width={440} className="sens-sheet" onClose={() => setAsk(false)}>{gate.card(() => setAsk(false))}</Sheet>}
     </section>

@@ -33,10 +33,13 @@ export function createSessions({ maxAgeMs = 14 * DAY, ended = [], onEnded } = {}
       if (!sid) return
       const e = entry(sid, now)
       if (e.ended) return
-      e.locked = false; e.fails = 0; e.lastActive = now
+      e.locked = false; e.fails = 0; e.quick = 0; e.lastActive = now
     },
     /** One more wrong try at unlocking. Returns how many in a row. */
     fail(sid, now = Date.now()) { if (!sid) return 0; const e = entry(sid, now); return ++e.fails },
+    /** The same for the lock screen that takes anyone's PIN (three tries): apart from wrong tries on a locked page. */
+    failQuick(sid, now = Date.now()) { if (!sid) return 0; const e = entry(sid, now); e.quick = (e.quick ?? 0) + 1; return e.quick },
+    quickFails: (sid) => map.get(sid)?.quick ?? 0,
     /** Signed out (or too many wrong tries): the cookie is no good any more, even if someone kept a copy. */
     end(sid, now = Date.now()) {
       if (!sid) return

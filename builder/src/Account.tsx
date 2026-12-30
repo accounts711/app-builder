@@ -1,7 +1,7 @@
 import { Loading } from './Loading'
 import { useEffect, useRef, useState } from 'react'
 import type { FormEvent, ReactNode } from 'react'
-import { addMyPasskey, getMe, myPasskeyOptions, setMyGooglePin, PERSON_ROLE_LABELS, removeMyPasskey, renameMyPasskey, ROLE_LABELS, setMyPassword, setMyPin, updateMe } from './api'
+import { addMyPasskey, getMe, myPasskeyOptions, setMyGooglePin, setMyLockPassword, PERSON_ROLE_LABELS, removeMyPasskey, renameMyPasskey, ROLE_LABELS, setMyPassword, setMyPin, updateMe } from './api'
 import type { Session, UserInfo } from './api'
 import { Popover } from './chrome'
 import { DEMO } from './demo'
@@ -81,7 +81,7 @@ export function Account({ session, onChanged, onSignOut }: { session: Session; o
         ) : (
           <>
             <Profile me={me} onSaved={changed} />
-            {session.google?.on ? <GooglePin me={me} session={session} onSaved={changed} /> : <>
+            {session.google?.on ? <><GooglePin me={me} session={session} onSaved={changed} /><LockPassword me={me} onSaved={changed} /></> : <>
               <ScreenLock me={me} session={session} onSaved={changed} />
               <Passkeys me={me} session={session} onSaved={changed} />
               <Password me={me} />
@@ -158,6 +158,45 @@ function GooglePin({ me, session, onSaved }: { me: UserInfo; session: Session; o
           <div className="row2">{box('pin', 'New PIN')}{box('again', 'New PIN again')}</div>
           <div className="row">
             <button className="primary" disabled={busy || v.cur.length < 4 || v.pin.length < 4 || v.again.length < 4}>{busy ? 'Saving…' : 'Save PIN'}</button>
+            <button type="button" onClick={() => { setOpen(false); setNote({ ok: true, text: '' }) }} disabled={busy}>Cancel</button>
+          </div>
+        </form>
+      )}
+      <Note {...note} />
+    </Card>
+  )
+}
+
+/** With Google sign-in: a password of their own, which locked pages ask for on a PC several people use (someone may have seen the PIN). */
+function LockPassword({ me, onSaved }: { me: UserInfo; onSaved: (u?: UserInfo) => void }) {
+  const [open, setOpen] = useState(false), [v, setV] = useState({ cur: '', next: '', again: '' })
+  const [note, setNote] = useState({ ok: true, text: '' }), [busy, setBusy] = useState(false)
+  const has = !!me.hasLockPassword
+  const save = async (e: FormEvent) => {
+    e.preventDefault()
+    const p = passwordProblem(v.next, me.role) || (v.next !== v.again ? 'The two new passwords are not the same.' : '')
+    if (p) { setNote({ ok: false, text: p }); return }
+    setBusy(true)
+    try { const u = await setMyLockPassword(v.cur, v.next); setOpen(false); setV({ cur: '', next: '', again: '' }); setNote({ ok: true, text: 'Password saved. Locked pages ask for it on a PC other people use too.' }); window.dispatchEvent(new Event('app-session-changed')); onSaved(u) }
+    catch (x) { setNote({ ok: false, text: (x as Error).message }) }
+    setBusy(false)
+  }
+  const box = (k: keyof typeof v, label: string, auto: string) => <label>{label}<input type="password" inputMode={k === 'cur' && !has ? 'numeric' : undefined} value={v[k]} onChange={(e) => setV({ ...v, [k]: e.target.value })} autoComplete={auto} /></label>
+  return (
+    <Card title="Password for locked pages" hint="On a PC that other people use too, pages and lists with a 🔒 ask for this password instead of your PIN. You still sign in with Google and your PIN.">
+      <div className="acct-line">
+        <span className={'acct-dot ' + (has ? 'ok' : 'warn')} aria-hidden="true" />
+        <span className="grow">{has ? 'You have a password. Forgot it? Ask the super admin to remove it, then choose a new one.' : 'No password yet. Until you choose one, your PIN opens locked pages everywhere.'}</span>
+        {!open && <button type="button" onClick={() => { setOpen(true); setNote({ ok: true, text: '' }) }}>{has ? 'Change password' : 'Choose a password'}</button>}
+      </div>
+      {open && (
+        <form className="connform" onSubmit={save}>
+          <h3>{has ? 'Change your password' : 'Choose a password'}</h3>
+          {box('cur', has ? 'Your password now' : 'Your PIN', has ? 'current-password' : 'off')}
+          <div className="row2">{box('next', 'New password', 'new-password')}{box('again', 'New password again', 'new-password')}</div>
+          <small className="hint">{passwordRule(me.role)}</small>
+          <div className="row">
+            <button className="primary" disabled={busy || !v.cur || !v.next || !v.again}>{busy ? 'Saving…' : 'Save password'}</button>
             <button type="button" onClick={() => { setOpen(false); setNote({ ok: true, text: '' }) }} disabled={busy}>Cancel</button>
           </div>
         </form>

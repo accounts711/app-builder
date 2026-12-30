@@ -811,7 +811,9 @@ export interface AppLayout {
   version: number            // layout format (see LAYOUT_VERSION in portable.ts): older ones are brought up to date when opened
   name: string
   color?: string             // interface colour, shown in the nav and on the app card
-  icon?: string              // emoji shown next to the name
+  icon?: string              // emoji shown next to the name (also what older screens show when there is a picture)
+  iconImage?: string         // a picture instead of the emoji: a small PNG, as a data address (app-icon-core.ts)
+  iconPlain?: boolean        // the picture without the app's colour behind it
   theme?: AppTheme           // the app's own colours, fonts, corners and logo
   access?: Who[]             // who can open this app: exactly these roles and people, whatever apps they were given in Settings (missing = the apps given to each person there; empty = admins only)
   idleMinutes?: number       // a screen left untouched this long times out and stops checking for updates (missing = 5, 0 = never)

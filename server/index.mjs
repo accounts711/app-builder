@@ -15,6 +15,7 @@ import { askedFields, createQueue, movedOn, promptProblems, promptsOf } from './
 import { blockedOf, dayOf, joinerOf, patternOf, planDay, sameTimes, splitTimes, timeKey, weekdayOf, filterFields, passes } from './times.mjs'
 import { createLive, createNocoSignature } from './live.mjs'
 import { remember } from './memo.mjs'
+import { createPcs, REMEMBER_DAYS } from './pcs.mjs'
 import { belongsTo, findRelatedItem, membersOf, pageList, linkPath, namesOnly, relatedTables } from './related.mjs'
 import * as pgdb from './pgdb.mjs'
 import { callAllowed, identityHeaders, injectShim, messagePage, normPath, portalCsp, scanHtml } from './portal.mjs'
@@ -73,6 +74,8 @@ const google = googleSettings && createGoogle(googleSettings)
 const pinGuard = createPinGuard({ dataDir: DATA_DIR })
 if (!google) pinGuard.clearAll() // switching Google sign-in off on the server is the way back in: it starts clean when it is on again
 const users = createUsers({ dataDir: DATA_DIR, google: !!google })
+// Who uses each PC: whose PIN opens its lock screen, and whether locked pages ask for a password there (pcs.mjs).
+const pcs = createPcs({ dataDir: DATA_DIR })
 // Sign-in security (Settings > Security): the studio network, who may sign in from where, when screens lock, passkeys on/off.
 const security = createSecurity({ dataDir: DATA_DIR })
 // Which signed-in screens are in use and which are locked (memory only; after a restart every screen starts locked).
@@ -88,7 +91,7 @@ const sessions = createSessions({
 })
 // Passkey challenges: random, single use, 5 minutes.
 const challenges = createChallenges()
-setInterval(() => { sessions.sweep(); challenges.sweep(); pinGuard.sweep() }, 10 * 60000).unref()
+setInterval(() => { sessions.sweep(); challenges.sweep(); pinGuard.sweep(); pcs.sweep() }, 10 * 60000).unref()
 /** No login at all: only when no passwords are set and nobody has been added. Fine on your own machine. */
 const isOpen = () => !google && !EDITOR_PASSWORD && !VIEWER_PASSWORD && users.count() === 0
 
@@ -377,7 +380,7 @@ const rpOf = (req) => originOf({ proto: TRUST_PROXY && req.headers['x-forwarded-
  * The end of every sign-in (password or passkey): the studio network rule, the activity log, and a new session.
  * `account` is the person (absent for the shared passwords).
  */
-function signIn(req, res, { sess, role, account, ip, method, extra }) {
+function signIn(req, res, { sess, role, account, ip, method, extra, quick = false }) {
   const who = account ? { role, kind: 'user', account } : { role, kind: role === 'editor' ? 'shared' : 'viewer' }
   const name = whoName(who)
   if (!allowedHere(who, ip)) {
@@ -386,7 +389,61 @@ function signIn(req, res, { sess, role, account, ip, method, extra }) {
   }
   if (account) { users.touchLogin(account.username, ip); tries.delete('u:' + account.username); tries.delete('pinu:' + account.username) } // signed in: earlier wrong tries are forgiven
   audit({ kind: 'login', who: name, role, ip, method })
-  return json(res, 200, { role, user: account?.username, ...extra }, { 'set-cookie': startSession(req, sess) })
+  const pc = pcOf(req)
+  // taking over a locked screen with a PIN proves nothing new; a Google account several people share proves little either
+  notePc(pc.id, who, { proved: !quick && (method === 'password' || method === 'passkey' || (!!google && users.sharingCount(account?.email) === 1)) })
+  return json(res, 200, { role, user: account?.username, ...extra }, { 'set-cookie': [startSession(req, sess), pc.cookie] })
+}
+
+// ---------- who uses this PC ----------
+const PC_COOKIE = 'pc', PC_DAYS = 400
+/** This browser's id, and the cookie that keeps it (a new one when it has none). It opens nothing by itself. */
+function pcOf(req) {
+  const d = unsealed(req, PC_COOKIE, 'pc'), id = typeof d?.id === 'string' && d.id ? d.id : pcs.newId()
+  return { id, fresh: !d || d.exp - Date.now() < (PC_DAYS - 30) * 86400000, cookie: setCookie(req, PC_COOKIE, sealed('pc', { id }, PC_DAYS * 86400000), PC_DAYS * 86400) }
+}
+const pcId = (req) => { const d = unsealed(req, PC_COOKIE, 'pc'); return typeof d?.id === 'string' ? d.id : '' }
+/** Names in the list of a PC's people: a person's username, or a word no username can be for the shared passwords. */
+const pcName = (who) => who.account?.username ?? (who.kind === 'shared' ? ':admin' : who.kind === 'viewer' ? ':viewer' : '')
+/** What has to stay the same for their PIN to go on opening this PC: their sign-in version, and with Google the very Google account. */
+const pcStamp = (u) => (u ? u.pv + (google ? '~' + (users.googleSub(u.email) ?? '') : '') : undefined)
+const notePc = (id, who, o = {}) => pcs.note(id, pcName(who), { pv: pcStamp(who.account), ...o })
+/** The people whose PIN opens this PC's lock screen: used it in the last month, not signed out since, account still on, and allowed to use the app from here. */
+function pcPeople(id, ip) {
+  return pcs.here(id).map((p) => ({ at: p.pv, u: users.get(p.name) })).map(({ at, u }) => ({ at, u, p: u && { name: u.username, pv: u.pv } }))
+    .filter(({ at, u }) => u && !u.disabled && pcStamp(u) === at && (!google || users.googleSub(u.email)) && allowedHere({ role: u.role === 'admin' ? 'editor' : u.role, kind: 'user', account: u }, ip))
+}
+/** Must this person type a password (not their PIN) for a locked page here? When others use this PC too, or it is not known to be theirs, and they have a password. */
+const wantsPassword = (who, id) => !!who.account && (google ? !!who.account.lockHash : true) && !pcs.ownOf(id, who.account.username)
+/**
+ * The key a person's screen keeps its saved copy of their data under (scrambled on the device; see builder/src/saved.ts). It comes
+ * only once they are signed in and unlocked, and changes with everything that decides what they may see, so an old copy can't be
+ * read by anyone else, or by them once their access changed.
+ */
+const seenStamp = new WeakMap()
+function savedKey(who, apps) {
+  if (!who?.account) return undefined
+  const a = who.account
+  let sees = seenStamp.get(apps)
+  if (!sees) { sees = createHash('sha256').update(JSON.stringify(apps.map((x) => [x.rowId, x.published !== false, x.layout]))).digest('base64url'); seenStamp.set(apps, sees) }
+  return createHmac('sha256', SECRET).update(JSON.stringify(['saved', a.username, pcStamp(a), a.role, a.apps, sees])).digest('base64url')
+}
+/** GET /api/session, with this PC noted: { body, headers }. */
+async function sessionAnswer(req) {
+  const who = identity(req), ip = clientIp(req), body = sessionInfo(req, who, ip)
+  if (!who || who.kind === 'open' || !body.role) return { body, headers: {} }
+  const pc = pcOf(req), locked = body.lock.locked
+  notePc(pc.id, who, { use: !locked })   // also people who signed in before this was kept
+  const all = pcPeople(pc.id, ip)
+  body.pc = {
+    people: all.map(({ u }) => ({ username: u.username, name: u.displayName || u.username, ...(u.pinHash && (google || u.role === 'floor') ? {} : { pin: false }) })),   // pin: false = signs in with a password
+    pins: all.some(({ u }) => u.pinHash && (google || u.role === 'floor')),                                    // somebody here can open it with a PIN
+    quick: !!google || all.every(({ u }) => !u.pinHash || u.role !== 'floor' || u.pinShort),                    // every PIN here is 4 numbers: no ✓ needed
+    password: wantsPassword(who, pc.id), days: REMEMBER_DAYS,
+  }
+  if (sessions.quickFails(who.sid) >= QUICK_TRIES - 1) body.lock.lastTry = true
+  if (!locked) { const key = await freshKey(who); if (key) body.saved = key }
+  return { body, headers: pc.fresh ? { 'set-cookie': pc.cookie } : {} }
 }
 
 /** Name-and-PIN sign-in (floor staff) only works from an address on the studio network, once one is set. */
@@ -2122,6 +2179,8 @@ function serveStatic(req, res, pathname) {
 
 // ---------- unlocking, and people's own account ----------
 const MAX_UNLOCK_TRIES = 5
+/** On the lock screen that takes anybody's PIN who uses the PC: two tries, then a last one for a person they name. */
+const QUICK_TRIES = 3
 /** Does this passkey answer belong to this person, and is it good? Returns the new counter, or undefined. */
 function ownPasskey(req, account, challengeId, credential, requireUV = false) {
   const ch = challenges.take(challengeId, 'login') // used up whatever happens next
@@ -2176,7 +2235,14 @@ async function sensitiveRoutes(req, res, who, p) {
   const name = whoName(who), ip = clientIp(req), about = { who: name, role: who.role, ip, app: a.layout.name, page: page.name }
   if (who.kind !== 'open') {
     let method = 'pin', ok = false, error = 'That is not your PIN.'
-    if (google) {
+    // A PC several people use: a colleague may have seen the PIN, so it is their password that opens a locked page.
+    const strict = wantsPassword(who, pcId(req)), own = who.account?.username
+    if (strict && b.pin !== undefined) return json(res, 400, { error: 'Other people use this PC too, so type your password.', code: 'password', attemptsLeft: MAX_UNLOCK_TRIES - sessions.fails(sid) })
+    if (b.password !== undefined && own && throttled('sens:' + own)) return tooMany(ip, res)
+    if (google && b.password !== undefined) {
+      if (!who.account.lockHash) return json(res, 400, { error: 'You have no password yet. Enter your PIN.', code: 'pin' })
+      method = 'password'; ok = users.lockPasswordOk(own, b.password); error = WRONG_SECRET.password
+    } else if (google) {
       const pin = String(b.pin ?? '')
       if (!/^\d{4}$/.test(pin)) return json(res, 400, { error: 'Enter your PIN: 4 numbers.' })
       if (pinProblem(pin)) return json(res, 401, { error, attemptsLeft: MAX_UNLOCK_TRIES - sessions.fails(sid) }) // nobody's: a key held down
@@ -2191,6 +2257,7 @@ async function sensitiveRoutes(req, res, who, p) {
     }
     if (!identity(req) || sessions.isEnded(sid)) return json(res, 401, { error: 'Sign in again.', signedOut: true }) // signed out while this waited its turn
     if (!ok) {
+      if (method === 'password' && own) failed('sens:' + own) // unlocking with the PIN in between does not start the count again
       if (!google && who.account) failed('u:' + who.account.username) // slows password guessing for that account
       const n = sessions.fail(sid)
       const last = n >= MAX_UNLOCK_TRIES
@@ -2200,6 +2267,7 @@ async function sensitiveRoutes(req, res, who, p) {
       return json(res, 401, { error: 'Too many wrong tries. Sign in again.', signedOut: true }, { 'set-cookie': cookieHeader(req, '', 0) })
     }
     if (lockState(who) !== 'ok') return json(res, 423, { error: 'Locked', locked: true }) // locked while this waited: the right PIN here must not unlock it
+    if (method !== 'pin') notePc(pcId(req), who, { proved: true }) // it is them: if nobody else uses this PC, their PIN will do next time
     sessions.unlock(sid) // the wrong tries before it are forgotten, and it counts as using the screen
     audit({ kind: 'sensitive', action: 'open', method, ...about })
   }
@@ -2214,6 +2282,7 @@ async function unlock(req, res, who) {
   // the studio's shared address one person's typos, or a stranger guessing the password elsewhere, must not stop an unlock.
   const ip = clientIp(req), a = who.account, ukey = a ? 'u:' + a.username : undefined
   const b = await readObj(req)
+  if (b.quick === true && b.pin !== undefined) return quickTurn(who.sid, () => json(res, 429, { error: 'Busy. Try again in a moment.' }), () => unlockQuick(req, res, who, String(b.pin), typeof b.as === 'string' ? b.as : undefined))
   if (google) return unlockWithPin(req, res, who, String(b.pin ?? ''))
   const r = proveIt(req, who, b)
   if (r.error) return json(res, 400, { error: r.error })
@@ -2223,7 +2292,8 @@ async function unlock(req, res, who) {
   if (ok) {
     sessions.unlock(who.sid)
     audit({ kind: 'unlock', who: name, role: who.role, ip, method })
-    return json(res, 200, { ok: true })
+    notePc(pcId(req), who, { proved: method !== 'pin' })
+    return json(res, 200, { ok: true, saved: await freshKey(who) })
   }
   if (ukey) failed(ukey) // still slows password guessing for that account
   const n = sessions.fail(who.sid)
@@ -2234,6 +2304,87 @@ async function unlock(req, res, who) {
   }
   audit({ kind: 'unlock-failed', who: name, role: who.role, ip, method })
   return json(res, 401, { error: WRONG_SECRET[method], attemptsLeft: MAX_UNLOCK_TRIES - n })
+}
+
+/** Their key for saved copies, or nothing when the apps can't be read quickly: signing in and unlocking never wait for a slow database. */
+async function freshKey(who) {
+  if (!who?.account) return undefined
+  let t
+  try { return await Promise.race([allApps().then((apps) => savedKey(who, apps), () => undefined), new Promise((r) => { t = setTimeout(r, 500) })]) } finally { clearTimeout(t) }
+}
+/**
+ * One PIN at a time per screen, looked at and counted before the next: a script sending hundreds at once gets three tries like anyone.
+ * A queue nobody types by hand is refused without looking.
+ */
+const quickTurns = new Map()
+async function quickTurn(sid, busy, fn) {
+  const line = quickTurns.get(sid) ?? { n: 0, last: Promise.resolve() }
+  if (line.n >= 5) return busy()
+  line.n++; quickTurns.set(sid, line)
+  const mine = line.last.then(fn)
+  line.last = mine.catch(() => {})
+  try { return await mine } finally { if (--line.n === 0) quickTurns.delete(sid) }
+}
+/**
+ * POST /api/unlock { pin, quick: true, as? }: a locked PC takes the PIN of anyone who used it in the last month (and, with Google, of
+ * anyone on the same Google account, as before). Their own carries on where they were; someone else's signs that person in instead.
+ * Two wrong ones, and the third counts only for the person named in `as`; three, and it is the normal sign-in again.
+ * (Screens loaded before this existed never send `quick`, and keep the rules they were made for.)
+ */
+async function unlockQuick(req, res, who, pin, as) {
+  const ip = clientIp(req), a = who.account, name = whoName(who), id = pcId(req)
+  if (!identity(req) || sessions.isEnded(who.sid)) return json(res, 401, { error: 'Sign in again.', signedOut: true })   // ended by the one before it in the queue
+  const left = () => QUICK_TRIES - sessions.quickFails(who.sid)
+  if (google ? !/^\d{4}$/.test(pin) : !/^\d{4,8}$/.test(pin)) return json(res, 400, { error: 'Enter your PIN: 4 numbers.' })
+  if (left() <= 1 && !as) return json(res, 400, { error: 'Say who is signing in first.', attemptsLeft: Math.max(1, left()), lastTry: true })
+  const nobody = 'That PIN doesn’t belong to anyone on this PC.'
+  if (pinProblem(pin) && (google || pin.length === 4)) return json(res, 401, { error: nobody, attemptsLeft: Math.max(1, left()), ...(left() <= 1 ? { lastTry: true } : {}) }) // nobody's: a key held down
+  const mine = a && (!as || as === a.username) && (google || a.role === 'floor') ? [{ name: a.username, pv: a.pv }] : []
+  const others = pcPeople(id, ip).filter(({ u }) => u.username !== a?.username && (!as || u.username === as) && (google || !users.pinLocked(u.username))).map(({ p }) => p)
+  // A PIN is short, so wrong ones are counted for the whole Google account, or without Google for this PC, over a day (pinguard.mjs):
+  // else someone could try two of a colleague's, open the screen with their own, and go on for ever.
+  const look = async () => await users.whosePin(mine, pin) ?? await users.whosePin(others, pin)
+    ?? (google && a ? await users.byEmailPin(a.email, pin).then((u) => (u && (!as || u.username === as) ? u : undefined)) : undefined)
+  let u
+  if (google) {
+    const r = await tryPin(req, res, a.email, pin, { who: name, role: who.role, check: look })
+    if (!r) return
+    u = r.u
+  } else {
+    u = await users.whosePin(mine, pin)   // their own always works, however many wrong ones others typed
+    if (!u) {
+      const r = await pinGuard.run('pc:' + (id || who.sid), look)
+      if (r.busy) return json(res, 429, { error: 'Busy. Try again in a moment.' })
+      if (r.wait) { noteOnce('pc ' + id, { kind: 'login-blocked', who: name, role: who.role, ip, method: 'pin', reason: 'too many wrong PINs on this PC' }); if (!mine.length) return json(res, 429, { error: `Too many wrong PINs on this PC. Try again in ${waitWords(pinGuard.wait('pc:' + (id || who.sid)))}, or sign in the normal way.` }) }
+      u = r.found
+    }
+  }
+  if (!identity(req) || sessions.isEnded(who.sid)) return json(res, 401, { error: 'Sign in again.', signedOut: true }) // signed out while this waited its turn
+  if (left() <= 1 && !as) return json(res, 400, { error: 'Say who is signing in first.', attemptsLeft: 1, lastTry: true }) // another wrong one landed meanwhile
+  if (u && u.username === a?.username) {
+    sessions.unlock(who.sid); users.pinWorked(u.username, pin); notePc(id, who)
+    audit({ kind: 'unlock', who: name, role: who.role, ip, method: 'pin' })
+    return json(res, 200, { ok: true, user: u.username, saved: await freshKey(who) })
+  }
+  if (u) {
+    if (!allowedHere({ role: u.role === 'admin' ? 'editor' : u.role, kind: 'user', account: u }, ip)) {
+      audit({ kind: 'login-blocked', who: u.username, role: u.role, ip, method: 'pin', reason: 'not on the studio network' })
+      return json(res, 403, { error: 'That person’s account can only be used on the studio network.', attemptsLeft: left() })
+    }
+    users.pinWorked(u.username, pin)
+    sessions.end(who.sid); visits.closeAll(who.sid)
+    audit({ kind: 'logout', who: name, role: who.role, reason: 'someone else took over the screen with their PIN' })
+    const as2 = google ? personSession(u) : { sess: { k: 'user', u: u.username, pv: u.pv }, role: u.role, account: u, method: 'pin' }
+    return signIn(req, res, { ...as2, ip, quick: true, extra: { ok: true, switched: true } })
+  }
+  const n = sessions.failQuick(who.sid)
+  if (n >= QUICK_TRIES) {
+    sessions.end(who.sid)
+    audit({ kind: 'unlock-ended', who: name, role: who.role, ip, method: 'pin', reason: `${n} wrong tries` })
+    return json(res, 401, { error: 'Too many wrong tries. Sign in the normal way.', signedOut: true }, { 'set-cookie': cookieHeader(req, '', 0) })
+  }
+  audit({ kind: 'unlock-failed', who: name, role: who.role, ip, method: 'pin' })
+  return json(res, 401, { error: nobody, attemptsLeft: QUICK_TRIES - n, ...(n >= QUICK_TRIES - 1 ? { lastTry: true } : {}) })
 }
 
 /**
@@ -2273,6 +2424,7 @@ async function unlockWithPin(req, res, who, pin) {
 }
 
 const NO_ACCOUNT = "The shared admin password has no account of its own. Add yourself under People as an Admin to use a PIN and passkeys."
+const pinsTaken = new Map()
 /** /api/me...: a person's own name, PIN, password and passkeys. */
 async function myAccount(req, res, who, p) {
   const a = who.account
@@ -2305,6 +2457,22 @@ async function myAccount(req, res, who, p) {
       audit({ kind: 'pin', action: 'changed own PIN', who: me, role, target: me })
       return json(res, 200, { ...users.pub(users.get(me)), canChangePin: mayPin, canChangeName: isSuperAdmin(who) }, { 'set-cookie': cookieHeader(req, makeSession({ k: 'user', u: me, pv, ...googleClaims(a), sid: who.sid }), SESSION_DAYS * 86400) })
     }
+    // their password for locked pages on a PC several people use: the first one needs their PIN, a new one the old one
+    if (p === '/api/me/lock-password' && m === 'POST') {
+      const b = await readObj(req)
+      if (a.lockHash) {
+        if (throttled('sens:' + me)) return tooMany(ip, res)
+        if (!users.lockPasswordOk(me, b.current)) { failed('sens:' + me); audit({ kind: 'unlock-failed', who: me, role, ip, method: 'password', reason: 'wrong current password while changing it' }); return json(res, 400, { error: 'Your current password is not right.' }) }
+      } else {
+        const r = await tryPin(req, res, a.email, '', { who: me, role, check: async () => { const u = await users.byEmailPin(a.email, b.current); return u?.username === me && u } })
+        if (!r) return
+        if (!r.u) { audit({ kind: 'unlock-failed', who: me, role, ip, method: 'pin', reason: 'wrong PIN while choosing a password' }); return json(res, 400, { error: 'Your PIN is not right.' }) }
+      }
+      if (!identity(req) || sessions.isEnded(who.sid)) return json(res, 401, { error: 'Sign in again.' })
+      const out = users.setLockPassword(me, b.password)
+      audit({ kind: 'user', action: a.lockHash ? 'change own password for locked pages' : 'choose own password for locked pages', who: me, role, target: me, detail: { passwordChanged: true } })
+      return json(res, 200, { ...out, canChangePin: mayPin, canChangeName: isSuperAdmin(who) })
+    }
     if (p !== '/api/me' || m !== 'PUT') return json(res, 404, { error: 'Not used with Google sign-in.' })
     if (!isSuperAdmin(who)) return json(res, 403, SUPER_ONLY)
   }
@@ -2317,7 +2485,13 @@ async function myAccount(req, res, who, p) {
   }
   if (p === '/api/me/pin' && m === 'POST') {
     const b = await readObj(req)
-    const r = withPassword(() => users.setOwnPin(me, b.currentPassword, b.pin))
+    // "someone has that one" gives a PIN away (not whose), so only a few of those a day
+    if ((pinsTaken.get(me) ?? []).filter((t) => Date.now() - t < 86400000).length >= 3) return json(res, 429, { error: 'You tried several PINs that are in use. Ask an admin to set your PIN, or try again tomorrow.' })
+    let r
+    try { r = withPassword(() => users.setOwnPin(me, b.currentPassword, b.pin)) } catch (e) {
+      if (e.pinTaken) { pinsTaken.set(me, [...(pinsTaken.get(me) ?? []).slice(-5), Date.now()]); audit({ kind: 'pin', action: 'chose a PIN that is in use', who: me, role, target: me }) }
+      throw e
+    }
     if (r.blocked) return tooMany(ip, res)
     audit({ kind: 'pin', action: a.pinHash ? 'changed own PIN' : 'set own PIN', who: me, role, target: me })
     return json(res, 200, r.out)
@@ -2327,6 +2501,7 @@ async function myAccount(req, res, who, p) {
     const r = withPassword(() => users.setOwnPassword(me, b.currentPassword, b.password))
     if (r.blocked) return tooMany(ip, res)
     audit({ kind: 'user', action: 'change own password', who: me, role, target: me, detail: { passwordChanged: true } })
+    notePc(pcId(req), { kind: 'user', account: users.get(me) }, { proved: true })
     // Every other device is signed out (the password version changed); this one gets a fresh cookie with the same sid.
     return json(res, 200, { ok: true }, { 'set-cookie': cookieHeader(req, makeSession({ k: 'user', u: me, pv: r.out, sid: who.sid }), SESSION_DAYS * 86400) })
   }
@@ -2409,7 +2584,7 @@ const server = createServer(async (req, res) => {
       catch { return json(res, 503, { ok: false, error: 'Data folder is not writable' }) }
     }
 
-    if (p === '/api/session' && req.method === 'GET') return json(res, 200, sessionInfo(req, identity(req), clientIp(req)))
+    if (p === '/api/session' && req.method === 'GET') { const a = await sessionAnswer(req); return json(res, 200, a.body, a.headers) }
     if (p.startsWith('/auth/google/')) return await googleRoutes(req, res, p, url)
     if (google && req.method === 'POST' && ['/api/google/pin', '/api/google/setup', '/api/google/unblock'].includes(p)) {
       if (!sameOrigin(req)) return json(res, 403, { error: 'Bad origin' })
@@ -2444,9 +2619,12 @@ const server = createServer(async (req, res) => {
       if (!sameOrigin(req)) return json(res, 403, { error: 'Bad origin' })
       const was = identity(req)
       if (was && !isOpen()) { audit({ kind: 'logout', who: whoName(was), role: was.role }); sessions.end(was.sid) } // a kept copy of the cookie is no good now
+      const how = await readObj(req), leaving = how.switch !== true || !googleStep(req)
+      // (keep: someone else ended it from the lock screen, so whoever locked it stays one of this PC's people)
+      if (was?.kind === 'user' && leaving && how.keep !== true) pcs.out(pcId(req), was.account.username) // off the list at the bottom of this PC's lock screen
       // { switch: true }: only the person goes; the Google account stays, so the next one just types their PIN
       const step = googleStep(req)
-      if (!google || (step && (await readObj(req)).switch === true)) return json(res, 200, { ok: true }, { 'set-cookie': cookieHeader(req, '', 0) })
+      if (!google || (step && !leaving)) return json(res, 200, { ok: true }, { 'set-cookie': cookieHeader(req, '', 0) })
       if (step) sessions.end(step.sid)
       return json(res, 200, { ok: true }, { 'set-cookie': [cookieHeader(req, '', 0), setCookie(req, STEP_COOKIE, '', 0)] })
     }
@@ -2519,6 +2697,7 @@ const server = createServer(async (req, res) => {
         log('warn', 'pin login failed', { ip, user: account?.username })
         return json(res, 401, { error: 'Wrong PIN' })
       }
+      users.pinWorked(u.username, pin)
       return signIn(req, res, { sess: { k: 'user', u: u.username, pv: u.pv }, role: u.role, account: u, ip, method: 'pin' })
     }
 
@@ -2616,6 +2795,7 @@ const server = createServer(async (req, res) => {
           if (b.email !== undefined && user.email !== was?.email) changed.email = user.email ?? 'none'
           if (b.clearPinTries === true && user.email) { pinGuard.clear(user.email); changed.wrongPinsForgiven = true }
           if (google && b.resetGoogle === true) changed.googleAccountReset = true
+          if (b.resetLockPassword === true && was?.lockHash) changed.passwordForLockedPagesRemoved = true
           if (b.password) changed.passwordChanged = true // never the password itself
           if (typeof b.pin === 'string' && b.pin) changed.pinChanged = true // nor the PIN
           if (b.pin === null) changed.pinCleared = true

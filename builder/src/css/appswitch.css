@@ -1,0 +1,26 @@
+/* App icons made from a picture, and the app switcher at the top left of a finished app (AppIcon.tsx, AppSwitcher.tsx). */
+.iface-icon.pic { overflow: hidden; }
+.iface-icon.pic img { width: 100%; height: 100%; object-fit: contain; display: block; }
+.iface-icon.pic:not(.plain) img { width: 82%; height: 82%; }
+.iface-icon.pic.plain, .iface-icon.big.pic.plain { background: none; border-radius: 0; }
+.idpick-pic { display: flex; flex-wrap: wrap; gap: 6px; padding: 0 8px 6px; }
+.idpick-pic button { flex: 1 1 auto; }
+.idpick-bad { color: #d33; padding: 0 8px 6px; font-size: 12.5px; }
+
+.appsw { position: relative; flex: 1; min-width: 0; }
+.appsw-btn { display: flex; align-items: center; gap: 10px; width: 100%; min-height: 48px; padding: 6px 10px; border: 1px solid var(--line); border-radius: 10px; background: var(--panel); color: var(--ink); text-align: left; touch-action: manipulation; }
+.appsw-btn:hover, .appsw-btn[aria-expanded=true] { border-color: var(--iface, var(--accent)); background: var(--panel); }
+.appsw-caret { flex: none; color: var(--mute); font-size: 12px; }
+.appsw.small { flex: none; }
+.appsw.small .appsw-btn { gap: 6px; padding: 6px 8px; }
+.appsw-list { position: fixed; z-index: 30; margin-top: 6px; width: min(320px, calc(100vw - 24px)); max-height: min(70vh, 560px); overflow: auto; overscroll-behavior: contain; display: flex; flex-direction: column; gap: 6px; padding: 8px; border: 1px solid var(--line); border-radius: 12px; background: var(--panel); box-shadow: 0 14px 40px rgba(0,0,0,.22); }
+.appsw-item { display: flex; align-items: center; gap: 12px; min-height: 52px; padding: 6px 10px; border: 1px solid var(--line); border-radius: 10px; color: var(--ink); text-decoration: none; font-size: 15px; touch-action: manipulation; }
+.appsw-item:hover { border-color: var(--iface, var(--accent)); }
+.appsw-item.on { border-color: var(--iface, var(--accent)); background: color-mix(in srgb, var(--iface, var(--accent)) 12%, transparent); font-weight: 600; }
+.appsw-item > span:not(.iface-icon) { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.appsw-item small { flex: none; color: var(--mute); font-weight: 400; }
+.appsw-item .iface-icon.appsw-all { background: color-mix(in srgb, var(--ink) 9%, transparent); color: var(--ink); }
+.appsw-btn:focus-visible, .appsw-item:focus-visible { outline: 3px solid color-mix(in srgb, var(--iface, var(--accent)) 55%, transparent); outline-offset: 1px; }
+.nav-head:has(.appsw) { padding: 12px 10px 8px; }
+@media (max-width: 800px) { .frame .nav-head:has(.appsw) { flex: none; max-width: 60vw; padding: 6px 8px; } }
+@media print { .appsw { display: none; } }

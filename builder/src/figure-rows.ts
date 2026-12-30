@@ -33,7 +33,7 @@ export function useFigureRows(reads: FigureRead[], sec: number | undefined): Fig
       setData((all) => ({ ...all, [id]: { ...d, key } }))
     }
     try {
-      const limit = Math.min(f.limit ?? FIGURE_LIMIT, FIGURE_LIMIT_MAX), ask = (filters?: Filter[]) => getRecords(f.tableId!, limit, { viewId: f.viewId, filters, where: f.where, conn: f.connectionId, ...(fields ? { fields } : {}) })
+      const limit = Math.min(f.limit ?? FIGURE_LIMIT, FIGURE_LIMIT_MAX), ask = (filters?: Filter[]) => getRecords(f.tableId!, limit, { saved: true, viewId: f.viewId, filters, where: f.where, conn: f.connectionId, ...(fields ? { fields } : {}) })
       land({ rows: days ? (await rowsOfDays(ask, f.filters ?? [], days, limit)).rows : await ask(f.filters) })
     } catch (e) {
       land({ rows: [], err: String((e as Error).message ?? e) })

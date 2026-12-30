@@ -259,3 +259,27 @@
 .pinpad .lk-msg { text-align: center; }
 .sc-all { border: 0; margin: 0; padding: 0; min-width: 0; display: contents; }
 .signin-unblock { display: flex; flex-direction: column; gap: 8px; border-top: 1px solid var(--line, #dfe3ea); padding-top: 12px; }
+
+/* ---------- a PC several people use: who they are, and the last try ---------- */
+.lk-screen.lk-many { grid-template-rows: minmax(min-content, 1fr) auto; padding-bottom: 0; gap: 12px; }
+.lk-people { justify-self: stretch; min-width: 0; margin: 0 -16px; padding: 10px 0 14px; border-top: 1px solid var(--line); background: color-mix(in srgb, var(--panel) 70%, transparent); }
+.lk-people p { margin: 0 0 8px; text-align: center; font-size: 13px; color: var(--mute); }
+.lk-people ul { list-style: none; display: flex; gap: 18px; width: max-content; max-width: 100%; margin: 0 auto; padding: 3px 18px; overflow-x: auto; scrollbar-width: thin; }
+.lk-people li { flex: none; width: 66px; text-align: center; font-size: 13px; color: var(--ink); }
+.lk-people li > span:last-child { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.lk-who { width: 46px; height: 46px; margin: 0 auto 4px; border-radius: 50%; display: grid; place-items: center; flex: none; font-size: 18px; font-weight: 700; background: color-mix(in srgb, var(--accent) 16%, var(--panel)); color: color-mix(in srgb, var(--accent) 80%, var(--ink)); }
+.lk-who.sm { width: 34px; height: 34px; margin: 0; font-size: 14px; }
+.lk-warnbg { position: fixed; inset: 0; z-index: 1; display: grid; place-items: center; padding: 16px; overflow: auto; background: rgba(0,0,0,.4); }
+.lk-warn { width: min(460px, 100%); display: flex; flex-direction: column; gap: 12px; padding: 20px; outline: none; border-radius: 14px; background: var(--panel); color: var(--ink); border: 1px solid var(--line); box-shadow: 0 20px 60px rgba(0,0,0,.3); }
+.lk-warn h2 { margin: 0; font-size: 20px; font-weight: 700; text-transform: none; letter-spacing: 0; color: var(--ink); }
+.lk-warn p { margin: 0; color: var(--mute); line-height: 1.45; }
+.lk-pick { display: grid; grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); gap: 8px; max-height: 40vh; overflow: auto; padding: 3px; }
+.lk-pick button { display: flex; align-items: center; gap: 10px; min-width: 0; min-height: 54px; padding: 6px 10px; border-radius: 10px; text-align: left; font-size: 15px; touch-action: manipulation; }
+.lk-pick button > span:last-child { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.lk-pick button:hover { border-color: var(--accent); }
+.lk-pick button:focus-visible, .lk-warn .lk-wide:focus-visible { outline: 3px solid color-mix(in srgb, var(--accent) 60%, transparent); outline-offset: 1px; }
+@media (max-height: 760px) { .lk-many .lk-key { width: 60px; height: 60px; font-size: 22px; } .lk-many .lk-pad { grid-template-columns: repeat(3, 60px); gap: 10px 18px; } .lk-many .lk-avatar { width: 56px; height: 56px; font-size: 24px; } .lk-many .lk-who { width: 36px; height: 36px; font-size: 15px; } .lk-people { padding: 6px 0 8px; } .lk-people p { margin-bottom: 4px; } }
+.lk-people { position: sticky; bottom: 0; background: color-mix(in srgb, var(--panel) 70%, var(--bg)); }
+@media (max-height: 760px) { .lk-many .lk-card { gap: 6px; padding: 0; } .lk-many .lk-links { flex-direction: row; flex-wrap: wrap; justify-content: center; margin-top: 0; } .lk-many .lk-link { padding: 0 9px; } .lk-many .lk-msg { min-height: 18px; } }
+@media (max-height: 500px) { .lk-people { position: static; } }
+.lk-pick small { display: block; color: var(--mute); font-size: 12px; }

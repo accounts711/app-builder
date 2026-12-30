@@ -95,6 +95,10 @@ export interface LiveScope {
   /** Called when the page is shown again. Returns the function that stops listening. */
   onWake: (f: () => void) => () => void
 }
+/** Reads these rows again everywhere they show: the copy a page was drawn from turned out to be older than the database. */
+const pokes = new Set<(key: string) => void>()
+export const pokeLive = (conn: string | undefined, table: string) => pokes.forEach((f) => f(keyOf(conn, table)))
+
 /** Every element outside a kept page (the builder, Preview, popups): always on screen. */
 export const AWAKE: LiveScope = { asleep: () => false, onWake: () => () => {} }
 export function createLiveScope(): LiveScope & { set: (asleep: boolean) => void } {
@@ -151,6 +155,8 @@ export function startLive(items: LiveItem[], sec: number | undefined, scope: Liv
   // woken after a pause: read it all again (an element on a page in the background reads when its page is shown)
   const refresh = () => { if (!stopped) items.forEach((it) => { if (scope.asleep()) dirty.add(it.id); else it.reload() }) }
   refreshers.add(refresh)
+  const poke = (key: string) => items.forEach((it) => { if (keyOf(it.conn, it.tableId) === key) pushed(it) })   // (also when the element checks at its own pace, or never)
+  pokes.add(poke)
   let poll: ReturnType<typeof setInterval> | undefined
   const setPoll = () => {
     clearInterval(poll); poll = undefined
@@ -175,6 +181,7 @@ export function startLive(items: LiveItem[], sec: number | undefined, scope: Liv
   return () => {
     stopped = true
     refreshers.delete(refresh)
+    pokes.delete(poke)
     clearInterval(poll)
     timers.forEach(clearTimeout)
     stateListeners.delete(setPoll)

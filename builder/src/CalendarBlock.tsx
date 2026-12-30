@@ -164,9 +164,9 @@ export function CalendarBlock({ block, popupViews }: { block: Block; popupViews:
   const loadOne = useCallback(async (s: CalSource) => {
     const w = win.current, n = (turn.current[s.id] = (turn.current[s.id] ?? 0) + 1)
     const mine = () => turn.current[s.id] === n
-    const q = { viewId: s.viewId, sort: { field: s.startField!, dir: 'desc' as const }, conn: s.connectionId }
+    const q = { viewId: s.viewId, sort: { field: s.startField!, dir: 'desc' as const }, conn: s.connectionId, saved: true }
     try {
-      const cols = await getColumns(s.tableId!, s.connectionId)
+      const cols = await getColumns(s.tableId!, s.connectionId, true)
       let got: Loaded
       try {
         const isDate = (f?: string) => { const c = cols.find((x) => x.title === f); return !!c && isDateColumn(c) }

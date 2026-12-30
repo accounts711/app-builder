@@ -279,7 +279,7 @@ export function Builder({ appId }: { appId: number | 'new' }) {
         <div className="designer">
           <nav className={'appnav editing ' + themed.className} style={{ ['--iface' as string]: color, ...themed.style }}>
             <div className="nav-head">
-              <IdentityPicker color={color} icon={app.layout.icon || DEFAULT_ICON} idleMinutes={app.layout.idleMinutes} theme={app.layout.theme} onTheme={(theme) => editLayout({ theme })} onChange={(p) => editLayout(p)} />
+              <IdentityPicker color={color} icon={app.layout.icon || DEFAULT_ICON} image={app.layout.iconImage} plain={app.layout.iconPlain} idleMinutes={app.layout.idleMinutes} theme={app.layout.theme} onTheme={(theme) => editLayout({ theme })} onChange={(p) => editLayout(p)} />
               <input className="nameinput" value={app.layout.name} onChange={(e) => editLayout({ name: e.target.value })} aria-label="Interface name" />
             </div>
             <div className="nav-pages" onDragEnd={() => { setNavDrag(undefined); setNavOver(undefined) }}>

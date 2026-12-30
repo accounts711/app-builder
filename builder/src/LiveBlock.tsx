@@ -311,7 +311,7 @@ function KnownLiveBlock({ block, pageName, popupViews, edit, onRows, getRows, se
   // (every row is filtered here, so a change of filter is no new question; a change of the fields it needs is)
   const qkey = JSON.stringify([block.connectionId, block.tableId, block.viewId, filters, sort, limit, everyRow ? wideFieldsKey(block, wideExtra) : false, gridFieldsKey(block, extra), everyRow ? '' : narrowKey, ...(hideCfg ? [hiding, hideCfg.filters] : [])])
   const sec = block.config.refreshSec   // undefined = follow the database connection's rate (instant)
-  const q = { viewId: block.viewId, filters, sort, conn: block.connectionId }
+  const q = { viewId: block.viewId, filters, sort, conn: block.connectionId, saved: !edit }   // (drawn at once from this person's last copy, then read)
 
   // Answers can land out of order when the dates are changed quickly: only the ones for the current question count, and among
   // those never an older one over a newer one.
@@ -334,7 +334,7 @@ function KnownLiveBlock({ block, pageName, popupViews, edit, onRows, getRows, se
       const node: WhereNode | undefined = hide && also ? { t: 'and', kids: [hide, also] } : hide ?? also
       let total: number | undefined
       const ask = async (filters?: Filter[]) => {
-        const opts = { ...q, filters, ...(fields ? { fields } : {}), ...(node ? { extra: node } : {}) }
+        const opts = { ...q, saved: q.saved && !also, filters, ...(fields ? { fields } : {}), ...(node ? { extra: node } : {}) }
         const got = all ? await getAllRecords(tableId, { ...opts, cap: EVERY }) : await getPage(tableId, most, opts)
         total = got.total
         return got.rows
@@ -343,7 +343,7 @@ function KnownLiveBlock({ block, pageName, popupViews, edit, onRows, getRows, se
       cut ||= r.cut
       return { rows: r.rows, total: r.cut ? undefined : total }   // (cut here: the database's count is of other days)
     }
-    const columns = getColumns(tableId, block.connectionId)
+    const columns = getColumns(tableId, block.connectionId, !edit)
     const rowsOf = async () => {
       const c = await columns
       hide = hiding ? hideNode(markDateFilters(hideCfg!.filters, c)) : undefined

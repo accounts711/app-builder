@@ -41,7 +41,8 @@ export function createPinGuard({ dataDir }) {
     },
     /** The super admin lets them try again. */
     clear(key) { if (map.delete(key)) save() },
-    clearAll() { if (map.size) { map.clear(); save() } },
+    /** Forgets every Google account's (those counted per PC, `pc:…`, stay). */
+    clearAll() { let gone = false; for (const k of map.keys()) if (!k.startsWith('pc:')) { map.delete(k); gone = true } if (gone) save() },
     sweep(now = Date.now()) { let gone = false; for (const k of map.keys()) if (!recent(k, now).length) { map.delete(k); gone = true } if (gone) save() },
   }
 }

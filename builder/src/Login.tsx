@@ -1,3 +1,4 @@
+import { MORE_MS } from './PinPad'
 import { Loading } from './Loading'
 import { useEffect, useRef, useState } from 'react'
 import type { KeyboardEvent } from 'react'
@@ -20,8 +21,8 @@ export function Login({ session, onDone }: { session?: Session; onDone: (passwor
 
 /** Floor staff at the studio: tap your name, type your PIN. The server only offers this (and the names) on the studio network. */
 function PinSignIn({ onDone, onPassword }: { onDone: () => void; onPassword: () => void }) {
-  const [people, setPeople] = useState<{ username: string; displayName?: string }[]>()
-  const [who, setWho] = useState<{ username: string; displayName?: string }>()
+  const [people, setPeople] = useState<{ username: string; displayName?: string; quick?: boolean }[]>()
+  const [who, setWho] = useState<{ username: string; displayName?: string; quick?: boolean }>()
   const [pin, setPin] = useState('')
   const [err, setErr] = useState('')
   const [busy, setBusy] = useState(false)
@@ -37,9 +38,19 @@ function PinSignIn({ onDone, onPassword }: { onDone: () => void; onPassword: () 
     catch (x) { setErr((x as Error).message === 'Wrong PIN' ? 'That PIN is not right. Try again.' : (x as Error).message); setPin(''); setShake((n) => n + 1) }
     setBusy(false)
   }
+  // (theirs may be an older, longer PIN: then a moment without more numbers means that was all of it)
+  const later = useRef(go); later.current = go
+  useEffect(() => { if (!who || who.quick || busy || pin.length < 4) return; const t = setTimeout(() => void later.current(), MORE_MS); return () => clearTimeout(t) }, [pin, who, busy])
+  /** The fourth number signs in by itself. */
+  const add = (d: string) => {
+    if (busy) return
+    const next = keypadAdd(pin, d)
+    setPin(next); setErr('')
+    if (who?.quick && next.length === 4 && next !== pin) void go(next)
+  }
   const keys = (e: KeyboardEvent) => {
     if (!who) return
-    if (/^\d$/.test(e.key)) { e.preventDefault(); setPin((p) => keypadAdd(p, e.key)); setErr('') }
+    if (/^\d$/.test(e.key)) { e.preventDefault(); add(e.key) }
     else if (e.key === 'Backspace') { e.preventDefault(); setPin((p) => p.slice(0, -1)) }
     else if (e.key === 'Enter') { e.preventDefault(); void go() }
     else if (e.key === 'Escape') { e.preventDefault(); setWho(undefined); setPin(''); setErr('') }
@@ -75,10 +86,10 @@ function PinSignIn({ onDone, onPassword }: { onDone: () => void; onPassword: () 
             </div>
             <div className="lk-pad" role="group" aria-label="PIN keypad" aria-describedby="pin-sub">
               {['1', '2', '3', '4', '5', '6', '7', '8', '9'].map((d) => (
-                <button key={d} type="button" className="lk-key" disabled={busy} onClick={() => { setPin((p) => keypadAdd(p, d)); setErr('') }}>{d}</button>
+                <button key={d} type="button" className="lk-key" disabled={busy} onClick={() => add(d)}>{d}</button>
               ))}
               <button type="button" className="lk-key lk-fn" disabled={busy || !pin} onClick={() => setPin((p) => p.slice(0, -1))} aria-label="Delete the last number">⌫</button>
-              <button type="button" className="lk-key" disabled={busy} onClick={() => { setPin((p) => keypadAdd(p, '0')); setErr('') }}>0</button>
+              <button type="button" className="lk-key" disabled={busy} onClick={() => add('0')}>0</button>
               <button type="button" className="lk-key lk-go" disabled={busy || pin.length < 4} onClick={() => void go()} aria-label="Sign in">{busy ? '…' : '✓'}</button>
             </div>
             <div className="signin-err" role="alert">{err}</div>

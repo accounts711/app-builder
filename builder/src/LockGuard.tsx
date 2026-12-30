@@ -1,11 +1,12 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import type { KeyboardEvent as ReactKeyboardEvent, ReactNode } from 'react'
 import { createPortal } from 'react-dom'
-import { lockNow, logout, passkeyCount, passkeyOptions, reportActivity, unlock } from './api'
-import type { Session, UnlockBody } from './api'
+import { leaveScreen, lockNow, logout, passkeyCount, passkeyOptions, primeSaved, reportActivity, unlock } from './api'
+import type { PcPerson, Session, UnlockBody } from './api'
 import { USED_REAL } from './idle-core'
 import { setLivePaused } from './live'
 import { activityEvery, initialOf, keypadAdd, lockLabel } from './people-core'
+import { LastTry, PcPeople } from './PcPeople'
 import { PinPad } from './PinPad'
 import { getPasskey, passkeyErrorText, passkeysSupported } from './webauthn'
 import './css/security.css'
@@ -103,7 +104,11 @@ export function LockGuard({ session, onSignedOut, onTaken, children }: { session
     return () => { root?.removeAttribute('inert'); root?.removeAttribute('aria-hidden'); root?.classList.remove('lk-hidden'); document.title = title; setLivePaused(false) }
   }, [locked])
 
+  // two wrong PINs before this page was loaded: only the first lock starts with the warning
+  const lateTry = useRef(session), lateDone = useRef(false)
+  if (lateTry.current !== session) { lateTry.current = session; lateDone.current = false }
   const unlocked = () => {
+    lateDone.current = true
     lastUse.current = lastSent.current = Date.now()
     shareLastUse(lastUse.current)
     setLocked(false); setShown(true)
@@ -117,16 +122,20 @@ export function LockGuard({ session, onSignedOut, onTaken, children }: { session
   return (
     <>
       {shown && children}
-      {locked && <LockScreen session={session} why={why} minutes={minutes} onUnlocked={unlocked} onSignedOut={onSignedOut} onTaken={onTaken} />}
+      {locked && <LockScreen session={session} lastTry={!!session.lock?.lastTry && !lateDone.current} why={why} minutes={minutes} onUnlocked={unlocked} onSignedOut={onSignedOut} onTaken={onTaken} />}
     </>
   )
 }
 
 /** The lock screen itself, drawn outside #root so it stays usable while the app is made inert. */
-function LockScreen({ session, why, minutes, onUnlocked, onSignedOut, onTaken }: { session: Session; why: 'idle' | 'other'; minutes: number; onUnlocked: () => void; onSignedOut: () => void; onTaken: () => void }) {
+function LockScreen({ session, lastTry, why, minutes, onUnlocked, onSignedOut, onTaken }: { session: Session; lastTry: boolean; why: 'idle' | 'other'; minutes: number; onUnlocked: () => void; onSignedOut: () => void; onTaken: () => void }) {
   const [host] = useState(() => { const d = document.createElement('div'); d.className = 'lk-host'; return d })
   const person = session.account?.kind === 'user'
   const hasPin = person && session.lock?.method === 'pin'
+  // A PC several people use: anyone's PIN opens it, as them. Two wrong ones, and they say who they are before the last try.
+  const pc = session.pc, many = !!pc && pc.people.length > 1
+  const anyPin = !!pc && (hasPin || pc.pins)
+  const [warn, setWarn] = useState(!!pc && lastTry), [last, setLast] = useState<PcPerson>()
   const [mode, setMode] = useState<'pin' | 'password'>(hasPin ? 'pin' : 'password')
   const [pin, setPin] = useState('')
   const [pw, setPw] = useState('')
@@ -139,7 +148,7 @@ function LockScreen({ session, why, minutes, onUnlocked, onSignedOut, onTaken }:
   const [ended, setEnded] = useState('')
   const box = useRef<HTMLDivElement>(null)
   const pwBox = useRef<HTMLInputElement>(null)
-  const name = session.displayName || session.user || (session.role === 'viewer' ? 'Viewer' : 'Admin')
+  const name0 = session.displayName || session.user || (session.role === 'viewer' ? 'Viewer' : 'Admin'), name = last?.name || name0
   const shared = session.role === 'viewer' ? 'the viewer password' : 'the admin password'
   const google = !!session.google?.on // a PIN for everyone; somebody else's on the same Google account takes the screen over
   const canPasskey = !google && person && passkeyCount(session) > 0 && session.passkeysEnabled !== false && passkeysSupported()
@@ -151,13 +160,13 @@ function LockScreen({ session, why, minutes, onUnlocked, onSignedOut, onTaken }:
     host.addEventListener('keydown', stop); host.addEventListener('keyup', stop)
     return () => { host.removeEventListener('keydown', stop); host.removeEventListener('keyup', stop); host.remove() }
   }, [host])
-  useEffect(() => { (!google && mode === 'password' ? pwBox.current : box.current)?.focus() }, [mode])
+  useEffect(() => { if (!warn) (!google && mode === 'password' ? pwBox.current : box.current)?.focus() }, [mode, warn])   // (also once the last-try warning is answered)
 
   const tryUnlock = async (body: UnlockBody) => {
     setBusy(true); setErr('')
     const r = await unlock(body).catch((e) => ({ ok: false as const, error: (e as Error).message || 'Cannot reach the app server.' }))
     setBusy(false)
-    if (r.ok) { onUnlocked(); return }
+    if (r.ok) { await primeSaved(session, r.saved); onUnlocked(); return }
     setPin(''); setPw('')
     if ('signedOut' in r && r.signedOut) { setEnded(r.error); return }
     setErr(r.error); setLeft('attemptsLeft' in r ? r.attemptsLeft : undefined); setShake((n) => n + 1)
@@ -171,11 +180,21 @@ function LockScreen({ session, why, minutes, onUnlocked, onSignedOut, onTaken }:
       await tryUnlock({ challengeId: o.challengeId, credential })
     } catch (e) { const t = passkeyErrorText(e); if (t) setErr(t) }
   }
-  const signOut = () => { logout().catch(() => {}).finally(onSignedOut) }
+  const signOut = () => { (many ? leaveScreen() : logout()).catch(() => {}).finally(onSignedOut) }   // (perhaps not the person who locked it)
+  /** The PIN pad's answer: '' when it was right, else what to say. */
+  const tryPin = async (p: string) => {
+    setErr(''); setLeft(undefined)
+    const r = await unlock(pc ? { pin: p, quick: true, ...(last ? { as: last.username } : {}) } : { pin: p })
+    // another person now (also when a second tab was handed over already): start afresh, with nothing of the last one's on screen
+    if (r.ok) { if (r.switched || (r.user && r.user !== session.user)) onTaken(); else { await primeSaved(session, r.saved); onUnlocked() } return '' }
+    if (r.signedOut) { setEnded(r.error); return '' }
+    if (pc) { if (r.lastTry) { setLast(undefined); setWarn(true) } return r.error }
+    return r.error + (r.attemptsLeft ? ` ${r.attemptsLeft} ${r.attemptsLeft === 1 ? 'try' : 'tries'} left before you are signed out.` : '')
+  }
 
   // Typing on a real keyboard works too: numbers, Backspace, Enter.
   const keys = (e: ReactKeyboardEvent) => {
-    if (google || mode !== 'pin' || busy || e.target instanceof HTMLInputElement) return
+    if (google || pc || mode !== 'pin' || busy || e.target instanceof HTMLInputElement) return
     if (/^\d$/.test(e.key)) { e.preventDefault(); setPin((p) => keypadAdd(p, e.key)); setErr('') }
     else if (e.key === 'Backspace') { e.preventDefault(); setPin((p) => p.slice(0, -1)) }
     // Enter submits, also when a keypad key has the focus (else the browser would "click" that digit again)
@@ -185,8 +204,8 @@ function LockScreen({ session, why, minutes, onUnlocked, onSignedOut, onTaken }:
 
   const tries = left !== undefined && left > 0 ? ` ${left} ${left === 1 ? 'try' : 'tries'} left before you are signed out.` : ''
   const screen = (
-    <div className="lk-screen" role="dialog" aria-modal="true" aria-labelledby="lk-title" aria-describedby="lk-sub">
-      <div className="lk-card" ref={box} tabIndex={-1} onKeyDown={keys}>
+    <div className={'lk-screen' + (many && !ended ? ' lk-many' : '')} role="dialog" aria-modal="true" aria-labelledby="lk-title" aria-describedby="lk-sub">
+      <div className="lk-card" inert={warn && !ended} ref={box} tabIndex={-1} onKeyDown={keys}>
         <div className="lk-avatar" aria-hidden="true">{initialOf(name)}</div>
         <h1 id="lk-title" className="lk-name">{name}</h1>
         {ended ? (
@@ -197,17 +216,11 @@ function LockScreen({ session, why, minutes, onUnlocked, onSignedOut, onTaken }:
         ) : (
           <>
             <p id="lk-sub" className="lk-sub">
-              {why === 'idle' && minutes > 0 ? `Locked after ${lockLabel(minutes)} without use. ` : 'Screen locked. '}
-              {google ? `Enter your PIN to carry on. Someone else who uses ${session.google?.email ?? 'this Google account'} can type theirs to take over.` : mode === 'pin' ? 'Enter your PIN to carry on.' : person ? 'Enter your password to carry on.' : `Enter ${shared} to carry on.`}
+              {last && mode === 'pin' ? <>Last try. Enter {name}’s PIN.</> : <>{why === 'idle' && minutes > 0 ? `Locked after ${lockLabel(minutes)} without use. ` : 'Screen locked. '}
+              {many && mode === 'pin' ? 'Enter your PIN. Anyone who uses this PC can type theirs.' : google ? `Enter your PIN to carry on. Someone else who uses ${session.google?.email ?? 'this Google account'} can type theirs to take over.` : mode === 'pin' ? 'Enter your PIN to carry on.' : person ? 'Enter your password to carry on.' : `Enter ${shared} to carry on.`}</>}
             </p>
-            {google ? (
-              <PinPad onPin={async (p) => {
-                const r = await unlock({ pin: p })
-                // another person now (also when a second tab was handed over already): start afresh, with nothing of the last one's on screen
-                if (r.ok) { if (r.switched || (r.user && r.user !== session.user)) onTaken(); else onUnlocked(); return '' }
-                if (r.signedOut) { setEnded(r.error); return '' }
-                return r.error + (r.attemptsLeft ? ` ${r.attemptsLeft} ${r.attemptsLeft === 1 ? 'try' : 'tries'} left before you are signed out.` : '')
-              }} />
+            {google || (pc && mode === 'pin') ? (
+              <PinPad key={last?.username ?? ''} check={!!pc && !pc.quick} onPin={tryPin} />
             ) : mode === 'pin' ? (
               <>
                 <div key={shake} className={'lk-dots' + (shake ? ' shake' : '')} role="status" aria-live="polite" aria-label={pin.length ? `${pin.length} number${pin.length === 1 ? '' : 's'} entered` : 'No numbers entered'}>
@@ -230,15 +243,22 @@ function LockScreen({ session, why, minutes, onUnlocked, onSignedOut, onTaken }:
                 <button className="primary lk-wide" disabled={busy || !pw}>{busy ? 'Checking…' : 'Unlock'}</button>
               </form>
             )}
-            {!google && <div className="lk-msg" role="alert" ref={msgBox}>{err && <>{err}{tries}</>}</div>}
+            {!google && (!(pc && mode === 'pin') || err) && <div className="lk-msg" role="alert" ref={msgBox}>{err && <>{err}{tries}</>}</div>}
             <div className="lk-links">
               {canPasskey && <button type="button" className="lk-link" onClick={withPasskey} disabled={busy}>Use a passkey</button>}
-              {hasPin && !google && <button type="button" className="lk-link" onClick={() => { setMode(mode === 'pin' ? 'password' : 'pin'); setErr(''); setPin(''); setPw('') }}>{mode === 'pin' ? 'Use password instead' : 'Use PIN instead'}</button>}
+              {last && <button type="button" className="lk-link" onClick={() => setWarn(true)}>Not {name}? Choose someone else</button>}
+              {(hasPin || anyPin) && !google && !last && <button type="button" className="lk-link" onClick={() => { setMode(mode === 'pin' ? 'password' : 'pin'); setErr(''); setPin(''); setPw('') }}>{mode === 'pin' ? (hasPin ? 'Use password instead' : `${name}: use your password`) : 'Use PIN instead'}</button>}
               <button type="button" className="lk-link" onClick={signOut}>{google ? 'Log out and use another Google account' : 'Not you? Sign out'}</button>
             </div>
           </>
         )}
       </div>
+      {many && !ended && <PcPeople people={pc!.people} days={pc!.days} />}
+      {warn && !ended && <LastTry people={pc!.people} shared={person ? undefined : name0} onPick={(p) => {
+        const me = p.username ? p.username === session.user : true   // ('' = the shared password signed in here)
+        if (p.pin === false && !me) { signOut(); return }             // no PIN to type: their password, on the normal sign-in page
+        setLast(p.username ? p : undefined); setWarn(false); setMode(me && !hasPin ? 'password' : 'pin')
+      }} onLeave={signOut} />}
     </div>
   )
   return createPortal(screen, host)

@@ -465,6 +465,11 @@ function PersonDrawer({ user, apps, sec, me, google, superEmail, others = [], on
               {!isNew && user?.pinLocked && !moved && (
                 <div className="pp-line"><span className="grow pp-warn">Too many wrong PINs on this Google account, so nobody can use a PIN on it for a while.</span><button type="button" onClick={() => void now(() => updateUser(user.username, { clearPinTries: true }), 'They can try their PIN again now.')}>Let them try again</button></div>
               )}
+              {!isNew && user?.hasLockPassword && (
+                <div className="pp-line"><span className="grow">Password for locked pages <span className="hint">· chosen by them</span></span><button type="button" onClick={async () => {
+                  if (await askConfirm(`Remove ${user.displayName || user.username}’s password for locked pages? Their PIN opens those pages again until they choose a new one under My account.`, { title: 'Remove password', ok: 'Remove', danger: true })) void now(() => updateUser(user.username, { resetLockPassword: true }), 'Password removed.')
+                }}>Remove</button></div>
+              )}
               {!isNew && user?.email && !moved && (
                 <div className="pp-line"><span className="grow"><small className="hint">Only if this address was given to someone new and Google sign-in says it “belongs to a different Google account”.</small></span><button type="button" onClick={async () => {
                   if (await askConfirm(`Accept a new Google account for ${user.email}? Do this only if you know why the account changed: the next one to sign in with that address is accepted from then on. Everyone who uses that address is signed out now and has to choose their Google account again.`, { title: 'Reset Google account', ok: 'Reset' })) void now(() => updateUser(user.username, { resetGoogle: true }), 'Reset. The next sign-in with that address is accepted.')
