@@ -4,10 +4,10 @@ import { displayDateTime, parseDateTime } from './format-core.ts'
 import { MON, WDS } from './timechart-core.ts'
 import type { Agg, ColumnMeta, CondRule, DateLook, GridColumn, NcRecord } from './types'
 
-/** Effective ordered, visible columns for a grid (falls back to legacy `fields`, then all non-pk columns). */
-export function resolveColumns(c: { columns?: GridColumn[]; fields?: string[] }, all: { title: string; pk?: boolean }[]): GridColumn[] {
+/** Effective ordered, visible columns for a grid (falls back to legacy `fields`, then all columns but the key and NocoDB's own). */
+export function resolveColumns(c: { columns?: GridColumn[]; fields?: string[] }, all: { title: string; pk?: boolean; system?: boolean }[]): GridColumn[] {
   if (c.columns?.length) return c.columns.filter((x) => !x.hidden)
-  const names = c.fields?.length ? c.fields : all.filter((x) => !x.pk).map((x) => x.title)
+  const names = c.fields?.length ? c.fields : all.filter((x) => !x.pk && !x.system).map((x) => x.title)
   return names.map((field) => ({ field }))
 }
 

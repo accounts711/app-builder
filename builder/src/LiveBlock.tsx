@@ -28,8 +28,11 @@ import { SuperSumBlock } from './SuperSumBlock'
 import { TimeChartBlock } from './TimeChartBlock'
 import { scopeSel } from './daterange-core'
 import { DateRangeCtx, useToday } from './daterange-ctx'
-import { daysOf, FILTERED_TYPES, rowsOfDays, scopeFilters, widerFilters } from './datescope-core'
-import { ActionCtx, canEditBlock, EditCtx, makeEditApi } from './editing'
+import { daysOf, FILTERED_TYPES, rowsOfDays, scopeFilters } from './datescope-core'
+import { ActionCtx, canEditBlock, EditCtx, KeptCtx, makeEditApi } from './editing'
+import { KEEP, keepRow, NONE_KEPT, withKept } from './kept-core'
+import type { Kept, KeptRows } from './kept-core'
+import { rowsMoved } from './one-tap'
 import type { EditApi } from './editing'
 import { applyBar, emptyBar, FilterBar, liveConds } from './FilterBar'
 import { barNode, searchNode } from './bar-where'
@@ -52,7 +55,7 @@ import { LiveScopeCtx, PageSearchCtx } from './page-ctx'
 import { finishRows } from './related-core'
 import { NavCtx } from './navctx'
 import { EVERY_FIELD, gridFields, gridFieldsKey, isSlim, markSlim, waitingRow, wholeRow } from './grid-fields'
-import { countRecords, fullRow, getAllRecords, getColumns, getPage, getSignature, getTableTitle } from './nocodb'
+import { countRecords, fullRow, getAllRecords, getColumns, getPage, questionSignature, getTableTitle } from './nocodb'
 import type { WhereNode } from './where'
 import { TimelineBlock } from './TimelineBlock'
 import { isKnownBlockType, OP_LABELS } from './types'
@@ -110,12 +113,13 @@ function RecordModal({ row, cols, block, views, onClose, editing, history, at, c
   )
 }
 
-/** The handover asked for plain words instead of NocoDB's raw 404 when a block's table is not there (yet). */
-function friendlyError(e: unknown, block: Block, tableTitle?: string): string {
-  const msg = String((e as Error)?.message ?? e)
-  if (/NocoDB 404\b|Cannot GET|table not found|not found in schema/i.test(msg)) {
-    const name = tableTitle ?? (block.title && block.title !== 'Grid' ? block.title : block.tableId)
-    return `This table isn’t in ${/schema/i.test(msg) ? 'the database' : 'NocoDB'} yet (${name}). Create it, or pick another table in the inspector. Everything set up here is kept.`
+/** Plain words instead of a raw 404 when a block's table is not there (yet). `admin`: also which element and table, and what to do. */
+function friendlyError(e: unknown, block: Block, tableTitle: string | undefined, admin: boolean): string {
+  const msg = String((e as Error)?.message ?? e), gone = !!(e as { noTable?: boolean })?.noTable
+  if (gone && !admin) return msg
+  if (gone || /NocoDB 404\b|Cannot GET|table not found|not found in schema/i.test(msg)) {
+    const name = tableTitle ?? `${block.title ? `“${block.title}”, ` : ''}table ${block.tableId}`
+    return !admin ? 'This part of the page is not set up here yet.' : `This table isn’t in ${gone || /schema/i.test(msg) ? 'the database' : 'NocoDB'} yet (${name}). Create it, or pick another table in the inspector. Everything set up here is kept.`
   }
   return msg
 }
@@ -126,7 +130,7 @@ const filterText = (f: Filter): string => f.any ? f.any.map(filterText).filter(B
 const LISTS = ['grid', 'gallery', 'kanban', 'timeline']
 /** The fields a page's search looks through in a list: those it shows, and the ones added in its settings. */
 function searchedCols(block: Block, cols: ColumnMeta[]): ColumnMeta[] {
-  const c = block.config, first = cols.find((x) => !x.pk)?.title
+  const c = block.config, first = cols.find((x) => !x.pk && !x.system)?.title
   const shown = block.type === 'grid' ? resolveColumns(c, cols).map((k) => k.field)
     : block.type === 'timeline' ? [c.timeline?.titleField, ...headingFields(c.timeline?.titleTemplate), c.timeline?.groupField, first] : [c.titleField ?? first, ...(c.subtitleFields ?? []), c.groupBy, c.groupFallback]
   const want = new Set([...shown, ...(block.type === 'grid' ? cardFields(c.cards) : []), ...(c.searchFields ?? [])])
@@ -227,6 +231,8 @@ function KnownLiveBlock({ block, pageName, popupViews, edit, onRows, getRows, se
       return isSlim(o) ? { ...o, ...now } : wholeRow(o, now)   // (a list of only some fields leaves the others as they are)
     })
   }
+  const isAdmin = useRef(false)
+  isAdmin.current = useContext(EditCtx).role === 'editor'
   const [over, setOver] = useState<DropSide>()
   const dropTarget = !!edit?.dropTarget
   const sideOf = (e: React.DragEvent<HTMLElement>) => { const r = e.currentTarget.getBoundingClientRect(); return sideAt(e.clientX - r.left, e.clientY - r.top, r.width, r.height) }
@@ -307,9 +313,10 @@ function KnownLiveBlock({ block, pageName, popupViews, edit, onRows, getRows, se
   // unfiltered ones itself). Not when a page button sends this element's rows: those are read whole.
   const countTile = block.type === 'number' && (block.config.agg ?? 'count') === 'count'
   const everyRow = (block.type === 'bar' || (block.type === 'number' && (!countTile || narrow.wanted))) && block.config.limit == null && !sent
+  const fewFields = everyRow || (countTile && !sent)   // (a tile that counts needs none of its rows' fields but those its filters use)
   const wideExtra = [...(nav.incoming ? [nav.incoming.field] : []), ...(scope?.field ? [scope.field] : [])]
   // (every row is filtered here, so a change of filter is no new question; a change of the fields it needs is)
-  const qkey = JSON.stringify([block.connectionId, block.tableId, block.viewId, filters, sort, limit, everyRow ? wideFieldsKey(block, wideExtra) : false, gridFieldsKey(block, extra), everyRow ? '' : narrowKey, ...(hideCfg ? [hiding, hideCfg.filters] : [])])
+  const qkey = JSON.stringify([block.connectionId, block.tableId, block.viewId, filters, sort, limit, fewFields ? (everyRow ? '' : '~') + wideFieldsKey(block, wideExtra) : false, gridFieldsKey(block, extra), everyRow ? '' : narrowKey, ...(hideCfg ? [hiding, hideCfg.filters] : [])])
   const sec = block.config.refreshSec   // undefined = follow the database connection's rate (instant)
   const q = { viewId: block.viewId, filters, sort, conn: block.connectionId, saved: !edit }   // (drawn at once from this person's last copy, then read)
 
@@ -348,7 +355,7 @@ function KnownLiveBlock({ block, pageName, popupViews, edit, onRows, getRows, se
       const c = await columns
       hide = hiding ? hideNode(markDateFilters(hideCfg!.filters, c)) : undefined
       // a table element asks only for the fields it uses (known once the table's fields are); so does a chart of every row
-      const fields = block.type === 'grid' ? gridFields(block, c, extra) : everyRow ? wideFields(block, c, wideExtra) : undefined
+      const fields = block.type === 'grid' ? gridFields(block, c, extra) : fewFields ? wideFields(block, c, wideExtra) : undefined
       if (everyRow) { const got = await read(fields, undefined, true); return { rows: got.rows, total: got.total, all: true, cap: EVERY } }
       // The filters and the search: asked of the database, first with every field and then without the worked-out ones. When
       // neither can be asked, the rows loaded are filtered here as they always were (and the list says so).
@@ -384,7 +391,7 @@ function KnownLiveBlock({ block, pageName, popupViews, edit, onRows, getRows, se
       countTile ? countRecords(tableId, q).catch(() => undefined) : Promise.resolve(undefined), // no count route (old NocoDB, Postgres without it): the rows are counted instead
     ])
       .then(([c, got, count]) => { if (!mine()) return; landed(); const r = got.rows; setCols(c); setRows(r); { const { rows: _rows, ...about } = got; setInfo(cut ? { numbersCut: about.local || about.numbersCut } : about) } if (follow.current) refreshOpen(c, r); setRowsKey(qkey); setTotal(cut ? undefined : count); setErr(''); setSynced(new Date()) })
-      .catch(async (e) => { const title = await getTableTitle(tableId, block.connectionId).catch(() => undefined); if (!mine()) return; landed(); setErr(friendlyError(e, block, title)); 
+      .catch(async (e) => { const title = await getTableTitle(tableId, block.connectionId).catch(() => undefined); if (!mine()) return; landed(); setErr(friendlyError(e, block, title, !!edit || isAdmin.current)); 
         // rows of other dates are not these ('-' = they answer no question at all, also not the one asked before)
         if (dated && heldKey.current !== qkey) { setRows([]); setTotal(undefined); setInfo({}); setRowsKey('-') } })
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -422,7 +429,7 @@ function KnownLiveBlock({ block, pageName, popupViews, edit, onRows, getRows, se
     if (!block.tableId || block.type === 'form') return
     return startLive([{
       id: block.id, tableId: block.tableId, conn: block.connectionId, reload: load,
-      signature: () => getSignature(block.tableId!, { viewId: block.viewId, filters: (days && widerFilters(filters ?? [], days)) ?? filters, conn: block.connectionId }),
+      signature: () => questionSignature(block.tableId!, { viewId: block.viewId, filters, conn: block.connectionId }),
     }], sec, liveScope)
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [qkey, sec, load])
@@ -432,20 +439,27 @@ function KnownLiveBlock({ block, pageName, popupViews, edit, onRows, getRows, se
   const touch = useTouch()
   follow.current = touch
   const keyField = cols.find((c) => c.pk)?.title
-  const save = useCallback(async (row: NcRecord, field: string, value: unknown, where: 'grid' | 'popup') => {
+  // A record changed here keeps its place for a moment, also when it no longer belongs in this list (kept-core.ts).
+  const [kept, setKept] = useState<Kept[]>([]), drawnNow = useRef<NcRecord[]>([])
+  const keeps = !edit && ['grid', 'gallery', 'kanban'].includes(block.type)
+  const keep = useCallback((key: unknown, now: NcRecord, said?: string) => { if (keeps && keyField) setKept((k) => keepRow(k, drawnNow.current, keyField, key, now, said, Date.now())) }, [keeps, keyField])
+  const save = useCallback(async (row: NcRecord, field: string, value: unknown, where: 'grid' | 'popup', move?: boolean, again?: boolean) => {
     if (!keyField || ctx.appId == null) throw new Error('Save the app first, then open it to edit records.')
     const key = row[keyField]
-    const res = await updateRecord(ctx.appId, block, key, { [field]: value }, where)
+    const res = await updateRecord(ctx.appId, block, key, { [field]: value }, where, undefined, move && !!block.config.moveSet?.length, again ? { [field]: row[field] ?? null } : undefined)
     const show = (now: NcRecord) => {
       setRows((rs) => rs.map((r) => (r[keyField] === key ? { ...r, ...now } : r)))
       setOpen((o) => (o && o[keyField] === key ? { ...o, ...now } : o))
     }
+    const said = savedText(field, saidValue(cols.find((c) => c.title === field), value))
+    // (a card dragged to another lane goes there; one that was changed any other way stays)
+    if (block.type === 'kanban' && field === block.config.groupBy) setKept((k) => k.filter((x) => x.key !== key)); else keep(key, res.row, said)
     show(res.row)
-    if (touch) saved(savedText(field, saidValue(cols.find((c) => c.title === field), value)), res.undo, show)
-  }, [keyField, ctx.appId, block, cols, touch])
+    if (touch) saved(said, res.undo, (r) => { keep(key, r, 'Undone'); show(r) })
+  }, [keyField, ctx.appId, block, cols, touch, keep])
   const allowed = !edit && ctx.appId != null && canEditBlock(block, ctx.role, ctx.user)
-  const editing = allowed ? makeEditApi(block, cols, (r, f, v) => save(r, f, v, 'grid'), 'grid') : undefined
-  const popupEditing = allowed ? makeEditApi(block, cols, (r, f, v) => save(r, f, v, 'popup'), 'popup') : undefined
+  const editing = allowed ? makeEditApi(block, cols, (r, f, v, move, again) => save(r, f, v, 'grid', move, again), 'grid') : undefined
+  const popupEditing = allowed ? makeEditApi(block, cols, (r, f, v, _, again) => save(r, f, v, 'popup', false, again), 'popup') : undefined
 
   // The incoming filter is applied to the loaded rows as well, so the list is right even before the filtered reload lands.
   const shown = useMemo(() => {
@@ -463,8 +477,25 @@ function KnownLiveBlock({ block, pageName, popupViews, edit, onRows, getRows, se
   const current = !dated || rowsKey === qkey
   useEffect(() => { onRows(block.id, current ? shown : null) }, [shown, current, block.id, onRows])
 
+  const questionOf = JSON.stringify([qkey, bar, search, pageText, pasted, showAll])
+  useEffect(() => { setKept((k) => (k.length ? [] : k)) }, [questionOf])   // another question: the list starts afresh
+  const drawnList = useMemo(() => (kept.length && keyField ? withKept(shown, rows, kept, keyField) : { rows: shown, left: new Set<unknown>() }), [shown, rows, kept, keyField])
+  drawnNow.current = drawnList.rows
+  const keptRows = useMemo<KeptRows>(() => (kept.length ? new Map(kept.map((k) => [String(k.key), { was: k.was, said: k.said, left: drawnList.left.has(k.key) }])) : NONE_KEPT), [kept, drawnList])
+  const openNow = open && keyField ? open[keyField] : undefined
+  useEffect(() => {
+    if (!kept.length) return
+    const t = window.setTimeout(() => {
+      const at = Date.now(), stay = kept.flatMap((k) => (k.until > at ? [k] : k.key === openNow ? [{ ...k, until: at + KEEP / 2 }] : []))   // (not while it is open)
+      if (stay.length < kept.length) rowsMoved(block.tableId)
+      setKept(stay)
+    }, Math.max(50, Math.min(...kept.map((k) => k.until)) - Date.now()))
+    return () => window.clearTimeout(t)
+  }, [kept, openNow, block.tableId])
+
   // The popup steps through the shown records; "then go to the next record" buttons use the same order.
-  const openAt = open && keyField ? shown.findIndex((r) => r[keyField] === open[keyField]) : -1
+  const inList = drawnList.rows
+  const openAt = open && keyField ? inList.findIndex((r) => r[keyField] === open[keyField]) : -1
   // A row read with only some of its fields is completed when it opens: until then the popup shows "…" for the rest, with no
   // buttons and no editing, so nothing is ever sent or changed from half a record.
   const waitRow = useMemo(() => (isSlim(open) ? waitingRow(open!, cols) : undefined), [open, cols])
@@ -482,22 +513,24 @@ function KnownLiveBlock({ block, pageName, popupViews, edit, onRows, getRows, se
   const step = useCallback((d: -1 | 1) => {
     setOpen((o) => {
       if (!o || !keyField) return o
-      const i = shown.findIndex((r) => r[keyField] === o[keyField])
-      return shown[i + d] ?? o
+      const i = inList.findIndex((r) => r[keyField] === o[keyField])
+      return inList[i + d] ?? o
     })
-  }, [shown, keyField])
+  }, [inList, keyField])
   // Record buttons that change a record (not n8n ones) tell the block, so the row on screen shows the new values at once.
   const actionScope = useMemo(() => ({
     blockId: block.id,
     reload: load,            // after copies are made
-    applyRow: (key: unknown, row: NcRecord) => {
+    keyField,
+    applyRow: (key: unknown, row: NcRecord, said?: string) => {
       if (!keyField) return
+      keep(key, row, said)
       setRows((rs) => rs.map((r) => (r[keyField] === key ? { ...r, ...row } : r)))
       setOpen((o) => (o && o[keyField] === key ? { ...o, ...row } : o))
     },
     next: () => step(1),
     addRow: (row: NcRecord) => setRows((rs) => [row, ...rs]),
-  }), [block.id, keyField, load, step])
+  }), [block.id, keyField, load, step, keep])
 
   // A click on a number tile, or on a row of a table, lists the rows behind it instead of opening anything else. Never in the editor.
   const [drill, setDrill] = useState<DrillAt>()
@@ -580,7 +613,7 @@ function KnownLiveBlock({ block, pageName, popupViews, edit, onRows, getRows, se
       {open && (
         <RelatedEditCtx.Provider value={{ blockId: block.id, allowed: allowed && !slim }}>
           <RecordModal row={waitRow ?? open} waiting={!slim ? undefined : openErr ? `The rest of this record could not be loaded (${openErr}). Close it and open it again.` : <Loading inline>Loading the rest of this record…</Loading>} cols={cols} block={block} views={popupViews} onClose={() => setOpen(undefined)} editing={slim ? undefined : popupEditing}
-            at={openAt} count={shown.length} onStep={step}
+            at={openAt} count={inList.length} onStep={step}
             history={{ appId: ctx.appId ?? null, block, recordKey: keyField ? open[keyField] : undefined, version: JSON.stringify(open) }} />
         </RelatedEditCtx.Provider>
       )}
@@ -633,8 +666,8 @@ function KnownLiveBlock({ block, pageName, popupViews, edit, onRows, getRows, se
             : firstLoad ? <Skeleton kind={firstLoad} say="Loading the records…" />
             : block.type === 'timeline'
             ? <TimelineBlock block={block} rows={shown} columns={cols} onOpen={setOpen} />
-            : <BlockView block={drawn} rows={shown} columns={cols} onOpen={drillRow ?? setOpen} onDrill={drillTile} editing={editing} loading={loading} total={filtering ? undefined : total}
-                onSearch={setSearch} matching={part && 'of' in part ? part.of : undefined} onMore={part && 'more' in part && part.more && !edit ? loadMore : undefined} moreNote={part?.text} laneTotals={laneTotals?.key === qkey ? laneTotals.counts : undefined} />}
+            : <KeptCtx.Provider value={keptRows}><BlockView block={drawn} rows={inList} columns={cols} onOpen={drillRow ?? setOpen} onDrill={drillTile} editing={editing} loading={loading} total={filtering ? undefined : total}
+                onSearch={setSearch} matching={part && 'of' in part ? part.of : undefined} onMore={part && 'more' in part && part.more && !edit ? loadMore : undefined} moreNote={part?.text} laneTotals={laneTotals?.key === qkey ? laneTotals.counts : undefined} /></KeptCtx.Provider>}
           {part && block.type !== 'gallery' && (
             <div className="list-part" role="note">
               <span>{part.text}</span>

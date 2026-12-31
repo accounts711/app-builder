@@ -1,6 +1,7 @@
 // "Duplicate" buttons. Two kinds: copies of a record (each with its own name and date), or "extra days" rows in a separate
 // table that point back to the main record. Either way financial information stays on the original, so reports count it once.
 // Pure helpers only (no database here): what the page may ask for, which fields the button names, and the date arithmetic.
+import { bareFile } from './attachments.mjs'
 export const MAX_COPIES = 60
 export const NAME_UIDTS = ['SingleLineText', 'LongText', 'Email', 'URL', 'PhoneNumber']
 export const DATE_UIDTS = ['Date', 'DateTime']
@@ -239,7 +240,6 @@ export function nocoDays(setup, days, connect, original, key, copies, zone) {
 /** Column kinds NocoDB works out or fills in itself (or that tie other records to this one): a copy must not send them. */
 const NOCO_OWN = new Set(['ID', 'AutoNumber', 'Formula', 'Rollup', 'Lookup', 'Links', 'LinkToAnotherRecord', 'CreatedTime', 'LastModifiedTime', 'CreatedBy', 'LastModifiedBy', 'Order', 'Button', 'QrCode', 'Barcode'])
 export const nocoLeavesOut = (c) => !!(c.pk || c.ai || NOCO_OWN.has(c.uidt) || (c.system && c.uidt !== 'ForeignKey'))
-const bareFile = (f) => (f && typeof f === 'object' ? Object.fromEntries(Object.entries(f).filter(([k]) => !['signedPath', 'signedUrl', 'thumbnails'].includes(k))) : f)
 
 /** The records to send to NocoDB: the original's own values, with the name, the date and the ticked dates changed. */
 export function nocoCopies(metaCols, original, setup, copies, zone, leaveOut = []) {

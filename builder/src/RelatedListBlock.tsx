@@ -62,7 +62,7 @@ export function RelatedListBlock({ block, rows, columns, loading, editor, allowe
   const liveScope = useContext(LiveScopeCtx)   // (nothing is read while the page is kept in the background)
   useEffect(() => {
     const soon = () => { window.clearTimeout(again.current); again.current = window.setTimeout(() => void load(), 400) }   // several tables often change together
-    const stop = startLive(tables.map((t) => ({ id: `${block.id}~${t}`, tableId: t, conn, reload: soon, signature: () => getSignature(t, { conn }) })), c.refreshSec, liveScope)
+    const stop = startLive(tables.map((t) => ({ id: `${block.id}~${t}`, tableId: t, conn, reload: soon, signature: () => getSignature(t, conn) })), c.refreshSec, liveScope)
     return () => { window.clearTimeout(again.current); stop() }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [tables.join('|'), conn, c.refreshSec, load])

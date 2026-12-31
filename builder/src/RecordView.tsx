@@ -1,4 +1,4 @@
-import { useContext, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import { Fragment, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import type { CSSProperties, KeyboardEvent as ReactKeyboardEvent, MouseEvent as ReactMouseEvent, ReactNode, RefObject } from 'react'
 import { ActionBtn } from './Actions'
 import { askConfirm, askText } from './dialogs'
@@ -7,10 +7,10 @@ import type { EditApi } from './editing'
 import { notify } from './n8n'
 import { RecordHistory } from './RecordHistory'
 import type { HistoryCtx } from './RecordHistory'
-import { AttachmentView, ConnContext, FileChip, Lightbox, allImages, isAttachmentValue, pictureItems } from './attachments'
+import { AttachmentView, ConnContext, FileChip, Lightbox, Pic, allImages, isAttachmentValue, pictureItems } from './attachments'
 import { cellText, fillTemplate, showText } from './data'
 import { GAP, LayoutEditor, ROW_H, defaultItems } from './LayoutEditor'
-import { boxLook, groupEdges, hasTitleRow } from './layout-core'
+import { boxLook, groupEdges, hasTitleRow, INTERNAL_NAME } from './layout-core'
 import { LINKABLE_TYPES, hasImageLinks, safeImageSrc } from './link-core'
 import type { LinkDisplay } from './link-core'
 import './css/layout.css'
@@ -20,6 +20,7 @@ import { oneColumn, pinnedButtons, roomForChoices, segmentsOf } from './record-t
 import { LinkChips, RelatedList } from './RelatedRecords'
 import { Sheet } from './Sheet'
 import { WAITING } from './grid-fields'
+import { notSaved, useSaving } from './saving'
 import { oneTap, SAME } from './one-tap'
 import { useTouch } from './touch'
 import { isLinkType } from './types'
@@ -29,7 +30,7 @@ import './css/touch-record.css'
 
 export function recordFields(layout: RecordLayout | undefined, cols: ColumnMeta[], row: NcRecord): RecordField[] {
   if (layout?.fields?.length) return layout.fields.filter((f) => !f.hidden)
-  return (cols.length ? cols.map((c) => c.title) : Object.keys(row)).map((field) => ({ field }))
+  return (cols.length ? cols.filter((c) => !c.system).map((c) => c.title) : Object.keys(row).filter((k) => !INTERNAL_NAME.test(k))).map((field) => ({ field }))
 }
 
 const TEXT_SIZE = { small: 12, normal: 14, large: 18, title: 24, xl: 32 }
@@ -106,59 +107,62 @@ function PopupValue({ row, field, col, mode, links, editing, block, sourceId }: 
   const [ed, setEd] = useState(false)
   const [flash, setFlash] = useState(false)
   const [saving, setSaving] = useState(false) // a tick box saving: further clicks wait (a double-click must not save twice)
+  useSaving()
+  const held = editing?.can(field) ? editing.now(row, field) : undefined   // what was just entered: shown at once, while it is being saved
+  const value = held ? held.v : row[field], wait = held ? ' is-saving' : ''
   // a link field shows its records' names as chips (a click opens one on top), not NocoDB's count
-  const view = col && isLinkType(col.uidt) ? <LinkChips row={row} col={col} block={block} /> : <FieldValue v={row[field]} col={col} mode={mode} links={links} />
+  const view = col && isLinkType(col.uidt) ? (held && held.v !== row[field] ? <>{valueText(value, col) || '—'}</> : <LinkChips row={row} col={col} block={block} />) : <FieldValue v={value} col={col} mode={mode} links={links} />
   if (!editing?.can(field) || !col) return view
   const kind = editKind(col)
-  const saveNow = async (v: unknown) => {
+  const saveNow = async (v: unknown, again?: boolean): Promise<void> => {
     setSaving(true)
-    try { await editing.save(row, field, v); setFlash(true); window.setTimeout(() => setFlash(false), 1200) } catch (e) { notify((e as Error).message, 'error') }
+    try { await editing.save(row, field, v, false, again); setFlash(true); window.setTimeout(() => setFlash(false), 1200) } catch (e) { notSaved(field, v, e, () => saveNow(v, true)) }
     finally { setSaving(false) }
   }
   // A tick box that can be changed is a real tick box: one click ticks or unticks it and saves (as in related lists).
   if (kind === 'check') {
-    const on = isTicked(row[field])
+    const on = isTicked(value)
     return (
-      <label className={'ed-check' + (flash ? ' flash' : '')} onClick={(e) => e.stopPropagation()} onDoubleClick={(e) => e.stopPropagation()}>
+      <label className={'ed-check' + (flash ? ' flash' : '') + wait} onClick={(e) => e.stopPropagation()} onDoubleClick={(e) => e.stopPropagation()}>
         <input type="checkbox" checked={on} disabled={saving} onChange={() => { if (!saving) void saveNow(!on) }} aria-label={field} />{on ? 'Yes' : 'No'}
       </label>
     )
   }
-  const commit = async (v: unknown) => {
+  const commit = async (v: unknown, again?: boolean): Promise<void> => {
     setEd(false)
-    try { await editing.save(row, field, v); setFlash(true); window.setTimeout(() => setFlash(false), 1200) } catch (e) { notify((e as Error).message, 'error') }
+    try { await editing.save(row, field, v, false, again); setFlash(true); window.setTimeout(() => setFlash(false), 1200) } catch (e) { notSaved(field, v, e, () => commit(v, true)) }
   }
   if (ed) {
     // block and sourceId let the editor offer pickers for link and picture fields (optional props of CellEditor)
     // (asked through the element itself: `block` may be one made up here for a table of a record review or calendar)
     const extra = { block: editing.block ?? block, sourceId }
     return (
-      <CellEditor col={col} value={row[field]} {...extra} onCancel={() => setEd(false)} onCommit={commit} />
+      <CellEditor col={col} value={value} row={row} {...extra} onCancel={() => setEd(false)} onCommit={commit} />
     )
   }
   // Enter or Space on the value itself opens the editor; on a link or a viewer button inside it, that keeps its own meaning
   const open = (e: ReactKeyboardEvent) => { if (e.target === e.currentTarget && (e.key === 'Enter' || e.key === ' ')) { e.preventDefault(); setEd(true) } }
   // Links and pictures open themselves when clicked, so an editable one gets its own ✎ button to change the address.
-  const linked = !isLinkType(col.uidt) && col.uidt !== 'Attachment' && canShowLinks(col) && pictureItems(row[field], undefined, links ?? 'auto').length > 0
+  const linked = !isLinkType(col.uidt) && col.uidt !== 'Attachment' && canShowLinks(col) && pictureItems(value, undefined, links ?? 'auto').length > 0
   if (linked) {
     return (
-      <span className={'ed-val has-links' + (editing.box ? ' box' : '') + (flash ? ' flash' : '')} data-ed="links">
+      <span className={'ed-val has-links' + (editing.box ? ' box' : '') + (flash ? ' flash' : '') + wait} data-ed="links">
         {view}
         <button type="button" className="ed-pencil" title="Change this link" aria-label={`Change ${field}`} onClick={(e) => { e.stopPropagation(); setEd(true) }} onDoubleClick={(e) => e.stopPropagation()}>✎</button>
       </span>
     )
   }
-  const quick = <QuickSelect col={col} value={row[field]} onPick={commit} />
+  const quick = <QuickSelect col={col} value={value} onPick={commit} />
   if (editing.box) {
     return (
-      <span className={'ed-val box' + (flash ? ' flash' : '')} data-ed={kind} role="textbox" tabIndex={0} title={editTip('single')} onClick={() => setEd(true)} onKeyDown={open}>{view}{quick}</span>
+      <span className={'ed-val box' + (flash ? ' flash' : '') + wait} data-ed={kind} role="textbox" tabIndex={0} title={editTip('single')} onClick={() => setEd(true)} onKeyDown={open}>{view}{quick}</span>
     )
   }
   if (clickFor(editing.click, col) === 'single') {
-    return <span className={'ed-val one' + (flash ? ' flash' : '')} data-ed={kind} role="button" tabIndex={0} title={editTip('single')} onClick={() => setEd(true)} onKeyDown={open}>{view}{quick}</span>
+    return <span className={'ed-val one' + (flash ? ' flash' : '') + wait} data-ed={kind} role="button" tabIndex={0} title={editTip('single')} onClick={() => setEd(true)} onKeyDown={open}>{view}{quick}</span>
   }
   // keyboard users can reach a double-click value too (Tab, then Enter)
-  return <span className={'ed-val' + (flash ? ' flash' : '')} data-ed={kind} tabIndex={0} title={editTip('double')} onDoubleClick={() => setEd(true)} onKeyDown={open}>{view}</span>
+  return <span className={'ed-val' + (flash ? ' flash' : '') + wait} data-ed={kind} tabIndex={0} title={editTip('double')} onDoubleClick={() => setEd(true)} onKeyDown={open}>{view}</span>
 }
 
 /** How wide the longest choice is, so CSS can tell whether they all fit in one row (touch-record.css). */
@@ -177,21 +181,25 @@ function TouchField({ row, field, col, label, hideLabel, plain, className = '', 
   const [flash, setFlash] = useState(false)
   const [next, setNext] = useState<{ v: unknown }>()   // what was just tapped: shown at once, while it is being saved
   const running = useRef(false), wish = useRef<{ v: unknown; show: boolean }[]>([])   // chosen while another was being saved: the last one counts (added pictures all count)
-  const v = next ? next.v : row[field]
-  const can = !!col && !!editing?.can(field)
-  const save = async (value: unknown, show = false) => {
+  useSaving()
+  const can = !!col && !!editing?.can(field), held = can ? editing!.now(row, field) : undefined
+  const v = next ? next.v : held ? held.v : row[field]
+  const save = async (value: unknown, show = false, retry = false) => {
     setNext((n) => (show || n ? { v: value } : n))
     if (running.current) { wish.current = [...(editKind(col) === 'files' ? wish.current : []), { v: value, show }]; return }
     running.current = true
     for (let now: { v: unknown; show: boolean } | undefined = { v: value, show }; now; now = wish.current.shift()) {
-      try { await editing!.save(row, field, now.v); setFlash(true); window.setTimeout(() => setFlash(false), 1200) } catch (e) { notify((e as Error).message, 'error') }
+      try { await editing!.save(row, field, now.v, false, retry); setFlash(true); window.setTimeout(() => setFlash(false), 1200) } catch (e) {
+        const again = now.v   // (one that was replaced already is not worth a word; pictures each count)
+        if (editKind(col!) === 'files' || !wish.current.length) notSaved(label || field, again, e, () => save(again, false, true))
+      }
     }
     running.current = false
     setNext(undefined)
   }
   const name = !hideLabel && <dt>{label}</dt>
-  const editor = ed && col && <TouchEditor col={col} value={v} title={label} block={editing?.block ?? block} sourceId={sourceId} onCommit={(x) => void save(x)} onClose={() => setEd(false)} />
-  const box = (kind: string, inside: ReactNode) => <div className={`tf ${kind} ${className}${flash ? ' flash' : ''}`} style={style}>{inside}{editor}</div>
+  const editor = ed && col && <TouchEditor col={col} value={v} row={row} title={label} block={editing?.block ?? block} sourceId={sourceId} onCommit={(x) => void save(x)} onClose={() => setEd(false)} />
+  const box = (kind: string, inside: ReactNode) => <div className={`tf ${kind} ${className}${flash ? ' flash' : ''}${held ? ' is-saving' : ''}`} style={style}>{inside}{editor}</div>
 
   if (can && editKind(col) === 'check') {
     const on = isTicked(v)
@@ -209,7 +217,7 @@ function TouchField({ row, field, col, label, hideLabel, plain, className = '', 
     </div>)
   }
   const pics = showsPictures(v, col, links)
-  const view = col && isLinkType(col.uidt) ? <LinkChips row={row} col={col} block={block} /> : col?.uidt === 'Checkbox' && v !== WAITING ? (isTicked(v) ? 'Yes' : 'No') : <FieldValue v={v} col={col} mode={mode} links={links} />
+  const view = col && isLinkType(col.uidt) ? (held && held.v !== row[field] ? <>{valueText(v, col) || '—'}</> : <LinkChips row={row} col={col} block={block} />) : col?.uidt === 'Checkbox' && v !== WAITING ? (isTicked(v) ? 'Yes' : 'No') : <FieldValue v={v} col={col} mode={mode} links={links} />
   if (!can) return box((plain ? 'k-plain' : 'k-read') + (pics ? ' k-pics' : ''), <div className="tf-in"><div className="tf-main">{name}<dd className={size}>{view}</dd></div></div>)
   // the whole row opens the editor; a link or a picture in it still opens itself
   const open = (e: ReactMouseEvent) => { if (!(e.target as HTMLElement).closest('a, button, img')) setEd(true) }
@@ -240,9 +248,11 @@ function SidePhotoBox({ photo, missing, row, col, editing, block, sourceId, prev
   const drop = (url: string) => setBroken((b) => (b.has(url) ? b : new Set(b).add(url)))
   const isFiles = !col || col.uidt === 'Attachment' || isAttachmentValue(value)
   const canEdit = !preview && !!col && !!editing?.can(photo.field)
+  useSaving()
+  const wait = canEdit && editing!.now(row, photo.field) ? ' is-saving' : ''
   const box = { width: SIDE_SIZE[photo.size] }
   if (missing) return preview ? <aside className="rec-side" style={box}><div className="rec-side-empty rec-missing">{photo.field} (not in table yet)</div></aside> : null
-  const change = (v: unknown) => { line.current = line.current.then(() => editing!.save(row, photo.field, v)).catch((e: Error) => notify(e.message, 'error')) }
+  const change = (v: unknown) => { line.current = line.current.then(() => editing!.save(row, photo.field, v)).catch((e: Error) => notSaved(photo.field, v, e, () => change(v))) }
   if (ed && !touch && col && editing) {
     return (
       <aside className="rec-side editing">
@@ -253,10 +263,10 @@ function SidePhotoBox({ photo, missing, row, col, editing, block, sourceId, prev
   if (!imgs.length && !canEdit && !preview) return null
   const more = imgs.slice(1, 5)
   return (
-    <aside className={'rec-side fit-' + photo.fit} style={box}>
+    <aside className={'rec-side fit-' + photo.fit + wait} style={box}>
       {imgs.length ? (
         <button type="button" className="rec-side-main" onClick={() => setOpen(0)} title={imgs[0].title || 'Open picture'}>
-          <img src={photo.size === 'large' || photo.fit === 'contain' ? imgs[0].url : imgs[0].thumb} alt={imgs[0].title} referrerPolicy="no-referrer" onError={() => drop(imgs[0].url)} />
+          <Pic a={imgs[0]} full={photo.size === 'large' || photo.fit === 'contain'} onBroken={() => drop(imgs[0].url)} />
         </button>
       ) : canEdit ? (
         <button type="button" className="rec-side-empty add" onClick={() => setEd(true)}>{isFiles ? '+ Add photo' : '+ Add picture link'}</button>
@@ -265,7 +275,7 @@ function SidePhotoBox({ photo, missing, row, col, editing, block, sourceId, prev
       )}
       {more.length > 0 && (
         <div className="rec-side-strip">
-          {more.map((a, k) => <button type="button" key={k} onClick={() => setOpen(k + 1)} title={a.title || 'Open picture'}><img src={a.thumb} alt={a.title} loading="lazy" referrerPolicy="no-referrer" onError={() => drop(a.url)} /></button>)}
+          {more.map((a, k) => <button type="button" key={k} onClick={() => setOpen(k + 1)} title={a.title || 'Open picture'}><Pic a={a} loading="lazy" onBroken={() => drop(a.url)} /></button>)}
           {imgs.length > 5 && <button type="button" className="more" onClick={() => setOpen(5)}>+{imgs.length - 5}</button>}
         </div>
       )}
@@ -297,7 +307,7 @@ const headingOf = (layout: RecordLayout | undefined, cols: ColumnMeta[], row: Nc
 /** One column: every row is as tall as what is in it, except a group's title row (the title is drawn on the box behind it). */
 const titleRows = (items: RecordItem[]) => {
   const titles = new Set(items.filter(hasTitleRow).map((g) => g.y)), n = Math.max(0, ...items.map((i) => i.y + i.h))
-  return Array.from({ length: n }, (_, y) => (titles.has(y) ? '44px' : 'auto')).join(' ')
+  return Array.from({ length: n }, (_, y) => (titles.has(y) ? 'minmax(44px, auto)' : 'auto')).join(' ')
 }
 
 const NARROW = 440   // a panel narrower than this (a phone, the record review beside its list) shows a designed layout in one column
@@ -336,7 +346,7 @@ function RecordViewInner({ row, cols, layout, block, preview, editing, history, 
   const headButtons = headOn && block && !pinned ? buttons.filter((a) => !placed.has(a.id)) : []
   const header = headOn || onClose ? (
     (title || headButtons.length > 0 || onClose) && (
-      <div className="rec-head">
+      <div className={'rec-head' + (title.length > 45 ? ' long' : '') + (title.length > 160 ? ' vast' : '')}>
         <h3 className={'rec-title' + (headOn ? ' xl' : '')}>{title}</h3>
         {headButtons.length > 0 && <div className="rec-head-btns">{headButtons.map((a) => <ActionBtn key={a.id} button={a} block={block!} row={row} disabled={preview} />)}</div>}
         {onClose && <button type="button" className="rec-close" onClick={onClose} aria-label="Close">✕</button>}
@@ -365,7 +375,7 @@ function RecordViewInner({ row, cols, layout, block, preview, editing, history, 
     return (
       <>
         {header}
-        {withSide(<div ref={canvas} className={'rec-canvas' + (narrow ? ' one' : '') + (side ? '' : wide)} style={touch ? { gridAutoRows: `minmax(${ROW_H}px, auto)`, gridTemplateRows: narrow ? titleRows(items) : undefined, gap: 12 } : { gridAutoRows: ROW_H, gap: GAP }}>
+        {withSide(<div ref={canvas} className={'rec-canvas' + (narrow ? ' one' : '') + (side ? '' : wide)} style={touch ? { gridAutoRows: `minmax(${ROW_H}px, auto)`, gridTemplateRows: narrow ? titleRows(items) : undefined, gap: 12 } : { gridAutoRows: `minmax(${ROW_H}px, auto)`, gap: GAP }}>
           {[...items.filter((i) => i.kind === 'group'), ...items.filter((i) => i.kind !== 'group')].map((it) => {
             // (group boxes first, so the elements in them are drawn on top)
             // the element's look (colours, box, text style) and, inside a group box, a little room from the box's edges
@@ -376,8 +386,16 @@ function RecordViewInner({ row, cols, layout, block, preview, editing, history, 
             const own = layout?.items?.find((i) => i.id === it.id)?.h ?? it.h
             const fills = touch && (it.kind === 'image' || it.kind === 'history' || (it.kind === 'field' && !!it.imageMode && it.imageMode !== 'thumbs' && showsPictures(row[it.field ?? ''], cols.find((c) => c.title === it.field), it.links)))
             if (fills) { if (narrow) pos.height = own * ROW_H + (own - 1) * GAP; else pos.contain = 'size' }
+            // with a mouse only headings make their row higher (a long one would be cut off, or run into what is under it); the rest keeps its size
+            if (!touch && it.kind !== 'text' && !(it.kind === 'field' && (it.size === 'xl' || it.size === 'title'))) pos.contain = 'size'
             if (it.kind === 'spacer') return <div key={it.id} style={pos} className="rec-item spacer" aria-hidden="true" />
-            if (it.kind === 'group') return <div key={it.id} style={pos} className={'rec-item grp ' + cls}>{hasTitleRow(it) && <div className="grp-title">{it.label}</div>}</div>
+            if (it.kind === 'group') return (
+              <Fragment key={it.id}>
+                <div style={pos} className={'rec-item grp ' + cls}>{hasTitleRow(it) && <div className="grp-title">{it.label}</div>}</div>
+                {/* the same title, unseen, in the title's own row: it makes that row as high as a long title needs */}
+                {hasTitleRow(it) && <div aria-hidden="true" style={{ gridColumn: pos.gridColumn, gridRow: `${it.y + 1} / span 1` }} className={'rec-item grp grp-room ' + cls}><div className="grp-title">{it.label}</div></div>}
+              </Fragment>
+            )
             if (it.kind === 'button') {
               const b = block?.config.actions?.find((a) => a.id === it.buttonId)
               if (!b) return null
@@ -484,7 +502,7 @@ export function RecordSheet({ row, name, cols = [], layout, block, editing, hist
   const steps = !!onStep && (gone ? count > 0 : count > 1 && at >= 0)
   const id = row && `${sourceId ?? ''}|${keyOfRow(row, cols)}`   // (two tables of a record review can both have a record 1)
   useTopKeys(box, onClose, steps ? (d) => { if (at + d >= 0 && at + d < count) onStep!(d) } : undefined)
-  const first = cols.find((c) => !c.pk)
+  const first = cols.find((c) => !c.pk && !c.system)
   const title = row ? headingOf(layout, cols, row) || name || (first && valueText(row[first.title], first)) : ''
   return (
     <Sheet className={`rec-sheet ${steps ? 'steps' : ''} ${className}`} width={layout?.width === 'wide' ? 760 : 600} title={title || 'Record'} onClose={onClose}

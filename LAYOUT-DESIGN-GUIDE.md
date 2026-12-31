@@ -167,7 +167,7 @@ These settings work on any element with rows: `filters`, `sort` (`{ "field": "Du
 
 **`grid`**: `columns` (in order: `field`, `label`, `width` in px, `align`, `format` = text / number / currency / percent / date / badge / checkbox, `bold`, `hidden`, `readOnly`), `style` (`density` = compact / normal / comfortable, `striped`, `borders` = none / rows / all, `pageSize`, `search`, `freezeFirst`, `stickyHeader`), `rules` (colour rows: `{ "field": "Status", "op": "eq", "value": "Late", "bg": "#fef2f2", "wholeRow": true }`), `groupBy`.
 
-**`kanban`**: `groupBy` (a single-choice field), `titleField`, `subtitleFields` (two at most reads well), `imageField`, `laneOrder`, `hiddenLanes`.
+**`kanban`**: `groupBy` (a single-choice field), `titleField`, `subtitleFields` (two at most reads well), `imageField`, `laneOrder`, `hiddenLanes`. Optional: `moveSet` = what is also set when a card is dragged to another column, for example `[{ "field": "Stage changed", "value": "now" }]` (`"now"`, `"today"` or a fixed value).
 
 **`gallery`**: `imageField`, `titleField`, `subtitleFields`, `imageFit` = cover / contain.
 
@@ -188,7 +188,7 @@ These settings work on any element with rows: `filters`, `sort` (`{ "field": "Du
 
 **`review`**: `review.sources` (`id`, `label`, `tableId`, `titleField`, `subtitleFields`, `imageField`, `badges`, `record`), `review.fill`, `review.listWidth`.
 
-**`form`**: `form.fields` (`id`, `field`, `label`, `help`, `placeholder`, `required`, `default`, `span` 1 or 2, `hidden`), `form.columns` 1 or 2, `form.submitLabel`, `form.successMessage`, `form.roles`.
+**`form`**: `form.fields` (`id`, `field`, `label`, `help`, `placeholder`, `required`, `default`, `span` 1 or 2, `hidden`), `form.columns` 1 or 2, `form.submitLabel`, `form.successMessage`, `form.roles`. Optional checks, off unless you set them: `notBefore` on a date, date-time or time field (the name of another field of the form it must not be before), and `form.checkPairs: true` (an end may not be before its start, for fields named Start… / End… or From / To). `config.checkPairs: true` does the same where records are edited.
 
 **`button`**: `button` (`id`, `label`, `webhook`, `color`, `confirm`), `align`.
 

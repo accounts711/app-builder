@@ -1,5 +1,6 @@
 // A bar chart, or a tile that adds up or averages, is worked out from every row of its table, not the first 200. To keep that
 // light only the fields the element uses are read. Pure.
+import { headingFields } from './heading-core.ts'
 import type { Block } from './types'
 
 /**
@@ -12,7 +13,7 @@ function wanted(block: Block, extra: string[]): Set<string | undefined> | undefi
   const bar = c.filterBar ?? []
   if (bar.some((b) => b.changeField && !b.fieldChoices?.length)) return undefined
   return new Set<string | undefined>([
-    ...extra, c.groupBy, c.field, c.dateScope?.field,
+    ...extra, c.groupBy, c.field, c.dateScope?.field, ...headingFields(c.headNote),
     c.tile?.currencyField || 'Currency',
     ...bar.flatMap((b) => [b.field, ...(b.changeField ? b.fieldChoices ?? [] : [])]),
     ...(c.allowFilters ? c.allowFilterFields ?? [] : []),

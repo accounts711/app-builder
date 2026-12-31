@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react'
-import { getConnections, isDb } from './api'
+import { findConn, getConnections, isDb } from './api'
 import type { ConnInfo } from './api'
 import { DRILL_LIMIT, DRILL_LIMIT_MAX, drillColumns } from './drill-core'
 import { FiltersEditor } from './FilterEditor'
@@ -22,7 +22,7 @@ export function ConnectionPick({ conns, value, onChange }: { conns: ConnInfo[]; 
   if (dbs.length < 2) return null
   return (
     <label>Database connection
-      <select value={value ?? ''} onChange={(e) => onChange(e.target.value || undefined)}>
+      <select value={findConn(conns, value)?.id ?? value ?? ''} onChange={(e) => onChange(e.target.value || undefined)}>
         <option value="">Default{def ? ` (${def.name})` : ''}</option>
         {dbs.filter((x) => !x.isDefault).map((x) => <option key={x.id} value={x.id}>{x.name}</option>)}
       </select>

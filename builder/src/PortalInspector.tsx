@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react'
-import { listConnections, saveConnection, scanPortal } from './api'
+import { findConn, listConnections, saveConnection, scanPortal } from './api'
 import type { ConnFull } from './api'
 import type { PortalConfig } from './types'
 
@@ -32,7 +32,7 @@ export function PortalInspector({ portal, pageName, dirty, blocked, onChange, on
   useEffect(() => { void refresh() }, [])
 
   const source = portal.source ?? 'n8n'
-  const conn = conns.find((c) => c.id === portal.connectionId)
+  const conn = findConn(conns, portal.connectionId)
   const calls = portal.calls ?? []
   const set = (p: Partial<PortalConfig>) => onChange({ ...portal, ...p })
   const addCalls = (list: string[]) => set({ calls: [...new Set([...calls, ...list.map((x) => x.trim().replace(/^\/+/, '').replace(/^webhook(-test)?\//, '')).filter(Boolean)])] })
@@ -80,7 +80,7 @@ export function PortalInspector({ portal, pageName, dirty, blocked, onChange, on
           {source === 'n8n' ? (
             <>
               <label>n8n credentials for this page
-                <select value={adding ? '__new' : portal.connectionId ?? ''} onChange={(e) => { if (e.target.value === '__new') setAdding(true); else { setAdding(false); set({ connectionId: e.target.value || undefined }) } }}>
+                <select value={adding ? '__new' : conn?.id ?? portal.connectionId ?? ''} onChange={(e) => { if (e.target.value === '__new') setAdding(true); else { setAdding(false); set({ connectionId: e.target.value || undefined }) } }}>
                   <option value="">— choose —</option>
                   {conns.map((c) => <option key={c.id} value={c.id}>{c.name}{c.url ? ` · ${c.url.replace(/^https?:\/\//, '')}` : ''}</option>)}
                   <option value="__new">+ New credentials…</option>

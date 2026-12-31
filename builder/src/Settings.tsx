@@ -6,6 +6,7 @@ import type { ConnBody, ConnFull, ConnType, ProbeResult, SecurityInfo, SecurityS
 import { allows, opensApp } from './access-core'
 import { DEMO } from './demo'
 import { DirectData } from './DirectData'
+import { OldConnections } from './OldConnections'
 import { ActivityLog } from './ActivityLog'
 import { askConfirm } from './dialogs'
 import { addressProblem, emailProblem, filterPeople, initialOf, LOCK_CHOICES, lockLabel, makePassword, makePin, onNetworks, passwordProblem, passwordRule, PERSON_ROLE_HINTS, PERSON_ROLE_LABELS, PERSON_ROLE_PLURALS, PERSON_ROLES, pinProblem, relativeTime, roleCounts, sortPeople } from './people-core'
@@ -935,6 +936,7 @@ export function Settings({ session }: { session?: Session }) {
               {!DEMO && !list && !err && <Loading>Loading…</Loading>}
               {list && (
                 <>
+                  <OldConnections list={list} onChanged={load} />
                   <Section title="Databases" kind="database" list={list} onChanged={load} onEdit={(c) => setForm({ conn: c, type: c.type })}
                     hint="NocoDB or Postgres. Your interfaces read their data from these, and can change it only where you allow editing for a connection. A block can use any of them; the default is used when a block doesn't say." />
                   <Section title="Automation (n8n)" kind="n8n" list={list} onChanged={load} onEdit={(c) => setForm({ conn: c, type: c.type })}

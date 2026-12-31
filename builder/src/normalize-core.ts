@@ -7,7 +7,7 @@ import type { AppLayout, Block, BlockConfig } from './types'
 const isObj = (x: unknown): x is Record<string, unknown> => !!x && typeof x === 'object' && !Array.isArray(x)
 const COLOR_MODES = ['auto', 'none', 'same', 'fixed', 'field', 'option']
 /** Lists in an element's settings: anything else saved there is left out. */
-const LISTS = ['actions', 'filterBar', 'editRoles', 'editFields', 'popupEditFields', 'allowFilterFields', 'columns', 'rules', 'filters', 'fields', 'laneOrder', 'hiddenLanes', 'subtitleFields', 'sources', 'searchFields', 'lineFields'] as const
+const LISTS = ['actions', 'filterBar', 'editRoles', 'editFields', 'popupEditFields', 'allowFilterFields', 'columns', 'rules', 'filters', 'fields', 'laneOrder', 'hiddenLanes', 'moveSet', 'subtitleFields', 'sources', 'searchFields', 'lineFields'] as const
 
 /** Only the entries that are objects, or undefined when that is all of them already. */
 const objectsOnly = (v: unknown): Record<string, unknown>[] | undefined => (!Array.isArray(v) ? [] : v.every(isObj) ? undefined : v.filter(isObj))

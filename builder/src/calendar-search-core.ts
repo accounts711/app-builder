@@ -23,7 +23,7 @@ export function usualFields(cols: Col[]): string[] {
 }
 
 /** The fields an entry shows: its title and its extra details. */
-function shownFields(src: Src, cols: Col[]): string[] {
+export function shownFields(src: Src, cols: Col[]): string[] {
   const title = src.titleTemplate?.trim() ? [...src.titleTemplate.matchAll(/\{([^{}]+)\}/g)].map((m) => m[1].trim())
     : [src.titleField ?? cols.find((c) => !c.pk && ['SingleLineText', 'LongText'].includes(c.uidt))?.title]
   return [...title, ...(src.detailFields ?? [])].filter((f): f is string => !!f)

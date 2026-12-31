@@ -22,6 +22,8 @@
 .rec-item dd .cell-upl, .rec-grid dd .cell-upl { border: 1px solid var(--accent); border-radius: 6px; }
 .cell-upl .cell-row { display: flex; gap: 6px; justify-content: flex-end; align-items: center; }
 .cell-upl .cell-row small { margin-right: auto; color: var(--mute); }
+.cell-upl .linkpick-list { max-height: 200px; }
+.cell-upl .link-chips.several { max-height: 120px; overflow: auto; }
 
 /* --- a field with a scan button beside it --- */
 .scan-row { display: flex; gap: 6px; align-items: stretch; min-width: 0; }

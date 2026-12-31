@@ -8,12 +8,13 @@ import { BulkBar, useSelection } from './BulkBar'
 import { cellText, formatCell, resolveColumns, ruleMatches } from './data'
 import { headingText, sectionsOf } from './heading-core'
 import { PrintCtx } from './page-ctx'
-import { CellEditor, QuickSelect, clickFor, editKind, editTip, isTicked, TouchEditor } from './editing'
+import { CellEditor, KeptCtx, QuickSelect, clickFor, editKind, editTip, isTicked, TouchEditor } from './editing'
 import type { EditApi } from './editing'
 import { Chip, GroupLabel } from './KanbanBlock'
 import { toggled } from './kanban-core'
 import { LINKABLE_TYPES, linksIn } from './link-core'
-import { notify } from './n8n'
+import { notSaved, useSaving } from './saving'
+import { inOldGroup } from './kept-core'
 import { soft } from './select-colors'
 import { oneTap, SAME } from './one-tap'
 import { textHas } from './search-core'
@@ -44,6 +45,8 @@ export function GridBlock({ block, rows, columns, onOpen, editing, onSearch, mat
   // With a finger one tap on a value that can be changed opens a big sheet for it (TouchEditor), and a tap anywhere else on the
   // row opens the record at once. With a mouse nothing of this applies.
   const touch = useTouch()
+  useSaving()   // a value being saved shows as the new one, with a quiet mark
+  const kept = useContext(KeptCtx)   // rows changed a moment ago: they keep their place, grey when they no longer belong here
   // Inline editing: double-click a value (a single click still opens the record, after a short wait so a double-click can
   // win; a dropdown opens with one click), or with one-click editing a click on an editable value edits it and the row's ⤢ button opens the record.
   const keyField = columns.find((x) => x.pk)?.title
@@ -57,13 +60,13 @@ export function GridBlock({ block, rows, columns, onOpen, editing, onSearch, mat
     setTicking((t) => new Set(t).add(cid))
     try { await commit(r, field, v) } finally { setTicking((t) => { const n = new Set(t); n.delete(cid); return n }) }
   }
-  const commit = async (r: NcRecord, field: string, v: unknown) => {
+  const commit = async (r: NcRecord, field: string, v: unknown, again?: boolean): Promise<void> => {
     setEd(undefined)
     try {
-      await editing!.save(r, field, v)
+      await editing!.save(r, field, v, false, again)
       const id = `${String(r[keyField!])}|${field}`
       setFlash(id); window.setTimeout(() => setFlash((f) => (f === id ? undefined : f)), 1200)
-    } catch (e) { notify((e as Error).message, 'error') }
+    } catch (e) { notSaved(cols.find((k) => k.field === field)?.label || field, v, e, () => commit(r, field, v, true)) }
   }
   useEffect(() => () => onSearch?.(''), [onSearch])   // the search box goes (an error took its place): so does what it asked
   const [page, setPage] = useState(0)
@@ -101,8 +104,9 @@ export function GridBlock({ block, rows, columns, onOpen, editing, onSearch, mat
   const groupCol = c.groupBy ? columns.find((x) => x.title === c.groupBy) : undefined
   const sections = useMemo(() => {
     if (!c.groupBy) return undefined
-    return sectionsOf(visible, c.groupBy, groupCol, c.groupFallback, !!(c.groupHeading || c.groupFallback))
-  }, [visible, c.groupBy, groupCol, c.groupFallback, c.groupHeading])
+    const old = inOldGroup(visible, kept, keyField, [c.groupBy, c.groupFallback])
+    return sectionsOf(old.rows, c.groupBy, groupCol, c.groupFallback, !!(c.groupHeading || c.groupFallback)).map((g) => ({ ...g, rows: g.rows.map(old.back) }))
+  }, [visible, c.groupBy, groupCol, c.groupFallback, c.groupHeading, kept, keyField])
   const index = useMemo(() => new Map(visible.map((r, i) => [r, i])), [visible])
 
   // Frozen first column: the small leading columns and the first data column stay put when scrolling sideways. Their left
@@ -207,9 +211,9 @@ export function GridBlock({ block, rows, columns, onOpen, editing, onSearch, mat
     const hits = (c.rules ?? []).filter((x) => x.field && ruleMatches(r, x))
     const rowRule = hits.find((x) => x.wholeRow)
     const base = rowRule?.bg ?? (s.striped && i % 2 ? s.stripeBg || 'rgba(127,127,127,.08)' : s.rowBg)
-    const key = keyField ? r[keyField] : undefined
+    const key = keyField ? r[keyField] : undefined, gone = keyField ? kept.get(String(key)) : undefined
     return (
-      <tr key={keyField ? String(key) : i} className={(s.rowClick === 'none' ? '' : touch ? 'tap-row' : 'clickable') + (bulk && sel.has(key) ? ' picked' : '')} style={{ background: base, color: rowRule?.fg }}
+      <tr key={keyField ? String(key) : i} className={(s.rowClick === 'none' ? '' : touch ? 'tap-row' : 'clickable') + (bulk && sel.has(key) ? ' picked' : '') + (gone?.left ? ' row-left' : '')} style={{ background: base, color: rowRule?.fg }}
         onClick={(e) => {
           if (s.rowClick === 'none') return
           e.stopPropagation()
@@ -228,7 +232,7 @@ export function GridBlock({ block, rows, columns, onOpen, editing, onSearch, mat
         {cols.map((k, n) => {
           const j = lead.length + n
           const cellRule = hits.find((x) => !x.wholeRow && x.field === k.field)
-          const raw = r[k.field]
+          const held = editing?.can(k.field) ? editing.now(r, k.field) : undefined, raw = held ? held.v : r[k.field], wait = held ? ' is-saving' : ''
           const pics = isAttachmentValue(raw)
           const col = columns.find((x) => x.title === k.field)
           // Web links (a URL field, or text/formula/lookup holding only addresses) show as pictures or short link chips, only
@@ -242,14 +246,14 @@ export function GridBlock({ block, rows, columns, onOpen, editing, onSearch, mat
           const kind = canEd ? editKind(col) : undefined, one = canEd && oneClick(k.field)
           const startEd = (e: React.MouseEvent) => { e.stopPropagation(); window.clearTimeout(timer.current); setEd({ key: r[keyField!], field: k.field }) }
           if (touch && canEd && col) {
-            const busy = ticking.has(cid), name = k.label || k.field, cls = 'tv-cell' + (flash === cid ? ' flash' : '') + frozen(j)
+            const busy = ticking.has(cid) || !!held, name = k.label || k.field, cls = 'tv-cell' + (flash === cid ? ' flash' : '') + frozen(j)
             const look = cell({ background: cellRule?.bg, color: cellRule?.fg, fontWeight: k.bold ? 700 : undefined, ...frz(j, cellRule?.bg ?? base) })
             if (kind === 'check') {
               const on = isTicked(raw)
               return (
                 <td key={k.field} className={cls} style={look} onClick={(e) => e.stopPropagation()}>
                   <label className={'tick-tap' + (busy ? ' busy' : '')}>
-                    {busy ? <i className="tg-spin" role="status" aria-label="Saving" /> : <input type="checkbox" checked={on} aria-label={name} onChange={() => { oneTap(undefined, SAME); void tick(r, k.field, cid, !on) }} />}
+                    <input type="checkbox" checked={on} disabled={busy} aria-label={name} onChange={() => { oneTap(undefined, SAME); void tick(r, k.field, cid, !on) }} />{busy && <i className="tg-spin" role="status" aria-label="Saving" />}
                   </label>
                 </td>
               )
@@ -273,7 +277,7 @@ export function GridBlock({ block, rows, columns, onOpen, editing, onSearch, mat
           if (kind === 'check' && !isEd) {
             const on = isTicked(raw)
             return (
-              <td key={k.field} className={'ed-cell ed-check-cell ' + (flash === cid && cid ? 'flash' : '') + frozen(j)} data-ed="check"
+              <td key={k.field} className={'ed-cell ed-check-cell ' + (flash === cid && cid ? 'flash' : '') + wait + frozen(j)} data-ed="check"
                 onClick={(e) => e.stopPropagation()} onDoubleClick={(e) => e.stopPropagation()}
                 style={cell({ textAlign: k.align ?? 'center', background: cellRule?.bg, color: cellRule?.fg, verticalAlign: 'middle', ...frz(j, cellRule?.bg ?? base) })}>
                 <input type="checkbox" checked={on} disabled={ticking.has(cid)} aria-label={k.label || k.field} onChange={() => { oneTap(undefined, SAME); void tick(r, k.field, cid, !on) }} />
@@ -283,18 +287,19 @@ export function GridBlock({ block, rows, columns, onOpen, editing, onSearch, mat
           const shows = pics ? <Thumbs value={raw} size={k.imgSize} />
             : links.length ? <Thumbs items={links} size={k.imgSize} />
             : k.format === 'badge' && text ? <Chip color={col?.colors?.[cellText(raw)]}>{text}</Chip> : text
-          const pick = isEd && kind === 'select'   // a dropdown lies over its cell, so nothing in the table moves
+          const pick = isEd && kind === 'select' && col?.uidt !== 'MultiSelect'   // a dropdown lies over its cell, so nothing in the table moves
           return (
-            <td key={k.field} className={(canEd ? 'ed-cell ' + (one ? 'one ' : '') : '') + (pick ? 'picking ' : isEd ? 'editing ' : '') + (flash === cid && cid ? 'flash' : '') + frozen(j)}
+            <td key={k.field} className={(canEd ? 'ed-cell ' + (one ? 'one ' : '') : '') + (pick ? 'picking ' : isEd ? 'editing ' : '') + (flash === cid && cid ? 'flash' : '') + wait + frozen(j)} aria-busy={!!held || undefined}
               data-ed={isEd && !pick ? undefined : kind}
               title={canEd && !isEd ? editTip(one ? 'single' : 'double') : undefined}
               onClick={one && !isEd ? startEd : undefined}
               onDoubleClick={canEd && !isEd ? startEd : undefined}
               style={cell({ textAlign: k.align, fontWeight: k.bold ? 700 : undefined, background: cellRule?.bg, color: cellRule?.fg, verticalAlign: pics || links.length ? 'middle' : undefined, ...frz(j, cellRule?.bg ?? base) })}>
               {/* `block` is an optional prop CellEditor is gaining (pickers for link and picture fields); passed as a spread so this compiles before and after */}
+              {n === 0 && gone?.left && <small className="left-note">{gone.said}</small>}
               {(!isEd || pick) && shows}
               {!isEd && one && <QuickSelect col={col} value={raw} onPick={(v) => void commit(r, k.field, v)} />}
-              {isEd && col && <CellEditor col={col} value={raw} onCancel={() => setEd(undefined)} onCommit={(v) => commit(r, k.field, v)} {...{ block }} />}
+              {isEd && col && <CellEditor col={col} value={raw} onCancel={() => setEd(undefined)} onCommit={(v) => commit(r, k.field, v)} {...{ block }} row={r} />}
             </td>
           )
         })}
@@ -357,9 +362,9 @@ export function GridBlock({ block, rows, columns, onOpen, editing, onSearch, mat
           <button disabled={pg >= pages - 1} aria-label={touch ? 'Next page' : undefined} onClick={(e) => { e.stopPropagation(); turn(pg + 1) }}>›</button>
         </div>
       )}
-      {touch && ed && edCol && <TouchEditor key={`${String(ed.key)}|${ed.field}`} col={edCol} title={cols.find((x) => x.field === ed.field)?.label} value={edRow[ed.field]} block={block}
+      {touch && ed && edCol && <TouchEditor key={`${String(ed.key)}|${ed.field}`} col={edCol} title={cols.find((x) => x.field === ed.field)?.label} value={editing?.now(edRow, ed.field)?.v ?? edRow[ed.field]} row={edRow} block={block}
         onClose={() => setEd(undefined)} onCommit={(v) => { void tick(edRow, ed.field, `${String(ed.key)}|${ed.field}`, v) }} />}
-      {bulk && <BulkBar block={block} rows={shown} selected={sel.set} keyField={keyField!} onClear={sel.clear} />}
+      {bulk && <BulkBar block={block} rows={kept.size ? shown.filter((r) => !kept.get(String(r[keyField!]))?.left) : shown} selected={sel.set} keyField={keyField!} onClear={sel.clear} />}
     </div>
   )
 }

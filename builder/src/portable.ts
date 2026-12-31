@@ -180,7 +180,7 @@ export function rewriteRefs(layout: AppLayout, rw: Rewriter): AppLayout {
       db(b)
       const c: Obj = isObj(b.config) ? b.config : {}
       each(c.actions, button)
-      if (isObj(c.button)) n8n(c.button)
+      if (isObj(c.button)) button(c.button)
       each(c.calendar?.sources, db)
       each(c.calendar?.sources, (s) => { db(s.linked); each(s.actions, button) })
       each(c.supersum?.figures, db)
@@ -229,7 +229,7 @@ export function collectRefs(layout: AppLayout): ExportRefs {
 // ---------------------------------------- mapping onto another server ----------------------------------------
 /** What the server being imported into has. Connection id '' means its default database. */
 export interface TargetCatalog {
-  connections: { id: string; name: string; kind: ConnKind; type?: string; isDefault?: boolean }[]
+  connections: { id: string; name: string; kind: ConnKind; type?: string; isDefault?: boolean; /** Old ids that Settings says to use it for. */ was?: string[] }[]
   tables: Record<string, { id: string; title: string }[]>     // by connection id ('' = default)
   views: Record<string, { id: string; title: string }[]>      // by `${connection}|${table}`
 }
@@ -238,19 +238,51 @@ export interface Mapping {
   connections: Record<string, string | null>                  // by old connection id
   tables: Record<string, string | null>                       // by `${oldConnection}|${oldTable}`
   views: Record<string, string | null>                        // by `${oldConnection}|${oldTable}|${oldView}`
+  chosen?: Record<string, string>                             // by old connection id: why one with another name and id was picked, in plain words
 }
 const ci = (s?: string) => (s ?? '').trim().toLowerCase()
 const lax = (s?: string) => (s ?? '').toLowerCase().replace(/[^a-z0-9]/g, '')
 
-/** Suggests where each connection, table and view should go: the same id if the target has it, otherwise the same name. */
+/**
+ * The connection here to use when the design's own has another name or id. Table ids are the best evidence: the connection that holds
+ * most of them is the right one whatever its name. Otherwise the default one when it holds some, or the only one of that type.
+ */
+function likelyConnection(c: ExportRefs['connections'][number], refs: ExportRefs, cat: TargetCatalog, found?: string): { id: string; why: string } | undefined {
+  const ids = [...new Set(refs.tables.filter((t) => t.connectionId === c.id).map((t) => t.id))]
+  const holds = (id: string) => { const here = new Set((cat.tables[id] ?? []).map((t) => t.id)); return ids.filter((t) => here.has(t)).length }
+  const all = cat.connections.filter((x) => x.kind === c.kind).map((x) => ({ ...x, n: holds(x.id) }))
+  // one matched by id or name stays, unless it has tables and none of the design's, or is of another type (Postgres for NocoDB)
+  const otherType = !!c.type && all.some((x) => x.id === found && x.type && x.type !== c.type)
+  if (found !== undefined && (!cat.tables[found]?.length || (holds(found) > 0 && !otherType))) return undefined
+  const sameType = <T extends { type?: string }>(l: T[]) => l.filter((x) => c.type && x.type === c.type)
+  const top = Math.max(0, ...all.map((x) => x.n))
+  let best = top * 2 > ids.length ? all.filter((x) => x.n === top) : []
+  // a NocoDB connection and the Postgres behind it can hold the same table ids: the same type first, then the default
+  if (best.length > 1 && sameType(best).length) best = sameType(best)
+  if (best.length > 1) best = best.filter((x) => x.isDefault)
+  const why = (n: number) => `it has ${n === ids.length ? (n === 1 ? 'the table' : `all ${n} tables`) : `${n} of the ${ids.length} tables`} this design uses`
+  if (best.length === 1 && best[0].id !== found) return { id: best[0].id, why: why(top) }
+  if (found !== undefined) return undefined
+  const only = c.type ? sameType(all) : all
+  if (only.length === 1) return { id: only[0].id, why: `it is the only ${c.kind === 'n8n' ? 'n8n' : c.type === 'nocodb' ? 'NocoDB' : c.type === 'postgres' ? 'Postgres' : 'database'} connection here` }
+  const def = all.find((x) => x.isDefault && x.n > 0)
+  return def && { id: def.id, why: why(def.n) }
+}
+
+/** Suggests where each connection, table and view should go: the same id if the target has it, otherwise the same name, otherwise the likely one. */
 export function planMapping(refs: ExportRefs, cat: TargetCatalog, fixed: { connections?: Record<string, string | null> } = {}): Mapping {
-  const m: Mapping = { connections: {}, tables: {}, views: {} }
+  const m: Mapping = { connections: {}, tables: {}, views: {}, chosen: {} }
   for (const c of refs.connections) {
     if (c.id in (fixed.connections ?? {})) { m.connections[c.id] = fixed.connections![c.id]; continue } // chosen by the person
+    const alias = cat.connections.find((x) => x.was?.includes(c.id) && x.kind === c.kind)
+    if (alias && !cat.connections.some((x) => x.id === c.id)) { m.connections[c.id] = alias.id; continue } // chosen in Settings
     const same = cat.connections.find((x) => x.id === c.id && x.kind === c.kind)
     const named = cat.connections.filter((x) => x.kind === c.kind && c.name && ci(x.name) === ci(c.name))
     // the same id is only trusted when the name does not say otherwise
-    m.connections[c.id] = same && (!c.name || ci(same.name) === ci(c.name) || named.length === 0) ? same.id : named.length === 1 ? named[0].id : null
+    const found = same && (!c.name || ci(same.name) === ci(c.name) || named.length === 0) ? same.id : named.length === 1 ? named[0].id : undefined
+    const likely = likelyConnection(c, refs, cat, found)
+    m.connections[c.id] = likely?.id ?? found ?? null
+    if (likely) m.chosen![c.id] = likely.why
   }
   const target = (oldConn: string | undefined): string | null => (oldConn === undefined ? '' : m.connections[oldConn] ?? null)
   const pick = <T extends { id: string; title: string }>(list: T[] | undefined, id: string, title?: string): string | null => {
@@ -284,6 +316,22 @@ export function applyMapping(layout: AppLayout, m: Mapping): Applied {
   })
   const nulls = (r: Record<string, string | null>) => Object.values(r).filter((x) => x === null).length
   return { layout: out, unmatched: { connections: nulls(m.connections), tables: nulls(m.tables) }, droppedViews: nulls(m.views) }
+}
+
+/** How much of a design will not work with this mapping: the elements that use a connection or table with no match (a portal page counts as one). */
+export function brokenBy(layout: AppLayout, m: Mapping): { elements: number; pages: number; connections: Record<string, number> } {
+  const out = { elements: 0, pages: 0, connections: {} as Record<string, number> }
+  for (const p of layout.pages ?? []) {
+    const before = out.elements
+    for (const part of [...(p.portal ? [{ portal: p.portal, blocks: [] }] : []), ...(p.blocks ?? []).map((b) => ({ blocks: [b] }))]) {
+      const r = collectRefs({ version: 1, name: '', pages: [{ id: p.id, name: '', ...part }] })
+      const lost = r.connections.filter((c) => (m.connections[c.id] ?? null) === null)
+      for (const c of lost) out.connections[c.id] = (out.connections[c.id] ?? 0) + 1
+      if (lost.length || r.tables.some((t) => (m.tables[`${t.connectionId ?? ''}|${t.id}`] ?? null) === null)) out.elements++
+    }
+    if (out.elements > before) out.pages++
+  }
+  return out
 }
 
 // ---------------------------------------- the export file ----------------------------------------

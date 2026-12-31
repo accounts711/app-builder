@@ -8,16 +8,20 @@ export const WHERE_OPS = ['eq', 'neq', 'not', 'gt', 'ge', 'gte', 'lt', 'le', 'lt
 export const DATE_SUBS = ['today', 'tomorrow', 'yesterday', 'oneWeekAgo', 'oneWeekFromNow', 'oneMonthAgo', 'oneMonthFromNow', 'daysAgo', 'daysFromNow', 'exactDate']
 const SUB_OPS = ['eq', 'neq', 'not', 'gt', 'ge', 'gte', 'lt', 'le', 'lte']
 
+const WORDS = ['blank', 'notblank', 'null', 'notnull', 'empty', 'notempty', 'checked', 'notchecked']
+
 export class WhereError extends Error {}
 
-export function parseWhere(src) {
+/** `noco`: read exactly as NocoDB does. Its words may stand alone, (Field,blank); a space that it does not take is an error; and conditions side by side come back as they
+ * stand ('row', with what joins each to the one before), as ~and then goes before ~or, like in SQL. */
+export function parseWhere(src, noco) {
   const s = String(src ?? '').trim()
   let i = 0
   const fail = (m) => { throw new WhereError(`${m} (at character ${i + 1})`) }
-  const ws = () => { while (i < s.length && /\s/.test(s[i])) i++ }
+  const ws = () => { while (!noco && i < s.length && /\s/.test(s[i])) i++ }
 
   function expr() {
-    const kids = [term()]
+    const kids = [term()], joins = []
     let op
     for (;;) {
       ws()
@@ -27,11 +31,13 @@ export function parseWhere(src) {
       const side = s[i] === '(' && (prev.t === 'and' || prev.t === 'or' || (prev.t === 'not' && prev.kid.t !== 'cond'))   // only after a real group
       const m = side ? 'and' : s.startsWith('~and', i) ? 'and' : s.startsWith('~or', i) ? 'or' : undefined
       if (!m) break
-      if (op && op !== m) fail('Use brackets when mixing ~and and ~or, like ((A)~or(B))~and(C)')
+      if (op && op !== m && !noco) fail('Use brackets when mixing ~and and ~or, like ((A)~or(B))~and(C)')
       op = m
       if (!side) i += m === 'and' ? 4 : 3
+      joins.push(s.startsWith('~not', i) ? 'and' : m) // (NocoDB reads ~or~not as ~and~not)
       kids.push(term())
     }
+    if (noco && kids.length > 1) return { t: 'row', kids, joins }
     return kids.length === 1 ? kids[0] : { t: op, kids }
   }
 
@@ -60,10 +66,17 @@ export function parseWhere(src) {
     const body = s.slice(i, j)
     const a = body.indexOf(','), b = body.indexOf(',', a + 1)
     if (a < 0) fail('A condition needs three parts: (Field,operator,value)')
+    if (noco && (/\n/.test(body) || /^\s|\s$/.test(body.slice(0, a)))) fail('NocoDB does not read this')
     const field = body.slice(0, a).trim()
-    const op = (b < 0 ? body.slice(a + 1) : body.slice(a + 1, b)).trim()
+    const op = noco ? (b < 0 ? body.slice(a + 1) : body.slice(a + 1, b)) : (b < 0 ? body.slice(a + 1) : body.slice(a + 1, b)).trim()
     let value = b < 0 ? '' : body.slice(b + 1)   // kept as written (the browser copy drops spaces after the comma in typed code)
     if (!field) fail('A condition is missing its field name')
+    if (noco && (WORDS.includes(op) || op === 'isWithin' || b < 0)) {
+      if (!WORDS.includes(op) && op !== 'isWithin' && !WHERE_OPS.includes(op)) fail(`Unknown operator "${op}"`)
+      const w = op === 'isWithin' && value.match(/^(\w*)(?:,([\s\S]*))?$/)
+      i = j + 1
+      return w ? { t: 'cond', field, op, value: w[2] ?? '', sub: w[1] || undefined } : { t: 'cond', field, op, value, bare: b < 0 }
+    }
     if (!WHERE_OPS.includes(op)) fail(`Unknown operator "${op}". Use one of: ${WHERE_OPS.join(', ')}`)
     if (b < 0 && op !== 'eq' && op !== 'neq') fail(`"${field},${op}" needs a value: (${field},${op},value)`)
     let sub
@@ -74,6 +87,7 @@ export function parseWhere(src) {
   }
 
   if (!s) fail('The filter is empty')
+  if (noco && /\)\)~(and|or)(\(\(|~not)|\(~not/.test(s)) fail('NocoDB does not read groups joined like this') // (it takes them side by side: ((A)~or(B))((C)~or(D)))
   const node = expr()
   ws()
   if (i < s.length) fail('Unexpected text after the filter')

@@ -6,7 +6,7 @@ import { join, dirname } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import {
   LAYOUT_VERSION, migrateLayout, stampVersion, stripDangerousKeys, collectRefs, rewriteRefs, planMapping, applyMapping,
-  makeExport, parseImport, exportFileName, describeLayout, EXPORT_FORMAT, EXPORT_VERSION,
+  makeExport, parseImport, exportFileName, describeLayout, brokenBy, EXPORT_FORMAT, EXPORT_VERSION,
 } from '../src/portable.ts'
 
 const here = dirname(fileURLToPath(import.meta.url))
@@ -153,6 +153,7 @@ const catalog = {
   tables: { '': [{ id: 'T9', title: 'Classes' }], 'db-new': [{ id: 'T1', title: 'Orders' }, { id: 'T2', title: 'Classes' }] },
   views: { 'db-new|T1': [{ id: 'V1', title: 'Open orders' }, { id: 'V2', title: 'All' }] },
 }
+const twoDbs = { ...catalog, connections: [...catalog.connections, { id: 'db-two', name: 'Second DB', kind: 'database', type: 'nocodb' }] }   // nothing to choose between them by
 const refs = {
   connections: [{ id: 'conn-db', kind: 'database', name: 'Studio DB' }, { id: 'conn-n8n', kind: 'n8n', name: 'studio n8n' }],
   tables: [{ connectionId: 'conn-db', id: 'tbl-orders', title: 'orders' }, { id: 'tbl-classes', title: 'Classes' }],
@@ -164,7 +165,7 @@ test('mapping onto another server matches by name when ids differ, and says what
   assert.deepEqual(m.connections, { 'conn-db': 'db-new', 'conn-n8n': 'n8n-new' })
   assert.deepEqual(m.tables, { 'conn-db|tbl-orders': 'T1', '|tbl-classes': 'T9' })
   assert.deepEqual(m.views, { 'conn-db|tbl-orders|vw-open': 'V1' })
-  const missing = planMapping({ ...refs, connections: [{ id: 'conn-db', kind: 'database', name: 'Unknown DB' }, refs.connections[1]] }, catalog)
+  const missing = planMapping({ ...refs, connections: [{ id: 'conn-db', kind: 'database', name: 'Unknown DB' }, refs.connections[1]] }, twoDbs)
   assert.equal(missing.connections['conn-db'], null)
   assert.equal(missing.tables['conn-db|tbl-orders'], null, 'tables of an unmatched connection cannot be matched')
   assert.equal(missing.views['conn-db|tbl-orders|vw-open'], null)
@@ -191,7 +192,7 @@ test('applying a mapping rewrites the design; unmatched ids stay as they were; u
   assert.equal(s2.connectionId, undefined); assert.equal(s2.tableId, 'T9')
   assert.deepEqual(a.unmatched, { connections: 0, tables: 0 }); assert.equal(a.droppedViews, 0)
 
-  const m = planMapping({ ...refs, connections: [{ id: 'conn-db', kind: 'database', name: 'Nope' }, refs.connections[1]] }, catalog)
+  const m = planMapping({ ...refs, connections: [{ id: 'conn-db', kind: 'database', name: 'Nope' }, refs.connections[1]] }, twoDbs)
   const b = applyMapping(l, m)
   assert.equal(b.layout.pages[0].blocks[0].connectionId, 'conn-db', 'kept, not lost')
   assert.equal(b.layout.pages[0].blocks[0].tableId, 'tbl-orders')
@@ -324,4 +325,118 @@ test('charts over time: their tables and the shared field map are listed, remapp
   assert.doesNotThrow(() => rewriteRefs({ ...layout, fieldMap: 7 }, { table: (_c, id) => id }))
   const opened = migrateLayout(clone(layout)).layout
   assert.deepEqual(opened.pages[0].blocks[0], tc); assert.deepEqual(opened.fieldMap, fieldMap)
+})
+
+// ---------- a connection with another name and id ----------
+const nc = (id, name, more = {}) => ({ id, name, kind: 'database', type: 'nocodb', ...more })
+const ids = (...l) => l.map((id) => ({ id, title: `Table ${id}` }))
+const using = (conn, ...tables) => ({ connections: [conn], tables: tables.map((id) => ({ connectionId: conn.id, id, title: `Table ${id}` })), views: [] })
+const old = nc('old', 'Studio data')
+
+test('a connection with another name: the one holding most of the design’s table ids is chosen, and says why', () => {
+  const cat = { connections: [nc('a', 'First', { isDefault: true }), nc('b', 'Second'), nc('c', 'Third')], tables: { '': ids('x'), a: ids('x'), b: ids('t1', 't2', 'x'), c: ids('t3') }, views: {} }
+  const m = planMapping(using(old, 't1', 't2', 't3'), cat)
+  assert.equal(m.connections.old, 'b'); assert.match(m.chosen.old, /2 of the 3 tables/)
+  assert.deepEqual(m.tables, { 'old|t1': 't1', 'old|t2': 't2', 'old|t3': null })
+  // the same name or id on a connection that holds none of them does not win from it
+  assert.equal(planMapping(using(old, 't1', 't2'), { ...cat, connections: [...cat.connections, nc('d', 'Studio data')], tables: { ...cat.tables, d: ids('y') } }).connections.old, 'b')
+  assert.equal(planMapping(using(old, 't1', 't2'), { ...cat, connections: [...cat.connections, nc('old', 'Studio data')], tables: { ...cat.tables, old: ids('y') } }).connections.old, 'b')
+  // but one that could not list its tables, or holds some, stays
+  for (const own of [[], ids('t1')]) assert.equal(planMapping(using(old, 't1', 't2'), { ...cat, connections: [...cat.connections, nc('d', 'Studio data')], tables: { ...cat.tables, d: own } }).connections.old, 'd')
+  // what the person chose always counts
+  const own = planMapping(using(old, 't1', 't2'), cat, { connections: { old: null } })
+  assert.equal(own.connections.old, null); assert.deepEqual(own.chosen, {})
+})
+
+test('a NocoDB connection and the Postgres behind it hold the same table ids: the same type is chosen', () => {
+  const pg = { id: 'pg', name: 'Behind it', kind: 'database', type: 'postgres', isDefault: true }
+  const cat = { connections: [pg, nc('n', 'Live')], tables: { '': ids('t1'), pg: ids('t1'), n: ids('t1') }, views: {} }
+  assert.equal(planMapping(using(old, 't1'), cat).connections.old, 'n')
+  assert.equal(planMapping(using({ ...old, type: 'postgres' }, 't1'), cat).connections.old, 'pg')
+  assert.equal(planMapping(using(old, 't1'), { ...cat, connections: [{ ...pg, name: 'Studio data' }, nc('n', 'Live')] }).connections.old, 'n', 'also when the Postgres one has the name')
+  assert.equal(planMapping(using({ ...old, type: undefined }, 't1'), cat).connections.old, 'pg', 'type not known: the default')
+})
+
+test('no table ids to go by: the only connection of that type is chosen; between several nothing is guessed', () => {
+  const n8n = { id: 'w', kind: 'n8n', name: 'Flows', type: 'n8n' }, here = (id) => ({ id, name: id, kind: 'n8n', type: 'n8n' })
+  const one = planMapping({ connections: [old, n8n], tables: [], views: [] }, { connections: [nc('a', 'Any'), { ...nc('p', 'Pg'), type: 'postgres' }, here('w1')], tables: {}, views: {} })
+  assert.deepEqual(one.connections, { old: 'a', w: 'w1' }); assert.match(one.chosen.w, /only n8n connection/)
+  const many = planMapping({ connections: [old, n8n], tables: [], views: [] }, { connections: [nc('a', 'Any'), nc('b', 'Other'), here('w1'), here('w2')], tables: {}, views: {} })
+  assert.deepEqual(many.connections, { old: null, w: null })
+  // less than half of the tables, but in the default one
+  const def = planMapping(using(old, 't1', 't2', 't3'), { connections: [nc('a', 'Any', { isDefault: true }), nc('b', 'Other')], tables: { a: ids('t1'), b: ids('z') }, views: {} })
+  assert.equal(def.connections.old, 'a')
+})
+
+test('what will not work is counted per element, page and connection before importing', () => {
+  const l = fixture('layout-v1-modern.json')
+  assert.deepEqual(brokenBy(l, planMapping(refs, catalog)), { elements: 0, pages: 0, connections: {} })
+  const m = planMapping({ ...refs, connections: [{ id: 'conn-db', kind: 'database', name: 'Nope' }, { id: 'conn-n8n', kind: 'n8n', name: 'Nope' }] }, twoDbs)
+  // the grid, the button, the calendar, the super sum and the portal page
+  assert.deepEqual(brokenBy(l, m), { elements: 5, pages: 4, connections: { 'conn-db': 3, 'conn-n8n': 3 } })
+  const table = planMapping(refs, catalog); table.tables['|tbl-classes'] = null
+  assert.deepEqual(brokenBy(l, table), { elements: 2, pages: 2, connections: {} })
+})
+
+// ---------- no place forgotten ----------
+/**
+ * A layout with every connection, table and view id that types.ts allows, made from the types themselves: a setting added there is
+ * in it by itself. If this test fails, rewriteRefs (portable.ts) does not reach the new setting yet, so importing would leave old ids in it.
+ */
+function layoutWithEveryRef() {
+  const types = new Map()
+  const src = (name) => readFileSync(join(here, '..', 'src', name), 'utf8').replace(/\/\*[\s\S]*?\*\//g, ' ').replace(/\/\/.*$/gm, '')
+  const main = src('types.ts')
+  for (const text of [main, ...[...main.matchAll(/^import type .* from '\.\/([\w-]+)'/gm)].map((m) => src(`${m[1]}.ts`))]) {
+    for (const m of text.matchAll(/export (?:interface (\w+)(?: extends (\w+))?\s*(?=\{)|type (\w+) = )/g)) {
+      const at = m.index + m[0].length
+      if (m[1]) types.set(m[1], (m[2] ? `${m[2]} & ` : '') + text.slice(at, closing(text, at) + 1))
+      else types.set(m[3], /^[\s\S]*?(?=\n[^\s}]|$(?![\s\S]))/.exec(text.slice(at))[0])
+    }
+  }
+  function closing(t, i) { for (let d = 0; i < t.length; i++) { if ('{[('.includes(t[i])) d++; else if ('}])'.includes(t[i]) && --d === 0) return i } throw new Error('types.ts could not be read') }
+  function split(t, sep) {   // at the separator, outside brackets
+    const out = []; let from = 0
+    for (let i = 0; i < t.length; i++) {
+      if ('{[('.includes(t[i])) { i = closing(t, i); continue }
+      sep.lastIndex = i; const m = sep.exec(t); if (m) { out.push(t.slice(from, i)); from = i + m[0].length; i = from - 1 }
+    }
+    return [...out, t.slice(from)].map((x) => x.trim()).filter(Boolean)
+  }
+  const made = []
+  const sample = (type, path, within) => {
+    const t = type.trim(), key = path.split('.').at(-1)
+    if (/(connection|table|view)Id$/i.test(key) && key !== 'recordViewId') { made.push(path); return `old:${path}` }   // recordViewId: a layout inside the app itself
+    if (key === 'kind' && t.includes("'related'")) return 'related'
+    const parts = split(t, /[|&]/y)
+    if (parts.length > 1) { const all = parts.map((x) => sample(x, path, within)).filter((x) => x !== undefined); return all.every((x) => !Array.isArray(x) && typeof x === 'object') && all.length ? Object.assign({}, ...all) : all[0] }
+    if (t.endsWith('[]')) { const one = sample(t.slice(0, -2), path, within); return one === undefined ? undefined : [one] }
+    if (t.startsWith('(')) return sample(t.slice(1, -1), path, within)
+    const rec = /^(?:Record<[^,]+,|Array<|Partial<)([\s\S]+)>$/.exec(t)
+    if (rec) { const one = sample(rec[1], path, within); return one === undefined ? undefined : t.startsWith('R') ? { some: one } : t.startsWith('A') ? [one] : one }
+    if (t.startsWith('{')) {
+      const o = {}
+      for (const f of split(t.slice(1, -1), /[;\n]/y)) { const m = /^(\w+)\??:\s*([\s\S]+)$/.exec(f); const v = m && sample(m[2], `${path}.${m[1]}`, within); if (v !== undefined && v !== null) o[m[1]] = v }
+      return Object.keys(o).length ? o : undefined
+    }
+    return types.has(t) && !within.includes(t) ? sample(types.get(t), path, [...within, t]) : undefined
+  }
+  return { layout: sample('AppLayout', 'app', []), made }
+}
+
+test('importing reaches every place of a design that can hold a connection, table or view id', () => {
+  const { layout, made } = layoutWithEveryRef()
+  // the test itself still reads the types: one of each sort of place
+  for (const p of ['pages.blocks.viewId', 'pages.portal.connectionId', 'pages.blocks.config.button.connectionId', 'pages.blocks.config.actions.copy.days.tableId', 'pages.blocks.config.calendar.sources.linked.tableId',
+    'pages.blocks.config.calendar.heat.viewId', 'pages.blocks.config.supersum.figures.tableId', 'pages.blocks.config.summary.figures.tableId', 'pages.blocks.config.alert.figures.tableId', 'pages.blocks.config.timechart.sources.tableId',
+    'pages.blocks.config.review.sources.record.items.related.paths.tableId', 'pages.blocks.config.times.blocked.tableId', 'pages.blocks.config.times.webhookConnectionId', 'pages.blocks.config.drill.viewId',
+    'pages.blocks.config.related.action.alsoUpdate.tableId', 'popupViews.actions.connectionId', 'popupViews.layout.items.related.second.alsoUpdate.tableId', 'fieldMap.tables.tableId']) assert.ok(made.includes(`app.${p}`), `not in the made-up design: ${p}`)
+  const move = (id) => id.replace(/^old:/, 'new:')
+  const out = rewriteRefs(layout, { connection: move, table: (_c, id) => move(id), view: (_c, _t, id) => move(id) })
+  const left = []
+  const walk = (v) => { if (typeof v === 'string') { if (v.startsWith('old:')) left.push(v.slice(4)) } else if (v && typeof v === 'object') Object.values(v).forEach(walk) }
+  walk(out)
+  assert.deepEqual(left, [], 'rewriteRefs in portable.ts leaves these ids of the old server')
+  const seen = collectRefs(layout), all = [...seen.connections, ...seen.tables, ...seen.views].map((x) => x.id.slice(4))
+  assert.deepEqual([...new Set(all)].sort(), [...new Set(made)].sort(), 'and all are in the export file')
 })

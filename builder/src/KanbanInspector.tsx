@@ -1,3 +1,5 @@
+import { SetValues } from './Actions'
+import { stampFields } from './action-core'
 import { allLanes, moveItem, setHidden } from './kanban-core'
 import { soft } from './select-colors'
 import { HeadingSettings } from './ListInspector'
@@ -23,6 +25,7 @@ export function KanbanInspector({ block, columns, onChange }: { block: Block; co
   const hidden = c.hiddenLanes ?? []
   // Dragging a card writes the group-by field, so that field must be editable in this block (the server checks the same rules).
   const dragReady = !!c.editable && col?.uidt === 'SingleSelect' && (c.editFields ? c.editFields.includes(c.groupBy ?? '') : !(c.columns ?? []).some((k) => k.field === c.groupBy && k.readOnly))
+  const stamps = c.groupBy ? stampFields(c.actions, c.groupBy).filter((s) => !c.moveSet?.some((m) => m.field === s.field) && columns.some((x) => x.title === s.field)) : []
 
   return (
     <details className="sect" open>
@@ -57,6 +60,13 @@ export function KanbanInspector({ block, columns, onChange }: { block: Block; co
           </>
         )}
         <BulkTick c={c} setC={setC} what="cards" />
+        {c.groupBy && (dragReady || !!c.moveSet?.length) && (
+          <fieldset className="fm-fields"><legend>Also set when a card is moved</legend>
+            <SetValues a={{ id: 'move', label: '', webhook: '', set: c.moveSet }} cols={columns.filter((x) => x.title !== c.groupBy || !!c.moveSet?.some((s) => s.field === x.title))} block={block} upd={(p) => setC({ moveSet: p.set?.length ? p.set : undefined })}
+              intro="For example the date of the change. Only for cards moved to another column, by dragging or with “Move to…”." />
+            {stamps.map((s) => <button key={s.field} type="button" onClick={() => setC({ moveSet: [...(c.moveSet ?? []), s] })}>Set “{s.field}” to {s.value === 'now' ? 'now' : 'today'}, as the buttons here do</button>)}
+          </fieldset>
+        )}
         <small>
           Drag and drop between columns needs Editing turned on with “{c.groupBy || 'the group-by field'}” ticked as an editable field.
           {c.groupBy ? (dragReady ? ' It is: people who may edit can drag cards.' : ' Right now cards cannot be dragged.') : ''}

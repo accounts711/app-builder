@@ -2,17 +2,17 @@
 // (No relative runtime imports: the tests run this file straight from the TypeScript source.)
 import type { FormConfig, FormField } from './types'
 
-interface Col { title: string; uidt: string; pk?: boolean; options?: string[]; linkTo?: string }
+interface Col { title: string; uidt: string; pk?: boolean; system?: boolean; options?: string[]; linkTo?: string }
 
 /** Link fields: NocoDB calls them LinkToAnotherRecord (older) or Links. (Same rule as isLinkType in types.ts, repeated here so this file stays import free.) */
 const isLink = (uidt: string) => uidt === 'LinkToAnotherRecord' || uidt === 'Links'
 
 /** Column types a form can fill in. The server accepts exactly the same ones. */
-export const FORM_TYPES = new Set(['SingleLineText', 'LongText', 'Email', 'URL', 'PhoneNumber', 'Number', 'Decimal', 'Currency', 'Percent', 'Rating', 'Year', 'Checkbox', 'Date', 'DateTime', 'Time', 'SingleSelect', 'Attachment', 'LinkToAnotherRecord', 'Links'])
+export const FORM_TYPES = new Set(['SingleLineText', 'LongText', 'Email', 'URL', 'PhoneNumber', 'Number', 'Decimal', 'Currency', 'Percent', 'Rating', 'Year', 'Checkbox', 'Date', 'DateTime', 'Time', 'SingleSelect', 'MultiSelect', 'Attachment', 'LinkToAnotherRecord', 'Links'])
 const NUMBERS = new Set(['Number', 'Decimal', 'Currency', 'Percent', 'Rating', 'Year'])
 const INTEGERS = new Set(['Number', 'Rating', 'Year'])
 
-export const isFormColumn = (c: Col) => !c.pk && FORM_TYPES.has(c.uidt)
+export const isFormColumn = (c: Col) => !c.pk && !c.system && FORM_TYPES.has(c.uidt)
 
 /**
  * What a form holds for one field while it is being filled in: text for most fields, true/false for a tick box, the files chosen
@@ -25,7 +25,7 @@ export interface FormFile { name: string; size?: number; type?: string }
 export interface UploadRef { upload: string }
 export type SentValue = string | boolean | UploadRef
 
-export type Widget = 'text' | 'email' | 'url' | 'tel' | 'longtext' | 'number' | 'checkbox' | 'date' | 'datetime' | 'time' | 'select' | 'files' | 'link'
+export type Widget = 'text' | 'email' | 'url' | 'tel' | 'longtext' | 'number' | 'checkbox' | 'date' | 'datetime' | 'time' | 'select' | 'multi' | 'files' | 'link'
 export function widgetOf(c: Col): Widget {
   switch (c.uidt) {
     case 'LongText': return 'longtext'
@@ -37,6 +37,7 @@ export function widgetOf(c: Col): Widget {
     case 'DateTime': return 'datetime'
     case 'Time': return 'time'
     case 'SingleSelect': return 'select'
+    case 'MultiSelect': return 'multi'   // held and sent as "A,B"
     case 'Attachment': return 'files'
     default: return isLink(c.uidt) ? 'link' : NUMBERS.has(c.uidt) ? 'number' : 'text'
   }
@@ -110,7 +111,7 @@ export function initialValues(form: FormConfig | undefined, cols: Col[], now: Da
   for (const f of form?.fields ?? []) {
     if (f.hidden) continue
     const col = cols.find((c) => c.title === f.field)
-    if (!col) continue
+    if (!col || !isFormColumn(col)) continue
     const d = (f.default ?? '').trim()
     if (col.uidt === 'Checkbox') out[f.field] = /^(true|1|yes|y|checked|on)$/i.test(d)
     else if (col.uidt === 'Date') out[f.field] = /^(today|now)$/i.test(d) ? todayISO(now) : d
@@ -130,7 +131,7 @@ export function validate(form: FormConfig | undefined, cols: Col[], values: Reco
   for (const f of form?.fields ?? []) {
     if (f.hidden) continue
     const col = cols.find((c) => c.title === f.field)
-    if (!col) continue
+    if (!col || !isFormColumn(col)) continue   // (see skippedFields)
     const v = values[f.field]
     const name = labelOf(f)
     if (col.uidt === 'Checkbox') { if (f.required && v !== true) errs[f.field] = `${name} must be ticked.`; continue }
@@ -150,6 +151,8 @@ export function validate(form: FormConfig | undefined, cols: Col[], values: Reco
       if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(s)) errs[f.field] = `${name} must be an email address.`
     } else if (col.uidt === 'SingleSelect' && col.options?.length && !col.options.includes(s)) {
       errs[f.field] = `${name}: choose one of the options.`
+    } else if (col.uidt === 'MultiSelect' && col.options?.length && s.split(',').some((x) => !col.options!.includes(x.trim()))) {
+      errs[f.field] = `${name}: choose from the options.`
     } else if (isLink(col.uidt) && !/^[\w-]{1,64}$/.test(s)) {
       errs[f.field] = `${name}: choose a record from the list.`
     }
@@ -172,7 +175,7 @@ export function valuesToSend(form: FormConfig | undefined, cols: Col[], values: 
   for (const f of form?.fields ?? []) {
     if (f.hidden) continue
     const col = cols.find((c) => c.title === f.field)
-    if (!col) continue
+    if (!col || !isFormColumn(col)) continue
     const v = values[f.field]
     if (col.uidt === 'Checkbox') out[f.field] = v === true
     else if (col.uidt === 'Attachment') { if (uploads[f.field]) out[f.field] = { upload: uploads[f.field] } }
@@ -186,3 +189,14 @@ export function valuesToSend(form: FormConfig | undefined, cols: Col[], values: 
 /** Fields of the form whose column no longer exists (shown as a warning to whoever builds it). */
 export const missingFields = (form: FormConfig | undefined, cols: Col[]) =>
   (form?.fields ?? []).filter((f) => !cols.some((c) => c.title === f.field)).map((f) => f.field)
+
+/**
+ * Fields of the form that cannot work: gone from the table, or of a kind a form cannot fill in (people, formulas). They are left out
+ * when a record is added. `stops`: the form cannot do without it (required, or it has a fixed value), so nothing can be added until
+ * an admin changes the form. The server decides the same way.
+ */
+export const skippedFields = (form: FormConfig | undefined, cols: Col[]): { field: string; label: string; why: 'gone' | 'kind'; stops: boolean }[] =>
+  (cols.length ? form?.fields ?? [] : []).flatMap((f) => {
+    const col = cols.find((c) => c.title === f.field)
+    return col && isFormColumn(col) ? [] : [{ field: f.field, label: labelOf(f), why: col ? 'kind' as const : 'gone' as const, stops: !!f.required || (!!f.hidden && !!f.default?.trim()) }]
+  })

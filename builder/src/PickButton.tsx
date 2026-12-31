@@ -8,7 +8,9 @@ import { cellText } from './data'
 import { askConfirm } from './dialogs'
 import { Dropdown } from './Dropdown'
 import { ActionCtx, EditCtx } from './editing'
-import { notify, runAction } from './n8n'
+import { nextStep, notify } from './n8n'
+import { pressDone, recordId, STRAY, strayPress } from './one-tap'
+import { notSaved } from './saving'
 import { btnStyle, shapeCls } from './button-look'
 import { getColumns } from './nocodb'
 import { usePromptForm } from './PromptForm'
@@ -23,7 +25,7 @@ function useSaving(button: ActionButton, block: Block, row: NcRecord) {
   const ctx = useContext(EditCtx), scope = useContext(ActionCtx)
   const [cols, setCols] = useState<ColumnMeta[]>([]), [busy, setBusy] = useState(false), lock = useRef(false)
   useEffect(() => { let on = true; getColumns(block.tableId ?? '', block.connectionId).then((c) => on && setCols(c), () => {}); return () => { on = false } }, [block.tableId, block.connectionId])
-  const save = async (answers: Record<string, string>, said: string) => {
+  const save = async (answers: Record<string, string>, said: string): Promise<boolean> => {
     setBusy(true)
     try {
       const pk = cols.find((c) => c.pk)?.title
@@ -31,13 +33,13 @@ function useSaving(button: ActionButton, block: Block, row: NcRecord) {
       const key = row[pk]
       const res = await runRecordAction(ctx.appId!, scope.blockId!, button, key, block.tableId, scope.sourceId ? { id: scope.sourceId } : undefined, answers, seenOf(button, row))
         // somebody else was quicker: nothing was saved, and the record is shown as it is now
-        .catch((e: Error & { row?: NcRecord }) => { if (e.row) scope.applyRow?.(key, e.row); throw e })
-      scope.applyRow?.(key, res.row)
+        .catch((e: Error & { row?: NcRecord }) => { if (e.row) { scope.applyRow?.(key, e.row, 'Changed by someone else'); throw e } notSaved(said, undefined, e, () => save(answers, said)) })
+      if (!res) return false
+      scope.applyRow?.(key, res.row, said)
+      pressDone(recordId(block.tableId, key))
       if (res.changed) saved(`Saved: ${said}.`, res.undo, (r) => scope.applyRow?.(key, r))
-      if (button.webhook && res.changed) {
-        // the record is saved either way; a failed workflow is reported, not rolled back
-        try { notify(await runAction(button, block, res.row)) } catch (e) { notify(`Saved, but the workflow did not run: ${String((e as Error).message)}`, 'error') }
-      }
+      if (button.webhook && res.changed) await nextStep(button, block, res.row, true)   // (the record is saved either way; it says so when this does not work)
+      return true
     } finally { setBusy(false) }
   }
   return { cols, busy, lock, save }
@@ -49,6 +51,7 @@ export function PickButton({ button, block, row, disabled }: { button: ActionBut
   const ctx = useContext(EditCtx), scope = useContext(ActionCtx), { cols, busy, lock, save } = useSaving(button, block, row)
   const form = usePromptForm({ appId: ctx.appId, block: { ...block, id: scope.blockId ?? block.id }, sourceId: scope.sourceId })
   const prompts = promptsOf(button), first = prompts[0], now = cellText(row[first.field]).trim(), col = cols.find((c) => c.title === first.field)
+  const [going, setGoing] = useState<string>()   // the choice being saved: shown at once
   const same = (a: string) => a.trim().toLowerCase() === now.toLowerCase()
   const own = offered(first), here = own.find((o) => same(o.value)), choices = (own.length ? offered(first, { value: row[first.field] }) : (col?.options ?? []).map((value) => ({ value, label: undefined }))).filter((o) => !same(o.value))
   const paint = soft(here?.color ?? col?.colors?.[now], true), shown = here?.label || now || 'Choose…'
@@ -68,14 +71,16 @@ export function PickButton({ button, block, row, disabled }: { button: ActionBut
         if (!answers || !Object.keys(answers).length) return
       } else for (const q of promptConfirms(prompts, answers)) if (!(await askConfirm(q, { title: button.label, ok: 'Yes, change it' }))) return
       const to = answers[first.field] ?? value
-      await save(answers, own.find((o) => o.value === to)?.label || to)
-    } catch (e) { notify(String((e as Error).message), 'error') } finally { lock.current = false }
+      const said = own.find((o) => o.value === to)?.label || to
+      setGoing(said)
+      await save(answers, said)
+    } catch (e) { notify(String((e as Error).message), 'error') } finally { setGoing(undefined); lock.current = false }
   }
   return (
-    <span className="pick-wrap" onClick={(e) => e.stopPropagation()} onDoubleClick={(e) => e.stopPropagation()}>
+    <span className={'pick-wrap' + (busy ? ' is-saving' : '')} aria-busy={busy || undefined} onClick={(e) => e.stopPropagation()} onDoubleClick={(e) => e.stopPropagation()}>
       <Dropdown className="pick" style={look} value="" label={button.label || first.label || first.field} disabled={disabled || busy || !fits || !cols.length}
         title={fits ? undefined : `Only works when ${conditionText(rulesOf(button))}`} onPick={(v) => void choose(v)}
-        options={[{ value: '', label: busy ? 'Saving…' : shown, color: dot(here?.color ?? col?.colors?.[now]) }, ...choices.map((o) => ({ value: o.value, label: o.label || o.value, color: dot(own.find((x) => x.value === o.value)?.color ?? col?.colors?.[o.value]) }))]} />
+        options={[{ value: '', label: busy ? going ?? 'Saving…' : shown, color: dot(here?.color ?? col?.colors?.[now]) }, ...choices.map((o) => ({ value: o.value, label: o.label || o.value, color: dot(own.find((x) => x.value === o.value)?.color ?? col?.colors?.[o.value]) }))]} />
       {form.window}
     </span>
   )
@@ -102,15 +107,15 @@ export function InlineButton({ button, block, row, disabled, window: otherwise }
   // the button's own values count too: "In Storage" is what makes the box needed
   const after: NcRecord = { ...row, ...Object.fromEntries((button.set ?? []).map((x) => [x.field, x.value])) }, get = (f: string) => (f in answers ? answers[f] : after[f])
   const wrong = Object.values(promptProblems(promptsOf(button), answers, after))[0], fits = holdsAll(button, row), nothing = !button.set?.length && !Object.keys(answers).length
-  const press = async () => {
+  const press = async (at?: { x: number; y: number }) => {
     if (lock.current) return
+    if (scope.keyField && strayPress(recordId(block.tableId, row[scope.keyField]), at)) { notify(STRAY); return }
     if (ctx.appId == null || !scope.blockId) { notify('This button changes the record. Use it in the finished app or in Preview.', 'error'); return }
     lock.current = true
     try {
       if (button.confirm && !(await askConfirm(button.confirm, { ok: button.label || 'Update' }))) return
       for (const q of promptConfirms(promptsOf(button), answers)) if (!(await askConfirm(q, { title: button.label, ok: 'Yes, change it' }))) return
-      await save(answers, button.label || 'done')
-      setTyped({})
+      if (await save(answers, button.label || 'done')) setTyped({})   // (not saved: the answers stay)
     } catch (e) { notify(String((e as Error).message), 'error') } finally { lock.current = false }
   }
   return (
@@ -122,7 +127,7 @@ export function InlineButton({ button, block, row, disabled, window: otherwise }
           <Dropdown key={p.field} label={label} required={need} disabled={busy || disabled || !fits} value={known?.value ?? ''} onPick={(value) => on({ target: { value } })} options={[{ value: '', label }, ...list]} />
         ) : <input key={p.field} type={box} aria-label={label} aria-required={need} placeholder={label} disabled={busy || disabled || !fits} value={v} onChange={on} onKeyDown={(e) => { e.stopPropagation(); if (e.key === 'Enter' && !wrong && !nothing) void press() }} />
       })}
-      <button type="button" className={'action-btn' + shapeCls(button)} style={btnStyle(button)} disabled={busy || disabled || !fits || !!wrong || nothing} title={!fits ? `Only works when ${conditionText(rulesOf(button))}` : wrong} onClick={() => void press()}>{busy ? 'Saving…' : button.label}</button>
+      <button type="button" className={'action-btn' + shapeCls(button)} style={btnStyle(button)} disabled={busy || disabled || !fits || !!wrong || nothing} title={!fits ? `Only works when ${conditionText(rulesOf(button))}` : wrong} onClick={(e) => void press(e.detail ? { x: e.clientX, y: e.clientY } : undefined)}>{busy ? 'Saving…' : button.label}</button>
     </span>
   )
 }

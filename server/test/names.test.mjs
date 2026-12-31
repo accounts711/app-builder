@@ -2,7 +2,7 @@
 import { movedOn } from '../prompts.mjs'
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { locate, readiness, readNames } from '../names.mjs'
+import { columnOf, locate, readiness, readNames, wrongDatabase } from '../names.mjs'
 import { viewSorts, viewWhere } from '../views.mjs'
 
 const col = (title, column, uidt = 'SingleLineText', more = {}) => ({ id: 'c_' + title, title, column, uidt, ...more })
@@ -39,9 +39,17 @@ test('readNames: groups in groups, and bookkeeping fields people added themselve
     '/api/v2/meta/views/v/sorts': { list: [] }, '/api/v2/meta/views/v/columns': { list: [{ fk_column_id: '2', show: false }] },
   }
   const [t] = await readNames(async (p) => { if (!replies[p]) throw new Error('404 ' + p); return replies[p] }, ['p'])
-  assert.deepEqual(t.columns.map((c) => c.column), ['joined', 'created_at', 'created_at', 'created_by', undefined])
+  assert.deepEqual(t.columns.map((c) => c.column), ['created_at', 'created_at', 'created_at', 'created_by', undefined])
   assert.equal(t.views[0].filters[0].children[0].comparison_op, 'blank'); assert.deepEqual(t.views[0].hidden, ['2'])
   assert.equal(t.people[0].display_name, 'Ada')
+})
+test('columnOf: a bookkeeping field reads the table’s own one, then its own column, then the usual one', () => {
+  const made = (title, column_name, more) => ({ title, column_name, uidt: 'CreatedTime', ...more }), sent = made('Submitted', 'submitted'), plain = made('Submitted', null)
+  assert.equal(columnOf(sent, [sent, made('CreatedAt', 'created_at', { system: true })]), 'created_at', 'a name an import gave it, never made')
+  assert.equal(columnOf(plain, [plain, made('CreatedAt', 'made_on', { system: true })]), 'made_on')
+  assert.equal(columnOf(sent, [sent]), 'submitted'); assert.equal(columnOf(plain, [plain, made('Joined', 'joined')]), 'created_at', 'never another added field’s')
+  assert.equal(columnOf({ uidt: 'DateTime', column_name: 'submitted' }, [made('CreatedAt', 'created_at', { system: true })]), 'submitted')
+  assert.equal(columnOf({ uidt: 'LastModifiedTime', meta: '{"fields_mode":"specific"}' }, []), undefined)
 })
 test('readiness: saved pop-ups and templates; not the values compared with', () => {
   const t = { ...table('m1', 'Mugs', ['Glaze']), at: { schema: 'public', name: 'Mugs' } }
@@ -61,28 +69,36 @@ test('readiness: finds what each app uses, wherever it is in the layout', () => 
   assert.deepEqual(r.problems.map((p) => p.text).sort(), ['The view “Odd” of “m1” is still read through NocoDB: it is odd.', 'Uses a table that is no longer in NocoDB.', '“Total” is worked out by NocoDB (Rollup), so lists showing it are still read through NocoDB.'].sort())
 })
 
+test('wrongDatabase: a few records more or less are normal; nothing found, or very different numbers, are not', () => {
+  assert.equal(wrongDatabase(3, [[40000, 39998], [12, 12], [7, 9], [undefined, 4], [3, undefined]]), undefined)
+  assert.equal(wrongDatabase(5, []), undefined, 'no app uses any of them yet')
+  assert.equal(wrongDatabase(9, [[900, 10], [5, 5], [6, 6], [7, 7], [8, 8]]), undefined, 'one table on its own is a warning')
+  assert.match(wrongDatabase(0, []), /None of NocoDB/)
+  assert.match(wrongDatabase(4, [[900, 700], [5, 5], [6, 6], [7, 7]]), /another copy.*1 of the 4 tables your apps use holds/)
+  assert.match(wrongDatabase(4, [[3, 0]]), /another copy/)
+})
+
 const cols = [{ ...col('Name', 'name'), name: 'name', base: 'LongText' }, { ...col('Day', 'day', 'Date'), name: 'day', base: 'Date' }, { ...col('At', 'at', 'DateTime'), name: 'at', base: 'DateTime', time: 'timestamp' }, { ...col('N', 'n', 'Number'), name: 'n', base: 'Number' }, { ...col('Tags', 'tags', 'MultiSelect'), name: 'tags', base: 'LongText', type: 'text' }]
 cols.virtual = [{ id: 'c_F', title: 'F', uidt: 'Formula' }]
 const f = (title, comparison_op, value, comparison_sub_op, more) => ({ fk_column_id: 'c_' + title, comparison_op, value, comparison_sub_op, ...more })
 const sql = (...filters) => { const params = []; return [viewWhere({ filters }, cols, params), params] }
 test('view filters: joined as NocoDB joins them, empty cells as NocoDB counts them', () => {
   assert.equal(sql(f('N', 'blank'), f('N', 'null', null, null, { logical_op: 'or' }), f('N', 'notnull', null, null, { logical_op: 'and' }))[0], '("n" IS NULL) OR ("n" IS NULL) AND ("n" IS NOT NULL)')
-  assert.deepEqual(sql(f('Name', 'neq', 'x')), ['("name"::text IS DISTINCT FROM $1)', ['x']])
-  assert.deepEqual(sql(f('Tags', 'nanyof', 'a,b')), [`((string_to_array(replace("tags"::text, ', ', ','), ',') && $1::text[]) IS NOT TRUE)`, [['a', 'b']]])
+  assert.deepEqual(sql(f('Name', 'neq', 'x')), ['(("name" <> $1 OR "name" IS NULL))', ['x']])
+  assert.deepEqual(sql(f('Tags', 'nanyof', 'a,b'))[1], [',a,', ', a,', ',b,', ', b,'])
   assert.deepEqual(sql(f('Name', 'like', '50%_'))[1], ['%50\\%\\_%'])
   assert.deepEqual(sql({ is_group: true, children: [] }, f('Day', 'eq', '', 'exactDate')), ['', []], 'nothing to filter on')
-  assert.match(sql(f('At', 'isWithin', '', 'pastWeek'))[0], /BETWEEN \(\$1::date - interval '1 week'\)::date AND \$2::date/)
+  assert.match(sql(f('At', 'isWithin', '', 'pastWeek'))[0], /"at" >= \$1::timestamptz AT TIME ZONE 'UTC' AND "at" < \$2::timestamptz/)
 })
 test('view filters: ratings, files and people as NocoDB counts them', () => {
   const more = [...cols, { ...col('Stars', 'stars', 'Rating'), name: 'stars', base: 'Number' }, { ...col('Photo', 'photo', 'Attachment'), name: 'photo', base: 'LongText' }, { ...col('Teacher', 'teacher', 'User'), name: 'teacher', base: 'LongText' }]
   const of = (x) => viewWhere({ filters: [x] }, more, [])
-  assert.equal(of(f('Stars', 'lt', '3')), '(("stars" < $1::numeric OR "stars" IS NULL))'); assert.equal(of(f('Stars', 'gte', '3')), '("stars" >= $1::numeric)')
-  assert.match(of(f('Photo', 'notblank')), /'\[\]', 'null'\)\) IS FALSE/)
-  for (const x of [f('Stars', 'blank'), f('Teacher', 'nanyof', 'ann@example.com')]) assert.throws(() => of(x))
-  assert.throws(() => viewSorts({ sorts: [{ column: 'c_Teacher' }] }, more), /people/)
+  assert.equal(of(f('Stars', 'lt', '3')), '(("stars" < $1 OR "stars" IS NULL))'); assert.equal(of(f('Stars', 'gte', '3')), '("stars" >= $1)')
+  assert.match(of(f('Photo', 'notblank')), /NOT .*'\[\]', 'null'\)/)
+  assert.throws(() => of(f('Teacher', 'nanyof', 'ann@example.com')), 'the people are not known here')
 })
 test('view filters and orders that may come out differently are refused', () => {
-  for (const x of [f('F', 'eq', '1'), f('Gone', 'eq', '1'), f('Name', 'eq', ''), f('N', 'eq', 'ten'), f('Name', 'eq', 'a', null, { enabled: false }), f('Name', 'eq', 'a', null, { fk_value_col_id: 'c_N' }), f('Day', 'eq', '1; drop', 'daysAgo'), f('Day', 'eq', '', 'thisCalendarWeek'), f('At', 'gt', '2026-01-01', 'exactDate', { zone: `UTC'; drop` }), f('Name', 'eq', 'a', null, { logical_op: 'xor' })]) assert.throws(() => sql(x), /it|its/, JSON.stringify(x))
+  for (const x of [f('F', 'eq', '1'), f('Gone', 'eq', '1'), f('N', 'eq', 'ten'), f('Name', 'eq', 'a', null, { enabled: false }), f('Name', 'eq', 'a', null, { fk_value_col_id: 'c_F' }), f('Day', 'eq', '1; drop', 'daysAgo'), f('Day', 'eq', '', 'thisCalendarWeek'), f('At', 'gt', '2026-01-01', 'exactDate', { zone: `UTC'; drop` }), f('Name', 'eq', 'a', null, { logical_op: 'xor' })]) assert.throws(() => sql(x), /it|its/, JSON.stringify(x))
   assert.throws(() => viewSorts({ sorts: [{ column: 'c_F', direction: 'asc' }] }, cols), /formula/)
   assert.throws(() => viewSorts({ sorts: [{ column: 'c_N', direction: 'count-desc' }] }, cols), /special order/)
   assert.deepEqual(viewSorts({ sorts: [{ column: 'c_N', direction: 'desc', order: 2 }, { column: 'c_Day', direction: 'asc', order: 1 }] }, cols).map((s) => [s.col.name, s.desc]), [['day', false], ['n', true]])

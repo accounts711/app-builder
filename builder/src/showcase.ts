@@ -15,7 +15,7 @@ import type { ActionButton, AppLayout, BarFilter, Block, BlockConfig, BlockType,
  * built from whichever table you pick (fields are chosen from its columns).
  */
 export function buildShowcase(tableId: string, tableName: string, cols: ColumnMeta[]): AppLayout {
-  const plain = cols.filter((c) => !c.pk)
+  const plain = cols.filter((c) => !c.pk && !c.system)
   const by = (uidt: string[]) => plain.filter((c) => uidt.includes(c.uidt))
   const text = by(['SingleLineText', 'LongText', 'Email', 'URL', 'PhoneNumber'])
   const title = (text[0] ?? plain[0])?.title ?? ''

@@ -131,7 +131,7 @@ test('the chart signature drops the 2-minute bucket only while the server pushes
   fakeNoco(() => [{ Id: 1, Date: '2026-12-18' }], COLS(), { fail: (_, u) => u.searchParams.get('sort') === '-UpdatedAt', status: 400 })
   const sp = spec()
   assert.equal(L.liveState() === 'live', false)
-  assert.match(await D.sourceSignature(sp), /^1\|bucket\d+$/)
+  assert.match(await D.sourceSignature(sp), /1\|bucket\d+$/)
 })
 
 test('refreshSec: only 30, 60 or 300 seconds (or none); a pasted design says so', () => {

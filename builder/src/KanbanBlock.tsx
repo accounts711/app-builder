@@ -1,14 +1,17 @@
-import { useState } from 'react'
+import { useContext, useState } from 'react'
 import { ActionBtn } from './Actions'
-import { Thumbs, firstImage, isAttachmentValue, linkAtt } from './attachments'
+import { Pic, Thumbs, firstImage, isAttachmentValue, linkAtt } from './attachments'
+import type { Att } from './attachments'
 import { BulkBar, BulkHead, CardTick, useSelection } from './BulkBar'
 import { cellText, groupRows, showText } from './data'
+import { KeptCtx } from './editing'
 import type { EditApi } from './editing'
+import { inOldGroup } from './kept-core'
 import { heightPx } from './height-core'
 import { EMPTY_LANE, laneOrder, laneValue } from './kanban-core'
 import { LINKABLE_TYPES, linksIn } from './link-core'
-import { notify } from './n8n'
 import { oneTap } from './one-tap'
+import { notSaved } from './saving'
 import { soft } from './select-colors'
 import { ChoiceSheet } from './Sheet'
 import { useTouch } from './touch'
@@ -30,7 +33,7 @@ export function Chip({ color, children }: { color?: string; children: React.Reac
 }
 
 /** The card's title: the chosen field, or the first field that is not the key. */
-export const cardTitle = (c: BlockConfig, row: NcRecord, columns: ColumnMeta[]): string => cellText(row[c.titleField ?? columns.find((x) => !x.pk)?.title ?? ''])
+export const cardTitle = (c: BlockConfig, row: NcRecord, columns: ColumnMeta[]): string => cellText(row[c.titleField ?? columns.find((x) => !x.pk && !x.system)?.title ?? ''])
 
 /** The small lines under a card title. A select field with colours shows as a coloured chip; a field holding only web links
  * shows small pictures and link chips (they open only themselves, not the card, and cannot be dragged off the card). */
@@ -66,6 +69,12 @@ export function GroupLabel({ name, heading, count, color, open, onToggle }: { na
   )
 }
 
+/** The cover of a card; one that cannot be loaded takes no room. */
+function Cover({ a, fit }: { a: Att; fit?: 'cover' | 'contain' }) {
+  const [gone, setGone] = useState(false)
+  return gone ? null : <Pic className="cover" a={a} alt="" loading="lazy" draggable={false} style={{ objectFit: fit ?? 'cover' }} onBroken={() => setGone(true)} />
+}
+
 /**
  * Cards in lanes, one lane per value of the group-by field. Lanes follow the saved order and hidden list; every choice of the
  * field gets a lane even when empty. With editing on for that field, cards can be dragged to another lane, which saves the value.
@@ -78,7 +87,7 @@ export function KanbanBlock({ block, rows, columns, onOpen, editing, laneTotals 
   const c = block.config
   const groupBy = c.groupBy
   const keyField = columns.find((x) => x.pk)?.title
-  const sel = useSelection()
+  const sel = useSelection(), kept = useContext(KeptCtx)
   const [moves, setMoves] = useState<Map<unknown, string>>(() => new Map())   // cards moved by hand that the database has not answered about yet
   const [drag, setDrag] = useState<unknown>()
   const [over, setOver] = useState<string>()
@@ -88,19 +97,20 @@ export function KanbanBlock({ block, rows, columns, onOpen, editing, laneTotals 
 
   const col = columns.find((x) => x.title === groupBy)
   const shown = moves.size && keyField ? rows.map((r) => (moves.has(r[keyField]) ? { ...r, [groupBy]: moves.get(r[keyField]) } : r)) : rows
-  const groups = groupRows(shown, groupBy)
+  // (a card changed by a button a moment ago stays in its lane a little, so the next one does not slide under the finger)
+  const old = inOldGroup(shown, moves.size ? new Map([...kept].filter(([k]) => ![...moves.keys()].some((m) => String(m) === k))) : kept, keyField, [groupBy]), groups = groupRows(old.rows, groupBy)
   const lanes = laneOrder([...groups.keys()], col?.options, c.laneOrder, c.hiddenLanes)
-  const canDrag = !!editing && !!keyField && editing.can(groupBy)
+  const canDrag = !!editing && !!keyField && editing.can(groupBy) && col?.uidt !== 'MultiSelect'   // (a drop would leave only one of its choices)
   const bulk = !!c.bulk && !!keyField
   const picked = bulk ? shown.filter((r) => sel.has(r[keyField!])).length : 0
 
-  const move = async (key: unknown, lane: string) => {
+  const move = async (key: unknown, lane: string, again?: boolean): Promise<void> => {
     if (key === undefined || !canDrag || !keyField) return
     const row = rows.find((r) => r[keyField] === key)
     if (!row || (cellText(row[groupBy]) || EMPTY_LANE) === lane) return
     const to = laneValue(lane)
     setMoves((m) => new Map(m).set(key, to ?? ''))   // show it in the new lane straight away
-    try { await editing!.save(row, groupBy, to) } catch (e) { notify((e as Error).message, 'error') }
+    try { await editing!.save(row, groupBy, to, true, again) } catch (e) { notSaved(cardTitle(c, row, columns) || groupBy, lane, e, () => move(key, lane, true)) }
     setMoves((m) => { const n = new Map(m); n.delete(key); return n })   // the database's answer (or, if it failed, the old value) now shows
   }
   const drop = (lane: string) => {
@@ -117,7 +127,7 @@ export function KanbanBlock({ block, rows, columns, onOpen, editing, laneTotals 
       {bulk && <BulkHead total={shown.length} picked={picked} onAll={() => sel.setAll(shown.map((r) => r[keyField!]))} onNone={sel.clear} />}
       <div className={'kanban' + (heightPx(block) ? ' fixed-h' : '')} style={heightPx(block) ? { height: heightPx(block) } : undefined}>
         {lanes.map((k) => {
-          const rs = groups.get(k) ?? []
+          const rs = (groups.get(k) ?? []).map(old.back)
           const sh = soft(col?.colors?.[k], touch)
           return (
             <div className={'lane' + (over === k && drag !== undefined ? ' over' : '')} key={k}
@@ -131,17 +141,18 @@ export function KanbanBlock({ block, rows, columns, onOpen, editing, laneTotals 
                   : <span className="lane-count" title={`${rs.length} ${rs.length === 1 ? 'record' : 'records'}`}>{rs.length}</span>}
               </div>
               {rs.map((r, i) => {
-                const key = keyField ? r[keyField] : i
+                const key = keyField ? r[keyField] : i, gone = keyField ? kept.get(String(key)) : undefined
                 return (
-                  <div className={'card' + (drag !== undefined && drag === key ? ' dragging' : '') + (bulk && sel.has(key) ? ' picked' : '')} key={String(key)}
+                  <div className={'card' + (drag !== undefined && drag === key ? ' dragging' : '') + (bulk && sel.has(key) ? ' picked' : '') + (gone && (gone.left || laneOf(r) !== k) ? ' row-left' : '') + (moves.has(key) ? ' is-saving' : '')} key={String(key)}
                     draggable={canDrag || undefined}
                     onDragStart={canDrag ? (e) => { e.stopPropagation(); e.dataTransfer.effectAllowed = 'move'; e.dataTransfer.setData('text/plain', String(key)); setDrag(key) } : undefined}
                     onDragEnd={canDrag ? () => { setDrag(undefined); setOver(undefined) } : undefined}
                     onContextMenu={touch ? (e) => e.preventDefault() : undefined}
                     onClick={(e) => { e.stopPropagation(); onOpen(r) }}>
                     {bulk && <CardTick on={sel.has(key)} onToggle={() => sel.toggle(key)} />}
-                    {c.imageField && (() => { const im = firstImage(r[c.imageField!], block.connectionId); return im ? <img key={im.thumb} className="cover" src={im.thumb} alt="" loading="lazy" draggable={false} referrerPolicy="no-referrer" style={{ objectFit: c.imageFit ?? 'cover' }} onError={(e) => { e.currentTarget.style.display = 'none' }} /> : null })()}
+                    {c.imageField && (() => { const im = firstImage(r[c.imageField!], block.connectionId); return im ? <Cover key={im.thumb} a={im} fit={c.imageFit} /> : null })()}
                     <b>{cardTitle(c, r, columns)}</b>
+                    {gone && (gone.left || laneOf(r) !== k) && <small className="left-note">{gone.said}</small>}
                     <CardLines fields={c.subtitleFields ?? []} row={r} columns={columns} />
                     <CardButtons block={block} row={r} />
                     {touch && canDrag && (
@@ -164,7 +175,7 @@ export function KanbanBlock({ block, rows, columns, onOpen, editing, laneTotals 
           onPick={(k) => { oneTap(); setAsked(undefined); void move(asked, k) }}
           onClose={() => { oneTap(); setAsked(undefined) }} />
       )}
-      {bulk && <BulkBar block={block} rows={shown} selected={sel.set} keyField={keyField!} onClear={sel.clear} />}
+      {bulk && <BulkBar block={block} rows={kept.size ? shown.filter((r) => !kept.get(String(r[keyField!]))?.left) : shown} selected={sel.set} keyField={keyField!} onClear={sel.clear} />}
     </div>
   )
 }

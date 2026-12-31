@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { canPress, conditionText, holds, summary } from '../src/action-core.ts'
+import { buttonProblems, canPress, conditionText, holds, summary } from '../src/action-core.ts'
 
 test('only-when rules: is, is not, empty, not empty (text compared without caring about capitals)', () => {
   assert.equal(holds(undefined, { A: 1 }), true)
@@ -81,4 +81,14 @@ test('copy buttons: recognised, counted as writing to the database, and describe
   assert.equal(summary(copy), 'Copies 2 fields into a new record, Stage → New')
   assert.equal(summary({ ...copy, copyFields: ['Customer'], set: [] }), 'Copies 1 field into a new record')
   assert.equal(summary({ ...copy, copyFields: [], set: [] }), 'Makes an empty new record')
+})
+
+test('the inspector warns about a button that sets a choice or a field the table does not have', () => {
+  const cols = [{ title: 'Status', uidt: 'SingleSelect', options: ['New', 'Ready'] }, { title: 'Days', uidt: 'MultiSelect', options: ['Mon'] }, { title: 'Note', uidt: 'LongText' }]
+  const b = (o) => ({ id: 'x', kind: 'update', label: 'L', webhook: '', ...o })
+  assert.deepEqual(buttonProblems(b({ set: [{ field: 'Status', value: 'Ready' }, { field: 'Note', value: 'any' }, { field: 'Days', value: 'Mon' }] }), cols), [])
+  assert.match(buttonProblems(b({ set: [{ field: 'Status', value: 'Done' }] }), cols)[0], /“Status” to “Done”.*not one of its choices/)
+  assert.match(buttonProblems(b({ set: [{ field: 'Gone', value: '1' }] }), cols)[0], /not in the table any more/)
+  assert.equal(buttonProblems(b({ prompts: [{ field: 'Status', options: ['New', { value: 'Old' }] }] }), cols).length, 1)
+  assert.deepEqual(buttonProblems(b({ set: [{ field: 'Status', value: 'Done' }] }), []), []) // the table has not been read yet
 })

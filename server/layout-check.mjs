@@ -2,7 +2,7 @@
 // the element and the setting. Only the kind is checked: unknown settings and element types are left alone, because a newer
 // builder may have made them, and parts that are merely missing are filled in when the element is drawn (normalize-core.ts).
 const isObj = (x) => !!x && typeof x === 'object' && !Array.isArray(x)
-const LISTS = ['actions', 'filterBar', 'editRoles', 'editFields', 'popupEditFields', 'allowFilterFields', 'columns', 'rules', 'filters', 'fields', 'laneOrder', 'hiddenLanes', 'subtitleFields', 'sources', 'searchFields', 'lineFields']
+const LISTS = ['actions', 'filterBar', 'editRoles', 'editFields', 'popupEditFields', 'allowFilterFields', 'columns', 'rules', 'filters', 'fields', 'laneOrder', 'hiddenLanes', 'moveSet', 'subtitleFields', 'sources', 'searchFields', 'lineFields']
 const OBJECTS = ['record', 'style', 'sort', 'button', 'tile', 'calendar', 'timeline', 'supersum', 'form', 'review', 'timechart', 'dateScope', 'drill', 'summary', 'related', 'alert', 'times', 'paste', 'startHidden', 'cards']
 /** Lists of objects inside an element's own settings: [settings key, list key]. */
 const INNER = [['calendar', 'sources'], ['supersum', 'figures'], ['supersum', 'terms'], ['supersum', 'colors'], ['review', 'sources'], ['timechart', 'sources'], ['timechart', 'measures'], ['timechart', 'targets'], ['summary', 'figures'], ['drill', 'filters'], ['alert', 'figures'], ['alert', 'showWhen'], ['alert', 'texts'], ['startHidden', 'filters'], ['related', 'filters'], ['related', 'sort']]

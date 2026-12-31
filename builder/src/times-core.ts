@@ -78,6 +78,9 @@ export function blockedOf(rows: NcRecord[], b: TimesBlocked, pk: string): { days
   }
   return { days, unread }
 }
+/** The rows with blocked times and no day the app can read (`unread` counts them), to be found and put right in the table. */
+export const unreadRows = (rows: NcRecord[], b: TimesBlocked, pk: string): { key: unknown; date: string }[] =>
+  rows.filter((r) => !dayOf(r[b.dateField ?? '']) && splitTimes(r[b.timeField ?? '']).length > 0).map((r) => ({ key: r[pk], date: String(r[b.dateField ?? ''] ?? '').trim() }))
 export type DayState = 'open' | 'part' | 'blocked' | 'closed'
 export function dayState(pattern: string[], blocked: string[]): DayState {
   if (!pattern.length) return 'closed'

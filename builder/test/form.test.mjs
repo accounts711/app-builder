@@ -2,7 +2,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import {
-  initialValues, validate, valuesToSend, widgetOf, stepOf, isFormColumn, labelOf, missingFields, newFormField, todayISO,
+  initialValues, validate, valuesToSend, widgetOf, stepOf, isFormColumn, labelOf, missingFields, newFormField, skippedFields, todayISO,
   localDateTime, toDateTimeLocal, fromDateTimeLocal, toTimeInput, linkKey, linkTitle, pendingUploads, canScan,
 } from '../src/form-core.ts'
 
@@ -132,4 +132,14 @@ test('time-of-day fields: a time box, defaults read the usual ways, checked, sen
   assert.match(validate(form, tc, { 'Start Time': 'soon' })['Start Time'], /must be a time/)
   assert.match(validate(form, tc, { 'Start Time': '' })['Start Time'], /required/)
   assert.deepEqual(valuesToSend(form, tc, { 'Start Time': ' 13:00 ' }), { 'Start Time': '13:00' })
+})
+
+test('fields that cannot work are left out, and only a needed one stops the form', () => {
+  const all = [...cols, { title: 'Helper', uidt: 'User' }, { title: 'Days', uidt: 'MultiSelect', options: ['Mon', 'Tue'] }]
+  const form = { fields: [f('Item'), f('Helper'), f('Gone', { required: true }), f('Made', { hidden: true, default: 'now' }), f('Days', { default: 'Mon' })] }
+  assert.deepEqual(skippedFields(form, all).map((x) => [x.field, x.why, x.stops]), [['Helper', 'kind', false], ['Gone', 'gone', true], ['Made', 'kind', true]])
+  assert.deepEqual(skippedFields(form, []), []) // the table has not been read yet
+  assert.deepEqual(initialValues(form, all), { Item: '', Days: 'Mon' })
+  assert.deepEqual(valuesToSend(form, all, { Item: 'Mug', Helper: 'x', Days: 'Mon,Tue' }), { Item: 'Mug', Days: 'Mon,Tue' })
+  assert.deepEqual(Object.keys(validate(form, all, { Item: 'Mug', Days: 'Mon,Sun' })), ['Days'])
 })

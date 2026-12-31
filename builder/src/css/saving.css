@@ -1,0 +1,29 @@
+/* A value that is being saved (saving-core.ts): the new one, with a small turning ring at its end. */
+.is-saving { position: relative; }
+.is-saving::after { content: ''; position: absolute; right: 4px; top: 4px; width: 9px; height: 9px; border-radius: 50%; border: 2px solid color-mix(in srgb, var(--accent) 25%, transparent); border-top-color: var(--accent); animation: saving-turn .8s linear infinite; pointer-events: none; }
+td.frozen.is-saving { position: sticky; }
+@keyframes saving-turn { to { transform: rotate(360deg); } }
+.toast.wait { display: flex; align-items: center; gap: 10px; border-left-color: var(--accent); }
+.toast-x { flex: none; border: 0; background: none; color: inherit; font-size: 15px; padding: 4px 8px; }
+.touch .frame .toast-x { min-width: 48px; min-height: 48px; }
+
+/* A row, card or record changed a moment ago that no longer belongs in its list: it keeps its place for a little while. */
+.row-left > :not(.actions-cell, .card-actions, .cr-acts, .left-note) { opacity: .6; }
+.left-note { display: block; font-weight: 600; font-size: 12px; color: var(--mute); }
+.touch .frame .left-note { font-size: 14px; }
+.grid .row-left > td:not(.frozen):has(> .left-note) { position: relative; }
+.grid .row-left .left-note { position: absolute; top: 2px; left: 10px; font-size: 10px; line-height: 1; white-space: nowrap; }
+/* (the note above takes no room in a table: the rows below must not move) */
+/* What a button just did, in its own place, with its Undo. */
+.act-done { display: inline-flex; align-items: center; flex-wrap: wrap; gap: 4px 10px; font-weight: 600; color: #15803d; margin-right: 4px; }
+.act-done button { font-weight: 600; padding: 2px 8px; }
+.actions-cell .act-done, .card-actions .act-done { width: max(var(--w), 84px); flex-wrap: nowrap; vertical-align: middle; }
+/* (on a card the button's place says it already: no extra line that would push the next cards down) */
+:is(.card, .cr):has(.act-done) .left-note { display: none; }
+.touch .frame .card-actions .act-done { margin: 0; }
+.act-done > span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.act-done > button { flex: none; }
+.touch .frame .act-done { min-height: 48px; font-size: 16px; }
+.touch .frame .act-done button { min-height: 48px; padding: 0 18px; }
+@media (prefers-color-scheme: dark) { .act-done { color: #4ade80; } }
+@media (prefers-reduced-motion: reduce) { .is-saving::after { animation-duration: 3s; } }

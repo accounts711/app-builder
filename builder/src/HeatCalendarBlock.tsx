@@ -11,7 +11,7 @@ import type { HeatDay } from './heat-core'
 import { heightOf } from './height-core'
 import { startLive } from './live'
 import { LiveScopeCtx } from './page-ctx'
-import { getColumns, getRecords, getSignature } from './nocodb'
+import { getColumns, getRecords, questionSignature } from './nocodb'
 import { StackedRecord } from './RelatedRecords'
 import { TapCard } from './TapCard'
 import { addDays, floorP, parseYMD, ymd } from './timechart-core'
@@ -48,7 +48,7 @@ export function HeatCalendarBlock({ block, editor }: { block: Block; editor?: bo
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [key, ready, again])
   const liveScope = useContext(LiveScopeCtx)   // (nothing is read while the page is kept in the background)
-  useEffect(() => (ready ? startLive([{ id: block.id, tableId: c.tableId!, conn: c.connectionId, reload: () => setAgain((n) => n + 1), signature: () => getSignature(c.tableId!, { viewId: c.viewId, filters: c.filters, conn: c.connectionId }) }], block.config.refreshSec, liveScope) : undefined),
+  useEffect(() => (ready ? startLive([{ id: block.id, tableId: c.tableId!, conn: c.connectionId, reload: () => setAgain((n) => n + 1), signature: () => questionSignature(c.tableId!, { viewId: c.viewId, filters: c.filters, conn: c.connectionId }) }], block.config.refreshSec, liveScope) : undefined),
     // eslint-disable-next-line react-hooks/exhaustive-deps
     [key, ready, block.config.refreshSec])
   const fresh = data?.key === key

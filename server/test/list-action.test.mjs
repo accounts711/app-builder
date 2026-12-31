@@ -18,11 +18,11 @@ const fresh = () => ({
   weekly: [{ Id: 1, Day: 'Monday', T: '10:00, 11:00', Active: 'yes' }, { Id: 2, Day: 'Monday', T: '15:00', Active: 'no' }], blocked: [{ Id: 1, Date: null, T: '', Why: '' }],
 })
 const LINKS = { 1: [10, 11, 12, 13, 14], 2: [20] }, TYPES = { Id: 'ID', In: 'SingleSelect', Stage: 'SingleSelect', Date: 'Date', At: 'DateTime', Used: 'DateTime', People: 'Links' }
-let db = fresh(), refuse = '', hooks = 0
+let db = fresh(), refuse = '', hooks = 0, told, hookSays = 200, hookAfter = 0
 const nocodb = createServer((req, res) => {
   const send = (o, s = 200) => { res.writeHead(s, { 'content-type': 'application/json' }); res.end(JSON.stringify(o)) }
   const u = new URL(req.url, 'http://x')
-  if (u.pathname.startsWith('/webhook/')) { hooks++; return send({ ok: true }) }
+  if (u.pathname.startsWith('/webhook/')) { hooks++; let b = ''; req.on('data', (c) => (b += c)); req.on('end', () => { told = JSON.parse(b); setTimeout(() => send({ ok: hookSays === 200 }, hookSays), hookAfter) }); return }
   const link = /links\/c_People\/records\/(\w+)/.exec(u.pathname)
   if (link) return send({ list: (LINKS[link[1]] ?? []).map((Id) => ({ Id })), pageInfo: { isLastPage: true } })
   const m = u.pathname.match(/^\/api\/v2\/(meta\/)?tables\/(\w+)(?:\/records(?:\/(\w+))?)?$/), t = m && db[m[2]]
@@ -103,6 +103,23 @@ test('times: blocked, opened again, and not over a colleague’s change', async 
   const late = await save(['11:00'], []); assert.equal(late.status, 409); assert.equal(late.json.code, 'moved'); assert.equal(db.blocked[1].T, '10:00')
   assert.equal((await save(['12:00'], ['10:00'])).status, 400, 'not a time of that day'); assert.equal((await save(['15:00'], ['10:00'])).status, 400, 'a time only on a row that is filtered out'); assert.equal((await save([], ['10:00'], other)).status, 403)
   assert.equal((await save([], ['10:00'])).status, 200); assert.equal(db.blocked[1].T, ''); assert.equal(db.blocked.length, 2)
+})
+test('times: a save does not wait for the website’s workflow, says how that went, and trying again only calls the workflow', async () => {
+  db = fresh(); hooks = 0; hookSays = 500; hookAfter = 600
+  const ask = (body, go = floor) => go('POST', '/api/times', { appId, blockId: 't', ...body })
+  const from = Date.now(), r = await ask({ days: [{ day: SOON, times: ['10:00'], seen: [], reason: '' }], later: true }); assert.equal(r.status, 200, JSON.stringify(r.json))
+  assert.ok(Date.now() - from < 500, 'the save is not held up'); assert.equal(db.blocked[1].T, '10:00'); const { ticket } = r.json.website
+  assert.equal((await ask({ ticket: 'made up' })).status, 404); assert.equal((await ask({ ticket }, other)).status, 403)
+  assert.deepEqual((await ask({ ticket })).json.website, { ok: false, message: 'it answered 500' })
+  hookSays = 200; hookAfter = 0; const was = structuredClone(db)
+  assert.deepEqual((await ask({ rebuild: true, dates: [SOON, 'x', 5] })).json, { saved: 0, website: { ok: true } })
+  assert.equal(hooks, 2); assert.deepEqual(told.days, [{ date: SOON, blocked: ['10:00'] }], 'the days as the table has them now'); assert.deepEqual(db, was, 'nothing is saved again')
+  const log = readFileSync(join(dir, 'audit.log'), 'utf8').trim().split('\n').map((l) => JSON.parse(l)).filter((e) => e.kind === 'n8n'); assert.deepEqual(log.slice(-2).map((e) => e.status), [500, 200])
+})
+test('a button’s workflow that fails is an error for the page and stands in the activity log with the button', async () => {
+  hookSays = 500; const r = await floor('POST', '/n8n/webhook/send', { button: { id: 'b', label: 'Send home' }, block: { title: 'Desk' }, record: { Id: 1 } }); hookSays = 200
+  assert.equal(r.status, 500); await new Promise((ok) => setTimeout(ok, 50))
+  const e = JSON.parse(readFileSync(join(dir, 'audit.log'), 'utf8').trim().split('\n').at(-1)); assert.deepEqual([e.kind, e.status, e.button, e.block, e.path], ['n8n', 500, 'Send home', 'Desk', '/webhook/send'])
 })
 test('a button that writes the time: undone in both tables, and a late second press keeps the first time', async () => {
   db = fresh(); assert.equal((await press([10], true, { blockId: 'at' })).status, 200)

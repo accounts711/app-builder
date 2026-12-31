@@ -6,6 +6,7 @@ import { ActionBtn } from './Actions'
 import { attachments, ConnContext, Thumbs } from './attachments'
 import { acrossOf, linesOf, wordsOf } from './card-core'
 import { cellText, resolveColumns, ruleMatches } from './data'
+import { KeptCtx } from './editing'
 import type { Section } from './heading-core'
 import { soft } from './select-colors'
 import type { ActionButton, Block, ColumnMeta, NcRecord } from './types'
@@ -18,8 +19,8 @@ interface Props {
   tick?: { has: (r: NcRecord) => boolean; toggle: (r: NcRecord) => void }
 }
 export function CardRows({ block, rows, columns, sections, actions, onOpen, isOpen, onToggle, tick }: Props) {
-  const c = block.config, k = c.cards!, conn = useContext(ConnContext), pk = columns.find((x) => x.pk)?.title
-  const first = resolveColumns(c, columns)[0]?.field ?? columns.find((x) => !x.pk)?.title, pillCol = columns.find((x) => x.title === k.pill)
+  const c = block.config, k = c.cards!, conn = useContext(ConnContext), kept = useContext(KeptCtx), pk = columns.find((x) => x.pk)?.title
+  const first = resolveColumns(c, columns)[0]?.field ?? columns.find((x) => !x.pk && !x.system)?.title, pillCol = columns.find((x) => x.title === k.pill)
   // a stage dropdown belongs beside the title; buttons go to the right
   const picks = actions.filter((a) => a.look === 'dropdown'), buttons = actions.filter((a) => a.look !== 'dropdown')
   const card = (r: NcRecord, i: number) => {
@@ -27,8 +28,9 @@ export function CardRows({ block, rows, columns, sections, actions, onOpen, isOp
     const hits = (c.rules ?? []).filter((x) => x.field && ruleMatches(r, x)), whole = hits.find((x) => x.wholeRow)
     const pill = k.pill ? cellText(r[k.pill]).trim() : '', paint = pill ? soft(pillCol?.colors?.[pill], true) : undefined
     const tag = k.tag ? cellText(r[k.tag]).trim() : '', tagRule = hits.find((x) => !x.wholeRow && x.field === k.tag), pic = k.photo ? attachments(r[k.photo], conn).slice(0, 1) : []
+    const gone = pk ? kept.get(String(r[pk])) : undefined   // changed a moment ago and no longer of this list: it stays a little
     return (
-      <article key={pk ? String(r[pk]) : i} className={'cr' + (onOpen ? ' go' : '') + (tick?.has(r) ? ' picked' : '')} style={whole ? { background: whole.bg, color: whole.fg } : undefined} onClick={onOpen ? (e) => { e.stopPropagation(); onOpen(r) } : undefined}>
+      <article key={pk ? String(r[pk]) : i} className={'cr' + (gone?.left ? ' row-left' : '') + (onOpen ? ' go' : '') + (tick?.has(r) ? ' picked' : '')} style={whole ? { background: whole.bg, color: whole.fg } : undefined} onClick={onOpen ? (e) => { e.stopPropagation(); onOpen(r) } : undefined}>
         {tick && <label className="cr-tick" onClick={(e) => e.stopPropagation()}><input type="checkbox" checked={tick.has(r)} onChange={() => tick.toggle(r)} aria-label={`Select ${title}`} /></label>}
         {k.photo && <div className={'cr-pic ' + (k.photoSize ?? 'small')}>{pic.length ? <Thumbs items={pic} /> : <span>No photo</span>}</div>}
         <div className="cr-main">
@@ -37,6 +39,7 @@ export function CardRows({ block, rows, columns, sections, actions, onOpen, isOp
             {pill && <span className="cr-pill" style={paint ? { background: paint.bg, color: paint.fg } : undefined}>{pill}</span>}
             {picks.map((a) => <ActionBtn key={a.id} button={a} block={block} row={r} />)}
           </div>
+          {gone?.left && <small className="left-note">{gone.said}</small>}
           {lines.map((l, n) => <p key={n} className="cr-line">{l}</p>)}
         </div>
         {tag && <span className="cr-tag" style={tagRule ? { background: tagRule.bg, color: tagRule.fg } : undefined}>{tag}</span>}

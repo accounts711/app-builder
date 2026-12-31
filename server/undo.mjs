@@ -23,6 +23,8 @@ export function createUndos({ now = Date.now } = {}) {
       kept.delete(id)
       return u.at >= now() - TTL_MS ? u : undefined
     },
+    /** Put back after the database did not answer: for what is left of its time. */
+    giveBack(id, u) { if (!kept.has(id)) kept.set(id, u) },
     get size() { return kept.size },
   }
 }

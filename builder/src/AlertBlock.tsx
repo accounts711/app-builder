@@ -3,6 +3,7 @@ import { alertFigures, alertProblems, alertState } from './alert-core'
 import { scopeSel } from './daterange-core'
 import { DateRangeCtx, useToday } from './daterange-ctx'
 import { figureRead, useFigureRows } from './figure-rows'
+import { figureWants } from './read-fields'
 import { datedFigure, figureDays } from './supersum-dates-core'
 import type { AlertConfig, Block } from './types'
 import './css/lists.css'
@@ -12,7 +13,7 @@ const EMPTY: AlertConfig = { figures: [], showWhen: [] }
 export function AlertBlock({ block, editor }: { block: Block; editor?: boolean }) {
   const cfg = block.config.alert ?? EMPTY, scope = block.config.dateScope, page = useContext(DateRangeCtx)
   const sel = scopeSel(scope, page?.sel), today = useToday(!!sel), compare = page?.compare
-  const reads = alertFigures(cfg).filter((f) => f.tableId).map((f) => figureRead(f.id, datedFigure(f, scope, sel, compare, today), figureDays(f, scope, sel, compare, today)))
+  const reads = alertFigures(cfg).filter((f) => f.tableId).map((f) => figureRead(f.id, datedFigure(f, scope, sel, compare, today), figureDays(f, scope, sel, compare, today), undefined, editor ? undefined : figureWants(f, scope)))
   const data = useFigureRows(reads, block.config.refreshSec)
   const problems = alertProblems(cfg)
   if (problems.length) return editor ? <div className="alert-box off">Alert: {problems.join(' ')}</div> : null

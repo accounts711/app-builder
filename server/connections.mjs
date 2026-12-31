@@ -20,6 +20,36 @@ export const pollSecondsOf = (conn) => {
   return Number.isFinite(n) && n >= 0 ? Math.min(3600, Math.floor(n)) : DEFAULT_POLL_SECONDS
 }
 
+/**
+ * The connection ids saved apps name, published and draft: [{ id, kind, apps: [names], elements }]. An element, portal page or
+ * saved pop-up counts once for each id. Buttons, portal pages and webhooks name an n8n connection; everything else a database.
+ */
+export function idsUsed(apps) {
+  const out = new Map()
+  for (const a of apps) for (const layout of [a.layout, a.draft]) {
+    const name = String(layout?.name || 'App')
+    const note = (id, kind, element) => {
+      if (typeof id !== 'string' || !id) return
+      const k = `${kind}|${id}`, u = out.get(k) ?? { id, kind, apps: new Map(), elements: new Set() }
+      out.set(k, u); if (!u.apps.has(a.rowId)) u.apps.set(a.rowId, name)
+      u.elements.add(`${a.rowId}|${element}`)
+    }
+    const walk = (x, kind, element) => {
+      if (!x || typeof x !== 'object') return
+      if (Array.isArray(x)) { for (const y of x) walk(y, kind, element); return }
+      note(x.connectionId, kind, element); note(x.webhookConnectionId, 'n8n', element)
+      for (const [k, y] of Object.entries(x)) walk(y, ['actions', 'button', 'portal'].includes(k) ? 'n8n' : k === 'copy' ? 'database' : kind, element)
+    }
+    for (const [i, pg] of (Array.isArray(layout?.pages) ? layout.pages : []).entries()) {
+      walk({ portal: pg?.portal }, 'database', `page ${pg?.id ?? i}`)
+      for (const [j, b] of (Array.isArray(pg?.blocks) ? pg.blocks : []).entries()) walk(b, 'database', `${pg?.id ?? i}|${b?.id ?? j}`)
+    }
+    for (const [i, v] of (Array.isArray(layout?.popupViews) ? layout.popupViews : []).entries()) walk(v, 'database', `pop-up ${v?.id ?? i}`)
+    walk(layout?.fieldMap, 'database', 'fields')
+  }
+  return [...out.values()].map((u) => ({ id: u.id, kind: u.kind, apps: [...u.apps.values()], elements: u.elements.size }))
+}
+
 /** `names` (names.mjs): what NocoDB calls everything, for connections whose data is read straight from Postgres. */
 export function createStore({ dataDir, keyMaterial, env, names }) {
   const file = join(dataDir, 'settings.json')
@@ -113,10 +143,41 @@ export function createStore({ dataDir, keyMaterial, env, names }) {
     return ofKind[0]?.id // built-in first, then the first saved one
   }
 
-  /** The connection itself, as it was saved: the named one, or the default of that kind ('database' or 'n8n'). */
+  // Apps copied from another server name that server's connections. An admin can say which one here to use for such an id
+  // (`aliases` in the file: old id -> id here). An id that exists here is always itself, and one that leads nowhere stays unknown.
+  const aliasOf = (id, list, data = read()) => (id && !list.some((x) => x.id === id) && Object.hasOwn(data.aliases ?? {}, id) ? list.find((x) => x.id === data.aliases[id]) : undefined)
+  const here = (data) => [...fromEnv(), ...data.connections]
+  /** The connection itself, as it was saved: the named one (or the one used for that old id), or the default of that kind ('database' or 'n8n'). */
   function real(kind, id, list = all()) {
     kind = normKind(kind)
-    return list.find((x) => kindOfType(x.type) === kind && x.id === (id || defaultId(kind, list)))
+    const c = list.find((x) => kindOfType(x.type) === kind && x.id === (id || defaultId(kind, list))) ?? aliasOf(id, list)
+    return c && kindOfType(c.type) === kind ? c : undefined
+  }
+  /** For many ids at once: gives the id of the database connection that `real` would find, or the same id when there is none. */
+  function idHere() {
+    const data = read(), list = here(data)
+    return (id) => { const c = aliasOf(id, list, data); return c && c.type !== 'n8n' ? c.id : id }
+  }
+  /** "connection|table" keys, with every connection by the id it has here. */
+  function keysHere(keys) {
+    const to = idHere()
+    return new Set([...keys].map((k) => { const i = k.indexOf('|'); return to(k.slice(0, i)) + k.slice(i) }))
+  }
+  /** Use the connection `to` for the old id `from`; nothing in `to` = no longer. The saved apps are not changed. */
+  function setAlias(from, to) {
+    const data = read(), list = here(data)
+    if (!/^[\w-]{1,64}$/.test(from)) throw httpError(400, 'That is not a connection id.')
+    if (list.some((x) => x.id === from)) throw httpError(409, 'That connection exists here, so nothing else can be used for it.')
+    if (to && !list.some((x) => x.id === to)) throw httpError(404, 'Connection not found.')
+    const { [from]: _, ...rest } = data.aliases ?? {}
+    data.aliases = to ? { ...rest, [from]: to } : rest
+    write(data)
+  }
+  /** The ids that do not exist here: those in `used` (from idsUsed) and those something is already used for. */
+  function unknownIds(used) {
+    const data = read(), list = here(data), all = [...used]
+    for (const id of Object.keys(data.aliases ?? {})) if (!used.some((u) => u.id === id)) all.push({ id, kind: kindOfType(list.find((x) => x.id === data.aliases[id])?.type), apps: [], elements: 0 })
+    return all.filter((u) => !list.some((x) => x.id === u.id)).map((u) => { const c = aliasOf(u.id, list, data); return { ...u, to: c && kindOfType(c.type) === u.kind ? c.id : null } })
   }
   /** Whether a NocoDB connection's data is read straight from a Postgres connection: { pg, on }. */
   const direct = (id) => read().direct?.[id] ?? { pg: '', on: false }
@@ -150,13 +211,14 @@ export function createStore({ dataDir, keyMaterial, env, names }) {
 
   /** Browser-safe view (no secrets). */
   function publicList() {
-    const list = all()
+    const list = all(), aliases = read().aliases ?? {}
     return list.map((c) => ({
       id: c.id, type: c.type, name: c.name, url: c.url, baseId: c.baseId || '', bases: basesOf(c), headerName: c.headerName || '',
       writable: !!c.writable, host: c.host || '', port: c.port || '', database: c.database || '', user: c.user || '', ssl: !!c.ssl, schema: c.schema || '',
       pollSeconds: c.type === 'n8n' ? undefined : pollSecondsOf(c),
       sslMode: c.type === 'postgres' ? (c.sslMode || (c.ssl ? 'require' : 'off')) : undefined, sslCa: c.sslCa || '', friendlyNames: !!c.friendlyNames,
       ...(c.type === 'nocodb' && resolve('database', c.id)?.noco ? { direct: direct(c.id).pg } : {}),
+      was: Object.keys(aliases).filter((id) => aliasOf(id, list, { aliases })?.id === c.id), // old ids it is used for
       hasSecret: !!c.secret, readonly: !!c.readonly, isDefault: c.id === defaultId(kindOfType(c.type), list),
     }))
   }
@@ -268,5 +330,5 @@ export function createStore({ dataDir, keyMaterial, env, names }) {
     write(data)
   }
 
-  return { publicList, all, resolve, real, saving, direct, setDirect, defaultId, basesOf, create, update, remove, setDefault, httpError, clean, checkUrl, getSetting, setSetting }
+  return { publicList, all, resolve, real, saving, idHere, keysHere, setAlias, unknownIds, direct, setDirect, defaultId, basesOf, create, update, remove, setDefault, httpError, clean, checkUrl, getSetting, setSetting }
 }

@@ -8,6 +8,13 @@
 .rec-head { position: sticky; top: 0; z-index: 2; display: flex; align-items: center; gap: 10px; margin: -16px -16px 12px; padding: 14px 16px 10px; background: var(--panel); border-bottom: 1px solid var(--line); }
 .rec-head .rec-title { margin: 0; flex: 1 1 auto; min-width: 0; font-size: 24px; line-height: 1.2; font-weight: 700; overflow-wrap: anywhere; }
 .rec-head .rec-title.xl { font-size: 32px; }
+/* a long title: smaller, over the whole width, with the buttons under it. A very long one scrolls away, or it would cover the fields. */
+.rec-head.long { flex-wrap: wrap; align-items: flex-start; }
+.rec-head.long .rec-title { flex: 1 1 calc(100% - 50px); font-size: 22px; }
+.rec-head.long .rec-close { order: 1; }
+.rec-head.long .rec-head-btns { order: 2; flex: 1 1 100%; justify-content: flex-start; }
+.rec-head.vast { position: static; }
+.rec-head.vast .rec-title { font-size: 18px; }
 .rec-head .rec-title.blank { color: var(--mute); font-weight: 400; font-size: 14px; }
 .rec-head-btns { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 6px; flex: 0 1 auto; }
 .rec-head-btns .action-btn { margin: 0; }
@@ -21,6 +28,7 @@
 .ed-item.missing { border-style: dashed; }
 
 /* Field values shown large (the heading fields of a popout). */
+.rec-item :is(dd.xl, dd.title), .rec-item .rec-text { overflow-wrap: anywhere; }   /* a word wider than its box breaks, it is not cut off */
 .rec-item dd.xl, .ed-item dd.xl { font-size: 32px; font-weight: 700; line-height: 1.15; white-space: normal; }
 .rec-item dd.title, .ed-item dd.title { font-size: 24px; font-weight: 700; line-height: 1.2; }
 .rec-item dd.large, .ed-item dd.large { font-size: 18px; }

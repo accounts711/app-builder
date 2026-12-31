@@ -7,6 +7,7 @@ import { showText } from './data'
 import { rowsOfDays } from './datescope-core'
 import { drillColumns, drillCount, drillFilters, drillLimit, drillNote, type DrillAt } from './drill-core'
 import { countRecords, getColumns, getRecords, getTableTitle } from './nocodb'
+import { drillFields } from './read-fields'
 import { useTopKeys } from './RecordView'
 import { StackedRecord } from './RelatedRecords'
 import { Sheet } from './Sheet'
@@ -28,9 +29,10 @@ export function DrillPanel({ drill: d, at, onClose }: { drill: DrillConfig; at: 
     setState({})
     const filters = drillFilters(d, at), sort = d.dateField ? { field: d.dateField, dir: 'desc' as const } : undefined
     const q = { viewId: d.viewId, conn: d.connectionId }
-    const ask = (f: Filter[]) => getRecords(d.tableId!, limit, { ...q, filters: f, sort })
+    const columns = getColumns(d.tableId!, d.connectionId)   // (they say which fields the list shows: only those are read)
+    const ask = async (f: Filter[]) => getRecords(d.tableId!, limit, { ...q, filters: f, sort, fields: drillFields(d, await columns) })
     const days = d.dateField && at.start !== undefined && at.end !== undefined ? { field: d.dateField, start: at.start, end: at.end } : undefined
-    Promise.all([getColumns(d.tableId!, d.connectionId), rowsOfDays(ask, filters, days, limit), getTableTitle(d.tableId!, d.connectionId).catch(() => '')])
+    Promise.all([columns, rowsOfDays(ask, filters, days, limit), getTableTitle(d.tableId!, d.connectionId).catch(() => '')])
       .then(async ([cols, r, title]) => {
         const total = r.rows.length >= limit ? await countRecords(d.tableId!, { ...q, filters }).catch(() => undefined) : undefined
         if (on) setState({ cols, rows: r.rows, title: title || undefined, total })

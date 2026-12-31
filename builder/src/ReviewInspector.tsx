@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react'
-import { getConnections, isDb } from './api'
+import { findConn, getConnections, isDb } from './api'
 import type { ConnInfo } from './api'
 import { ColorInput } from './CalendarInspector'
 import { ActionsInspector } from './Actions'
@@ -147,7 +147,7 @@ function SourceCard({ block, src, index, conns, popupViews, onViewsChange, onCha
         <label>Colour<ColorInput value={src.color} onChange={(v) => set({ color: v || undefined })} /></label>
         {dbs.length > 1 && (
           <label>Database connection
-            <select value={src.connectionId ?? ''} onChange={(e) => set({ connectionId: e.target.value || undefined, tableId: undefined, ...reset })}>
+            <select value={findConn(conns, src.connectionId)?.id ?? src.connectionId ?? ''} onChange={(e) => set({ connectionId: e.target.value || undefined, tableId: undefined, ...reset })}>
               <option value="">Default{defaultDb ? ` (${defaultDb.name})` : ''}</option>
               {dbs.filter((x) => !x.isDefault).map((x) => <option key={x.id} value={x.id}>{x.name}</option>)}
             </select>
@@ -215,7 +215,7 @@ function SourceCard({ block, src, index, conns, popupViews, onViewsChange, onCha
             <RecordInspector block={pseudo} columns={columns} sample={sample} popupViews={popupViews} onViewsChange={onViewsChange}
               onChange={(b) => set({ record: b.config.record, recordViewId: b.config.recordViewId, actions: b.config.actions })} />
             <EditingInspector block={editBlock} columns={columns} panelOnly
-              onChange={(b) => set({ editable: b.config.editable || undefined, editRoles: b.config.editRoles, editFields: b.config.editFields, editStyle: b.config.editStyle, editClick: b.config.editClick })} />
+              onChange={(b) => set({ editable: b.config.editable || undefined, editRoles: b.config.editRoles, editFields: b.config.editFields, editStyle: b.config.editStyle, editClick: b.config.editClick, checkPairs: b.config.checkPairs })} />
             <ActionsInspector block={pseudo} sample={sample} noBulk onChange={(b) => set({ actions: b.config.actions })} />
             <label>Most records loaded
               <input type="number" min={20} max={1000} step={20} value={src.limit ?? 300} onChange={(e) => set({ limit: Math.max(20, Math.min(1000, +e.target.value || 300)) })} />

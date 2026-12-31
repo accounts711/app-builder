@@ -1,7 +1,7 @@
 // Pure helpers for buttons that write to the database themselves ("update", "duplicate" and "copy" buttons, no n8n). Only other pure files at run time, so tests can load this file directly.
 import { allows } from './access-core.ts'
 import { askedFields } from './prompts-core.ts'
-import type { ActionButton, ButtonCondition, NcRecord } from './types'
+import type { ActionButton, ButtonCondition, ColumnMeta, NcRecord } from './types'
 
 export const OPS: { op: ButtonCondition['op']; label: string; needsValue: boolean }[] = [
   { op: 'is', label: 'is', needsValue: true },
@@ -32,6 +32,12 @@ export function holdsAll(b: Pick<ActionButton, 'onlyWhen' | 'conditions'>, row: 
   return rulesOf(b).every((c) => holds(c, row))
 }
 
+/** The fields the buttons that change `stage` (set it, or ask for it) also set to the moment they are pressed: a board may want the same when a card is moved. */
+export const stampFields = (list: ActionButton[] | undefined, stage: string): { field: string; value: string }[] => {
+  const by = (list ?? []).filter((b) => b.kind === 'update' && (b.set?.some((s) => s.field === stage) || askedFields(b).includes(stage)))
+  const all = by.flatMap((b) => (b.set ?? []).filter((s) => s.field && s.field !== stage && /^(now|today)$/i.test(String(s.value).trim())).map((s) => ({ field: s.field, value: String(s.value).trim().toLowerCase() })))
+  return all.filter((s, i) => all.findIndex((x) => x.field === s.field) === i)
+}
 export const isUpdate = (b: ActionButton) => b.kind === 'update'
 export const isCopy = (b: ActionButton) => b.kind === 'copy'
 /** Buttons this app carries out itself, so who may press them matters. Every other button sends the row to n8n. */
@@ -48,6 +54,21 @@ export function workflowName(webhook: string): string {
   const s = (webhook ?? '').trim()
   if (!s) return ''
   try { return new URL(s).pathname } catch { return s.startsWith('/') ? s : '/' + s }
+}
+
+/** Why a workflow did not start or finish, in plain words, from what came back for it. */
+export function stepWhy(status: number, text: string): string {
+  let said = text.trim()
+  try { const j = JSON.parse(text) as { error?: unknown; message?: unknown }; said = String((typeof j.error === 'string' && j.error) || (typeof j.message === 'string' && j.message) || '') } catch { if (/^</.test(said)) said = '' }
+  if (status === 502 && /^Upstream unreachable/.test(said)) return 'n8n could not be reached'
+  if (status === 404) return 'n8n does not know this address (is the workflow switched on?)'
+  if ((status === 403 || status === 503) && said) return said.replace(/\.$/, '')
+  return `n8n answered with an error (${status}${said ? `: ${said.slice(0, 120).replace(/\.$/, '')}` : ''})`
+}
+/** The next step's name for people: the last part of its address, "send-home" as "send home". (An address that is only a code says nothing.) */
+export function stepName(b: Pick<ActionButton, 'webhook' | 'label'>): string {
+  const path = workflowName(b.webhook).split('?')[0].replace(/\/+$/, ''), end = path.slice(path.lastIndexOf('/') + 1)
+  return end && !/^[0-9a-f-]{16,}$/i.test(end) ? end.replace(/[-_]+/g, ' ') : b.label || 'workflow'
 }
 
 /**
@@ -103,4 +124,20 @@ export function bulkWarning(b: ActionButton, count: number, skipped = 0): { titl
   const lines = [b.confirm?.trim(), what, skipped ? `${skipped} selected ${skipped === 1 ? 'record does' : 'records do'} not meet the button's rules and will be left alone.` : '', b.kind === 'update' ? 'This cannot be undone in one step.' : '']
   const verb = b.kind === 'update' ? 'Change' : b.kind === 'copy' ? 'Copy' : 'Send'
   return { title: `${b.label || verb} — ${count} ${noun}?`, message: lines.filter(Boolean).join('\n\n'), ok: `${verb} ${count} ${noun}` }
+}
+
+/** Settings of a button the table will not take: a field that is gone, or a choice the field does not have. In plain words, for the inspector. */
+export function buttonProblems(b: ActionButton, cols: ColumnMeta[]): string[] {
+  if (!cols.length || !writes(b)) return []
+  const out: string[] = []
+  const look = (field: string, value: string | undefined, what: string) => {
+    const col = cols.find((c) => c.title === field)
+    if (!col) { out.push(`${what} “${field}”, which is not in the table any more.`); return }
+    if (!value?.trim() || !['SingleSelect', 'MultiSelect'].includes(col.uidt) || !col.options?.length) return
+    const no = (col.uidt === 'MultiSelect' ? value.split(',').map((x) => x.trim()).filter(Boolean) : [value.trim()]).filter((v) => !col.options!.includes(v))
+    if (no.length) out.push(`${what} “${field}” to “${no.join(', ')}”, which is not one of its choices. Choose another value, or add that choice in the table.`)
+  }
+  for (const s of b.set ?? []) if (s.field) look(s.field, s.value, 'It sets')
+  if (isUpdate(b)) for (const p of b.prompts ?? []) { if (!(p.options ?? []).length) look(p.field, undefined, 'It asks for'); for (const o of p.options ?? []) look(p.field, typeof o === 'string' ? o : o.value, 'An answer sets') }
+  return [...new Set(out)]
 }

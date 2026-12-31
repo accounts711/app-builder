@@ -62,7 +62,7 @@ export const TEMPLATES: Template[] = [
 /** Pre-filled pages, like Airtable's table layouts. Picks sensible fields from the table's columns. */
 export function buildTemplate(id: string, tableId: string | undefined, cols: ColumnMeta[]): Block[] {
   if (id === 'blank' || !tableId) return []
-  const plain = cols.filter((c) => !c.pk)
+  const plain = cols.filter((c) => !c.pk && !c.system)
   const select = plain.find((c) => c.uidt === 'SingleSelect')?.title
   const title = plain.find((c) => c.uidt === 'SingleLineText')?.title ?? plain[0]?.title
   const image = plain.find((c) => c.uidt === 'Attachment')?.title

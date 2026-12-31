@@ -355,6 +355,7 @@ export interface BlockConfig {
   historyNocodb?: boolean    // ...and also the changes made in NocoDB itself
   editStyle?: 'plain' | 'box' // record popup: 'box' = editable values look like text boxes and open with one click (default plain: double-click)
   editClick?: EditClick      // how editing starts, in table cells and the record popup: 'double' (default) or 'single' click
+  checkPairs?: boolean       // an end may not be saved before its start (fields named “Start…” / “End…”, “From” / “To”)
   allowFilters?: boolean     // viewers may add their own filter conditions
   filterMatch?: 'all' | 'any' // filters people can change: rows must match all of them (AND, the default) or any one (OR)
   filterMatchLocked?: boolean // true = people cannot switch between all and any (default: they can)
@@ -372,13 +373,14 @@ export interface BlockConfig {
   groupBy?: string           // kanban / bar: field to group by. grid / gallery: rows are shown in collapsible groups by this field
   laneOrder?: string[]       // kanban: the order of the columns (values not listed come after, in the order they appear)
   hiddenLanes?: string[]     // kanban: values whose column is not shown
+  moveSet?: { field: string; value: string }[]   // kanban: also set when a card is moved to another column, like a button's `set` ("now", "today" or a fixed value)
   related?: RelatedSetup     // relatedlist: the rows listed under each parent row
   titleTemplate?: string     // relatedlist: a parent's heading, e.g. "{Start Time} · {Title}" (heading-core.ts)
   lineFields?: string[]      // relatedlist: fields of the parent written under its heading
   open?: 'none' | 'first' | 'first-upcoming' | 'all'   // relatedlist: which parents are open to begin with (default none)
   finishedLast?: boolean     // relatedlist: what is over moves to the end
   startField?: string        // relatedlist: when a parent starts (default: the date field of its dates)
-  endField?: string          // relatedlist: when it ends (default: `lasts` minutes after the start)
+  endField?: string          // relatedlist: when it ends (default: the "End…" field that goes with a "Start…" one, else `lasts` minutes after the start)
   lasts?: number             // relatedlist: minutes, when there is no end field (default 120)
   sameHeading?: boolean      // relatedlist: parents with the same heading are shown as one
   countLabel?: string        // relatedlist: the word after the count beside a heading, e.g. "people"
@@ -592,8 +594,10 @@ export interface FormField {
   hidden?: boolean           // not shown: every new record gets `default` for this field (the server applies it)
   camera?: boolean           // picture fields: on a phone, open the camera straight away
   scan?: boolean             // number / text fields: offer a barcode / QR scanner button
+  notBefore?: string         // date, date-time and time fields: another field of this form (same type) this one must not be before. The server checks it too.
 }
 export interface FormConfig {
+  checkPairs?: boolean       // an end may not be saved before its start (fields named “Start…” / “End…”, “From” / “To”)
   fields: FormField[]
   roles?: Who[]              // which roles and named people may add records (admins always can)
   columns?: 1 | 2
@@ -635,6 +639,7 @@ export interface ReviewSource {
   editFields?: string[]      // the fields that may be edited. Nothing is editable until fields are ticked.
   editStyle?: 'plain' | 'box' // 'box' = editable values in the record panel look like text boxes and open with one click
   editClick?: EditClick      // 'single' = one click starts editing (default double-click; dropdowns always one)
+  checkPairs?: boolean       // an end may not be saved before its start (fields named “Start…” / “End…”, “From” / “To”)
   recordViewId?: string      // OR a saved popup layout shared with other elements (wins over `record`)
   limit?: number             // most rows loaded (default 300, up to 1000)
 }
@@ -715,6 +720,7 @@ export interface CalSource {
   editFields?: string[]           // the fields that may be edited. Nothing is editable until fields are ticked.
   editStyle?: 'plain' | 'box'     // 'box' = editable values look like text boxes and open with one click
   editClick?: EditClick           // 'single' = one click starts editing (default double-click; dropdowns always one)
+  checkPairs?: boolean            // an end may not be saved before its start (fields named “Start…” / “End…”, “From” / “To”)
 }
 export interface CalendarConfig {
   sources: CalSource[]
@@ -848,6 +854,7 @@ export interface ColumnMeta {
   title: string
   uidt: string
   pk?: boolean
+  system?: boolean           // NocoDB's own bookkeeping (nc_order, keys behind links …): in no automatic list of fields, only where someone chose it by name
   id?: string                // NocoDB column id (needed to set link fields)
   options?: string[]         // choices of a single/multi select field
   colors?: Record<string, string>   // choice -> colour, as set in NocoDB

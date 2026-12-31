@@ -8,7 +8,7 @@ import type { ColumnMeta, RelatedAction, RelatedSetup, TableMeta } from './types
 
 type Values = Record<string, string>
 const DATES = ['Date', 'DateTime']
-const usable = (cols: ColumnMeta[]) => cols.filter((c) => !c.pk && isEditableType(c) && c.uidt !== 'Attachment' && !['Links', 'LinkToAnotherRecord'].includes(c.uidt))
+const usable = (cols: ColumnMeta[]) => cols.filter((c) => !c.pk && isEditableType(c) && c.uidt !== 'Attachment' && c.uidt !== 'MultiSelect' && !['Links', 'LinkToAnotherRecord'].includes(c.uidt))
 
 /** Field and value pairs: what the button writes. */
 function Pairs({ legend, value, cols, onChange, hint, free }: { legend: string; value: Values; cols: ColumnMeta[]; onChange: (v: Values) => void; hint?: string; free?: boolean }) {
@@ -19,7 +19,7 @@ function Pairs({ legend, value, cols, onChange, hint, free }: { legend: string; 
         const col = cols.find((c) => c.title === f)
         return <div key={f} className="frow">
           <span style={{ flex: 1 }}>{f}{cols.length > 0 && !col && <small className="ss-err"> not in this table</small>}</span>
-          {!free && col?.options?.length ? <select aria-label={`Value of ${f}`} value={v} onChange={(e) => onChange({ ...value, [f]: e.target.value })}><option value="">(empty)</option>{v && !col.options.includes(v) && <option>{v}</option>}{col.options.map((o) => <option key={o}>{o}</option>)}</select>
+          {!free && col?.options?.length ? <select aria-label={`Value of ${f}`} value={v} onChange={(e) => onChange({ ...value, [f]: e.target.value })}><option value="">(empty)</option>{v && !col.options.includes(v) && <option value={v}>{v} (not one of its choices)</option>}{col.options.map((o) => <option key={o}>{o}</option>)}</select>
             : <input aria-label={`Value of ${f}`} style={{ flex: 1 }} value={v} placeholder={free ? '{Barcode}' : col && DATES.includes(col.uidt) ? 'now, today or a date' : col?.uidt === 'Checkbox' ? 'true or false' : ''} onChange={(e) => onChange({ ...value, [f]: e.target.value })} />}
           <button type="button" className="x" aria-label={`Remove ${f}`} onClick={() => onChange(Object.fromEntries(has.filter(([k]) => k !== f)))}>✕</button>
         </div>

@@ -1,9 +1,9 @@
 import { useEffect, useMemo, useState } from 'react'
-import { getConnections, isDb, saveApp } from './api'
+import { findConn, getConnections, isDb, saveApp } from './api'
 import type { ConnInfo } from './api'
 import { askChoice } from './dialogs'
 import { listTables, listViews } from './nocodb'
-import { applyMapping, collectRefs, describeLayout, exportFileName, makeExport, parseImport, planMapping, workingCopy } from './portable'
+import { applyMapping, brokenBy, collectRefs, describeLayout, exportFileName, makeExport, parseImport, planMapping, rewriteRefs, workingCopy } from './portable'
 import type { ExportedApp, ExportRefs, Mapping, TargetCatalog } from './portable'
 import type { AppLayout, AppRow, TableMeta } from './types'
 
@@ -14,12 +14,18 @@ export async function nameRefs(layout: AppLayout): Promise<ExportRefs> {
   const conns = await getConnections().catch(() => [] as ConnInfo[])
   const tables = new Map<string, TableMeta[]>()
   const tablesOf = async (c?: string) => { const k = c ?? ''; if (!tables.has(k)) tables.set(k, await listTables(c).catch(() => [])); return tables.get(k)! }
-  const connections = refs.connections.map((c) => { const f = conns.find((x) => x.id === c.id); return { ...c, name: f?.name, type: f?.type } })
+  const connections = refs.connections.map((c) => { const f = findConn(conns, c.id); return { ...c, name: f?.name, type: f?.type } })
   const tableRefs = await Promise.all(refs.tables.map(async (t) => ({ ...t, title: (await tablesOf(t.connectionId)).find((x) => x.id === t.id)?.title })))
   const views = await Promise.all(refs.views.map(async (v) => ({
     ...v, title: v.tableId ? (await listViews(v.tableId, v.connectionId).catch(() => [])).find((x) => x.id === v.id)?.title : undefined,
   })))
   return { connections, tables: tableRefs, views }
+}
+
+/** An old connection id that a connection here is used for (Settings > Connections) leaves as that connection's own id. */
+async function withOwnIds(layout: AppLayout): Promise<AppLayout> {
+  const conns = await getConnections().catch(() => [] as ConnInfo[])
+  return conns.some((c) => c.was?.length) ? rewriteRefs(layout, { connection: (id) => findConn(conns, id)?.id ?? id }) : layout
 }
 
 export function download(name: string, text: string) {
@@ -43,7 +49,7 @@ export async function exportApps(apps: AppRow[], single = apps.length === 1): Pr
   }
   const items: ExportedApp[] = []
   for (const a of apps) {
-    const layout = workingCopy(a, which)
+    const layout = await withOwnIds(workingCopy(a, which))
     items.push({ name: layout.name, published: a.published !== false, layout, refs: await nameRefs(layout) })
   }
   const file = makeExport(items)
@@ -59,7 +65,7 @@ const keyT = (c: string | undefined, t: string) => `${c ?? ''}|${t}`
 export async function buildCatalog(): Promise<TargetCatalog> {
   const conns = await getConnections()
   const cat: TargetCatalog = {
-    connections: conns.map((c) => ({ id: c.id, name: c.name, kind: isDb(c.type) ? 'database' : 'n8n', type: c.type, isDefault: c.isDefault })),
+    connections: conns.map((c) => ({ id: c.id, name: c.name, kind: isDb(c.type) ? 'database' : 'n8n', type: c.type, isDefault: c.isDefault, was: c.was })),
     tables: {}, views: {},
   }
   await Promise.all([
@@ -100,6 +106,7 @@ export function ImportDialog({ existing, onClose, onDone }: { existing: string[]
   const [cat, setCat] = useState<TargetCatalog>()
   const [fixed, setFixed] = useState<Record<string, string | null>>({})
   const [mapping, setMapping] = useState<Mapping>()
+  const [ready, setReady] = useState(false)   // false while the matching for the latest choices is still being worked out: importing would use the old one
   const [busy, setBusy] = useState(false)
   const picked = useMemo(() => (parsed ? parsed.apps.map((_, i) => i).filter((i) => pick[i]) : []), [parsed, pick])
   const refs = useMemo(() => (parsed ? mergeRefs(parsed, picked) : undefined), [parsed, picked])
@@ -125,6 +132,7 @@ export function ImportDialog({ existing, onClose, onDone }: { existing: string[]
 
   // Work out where each connection, table and view should go on this server. Names are matched, and you can change any choice.
   useEffect(() => {
+    setReady(false)
     if (!refs) { setMapping(undefined); return }
     let cancelled = false
     ;(async () => {
@@ -134,6 +142,7 @@ export function ImportDialog({ existing, onClose, onDone }: { existing: string[]
       if (cancelled) return
       setCat({ ...c })
       setMapping(planMapping(refs, c, { connections: fixed }))
+      setReady(true)
     })().catch((e) => { if (!cancelled) setErr(String((e as Error).message ?? e)) })
     return () => { cancelled = true }
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -145,7 +154,20 @@ export function ImportDialog({ existing, onClose, onDone }: { existing: string[]
     const nc = oldConn === undefined ? '' : mapping?.connections[oldConn]
     return nc === null || nc === undefined ? [] : cat?.tables[nc] ?? []
   }
-  const unresolved = mapping ? Object.values(mapping.connections).filter((x) => x === null).length + Object.values(mapping.tables).filter((x) => x === null).length : 0
+  const lostConn = (id?: string) => id !== undefined && !!mapping && (mapping.connections[id] ?? null) === null
+  // the tables of a connection that is not chosen yet can't be: it is asked for first
+  const shownTables = refs?.tables.filter((t) => !lostConn(t.connectionId)) ?? []
+  const unresolved = mapping && refs ? refs.connections.filter((c) => lostConn(c.id)).length + shownTables.filter((t) => (mapping.tables[keyT(t.connectionId, t.id)] ?? null) === null).length : 0
+  const guessed = Object.keys(mapping?.chosen ?? {}).length
+  const broken = useMemo(() => {
+    const sum = { elements: 0, pages: 0, connections: {} as Record<string, number> }
+    if (parsed && mapping) for (const i of picked) {
+      const b = brokenBy(parsed.apps[i].layout, mapping)
+      sum.elements += b.elements; sum.pages += b.pages
+      for (const [c, n] of Object.entries(b.connections)) sum.connections[c] = (sum.connections[c] ?? 0) + n
+    }
+    return sum
+  }, [parsed, picked, mapping])
   const droppedViews = mapping ? Object.values(mapping.views).filter((x) => x === null).length : 0
 
   const run = async () => {
@@ -190,25 +212,27 @@ export function ImportDialog({ existing, onClose, onDone }: { existing: string[]
             </div>
 
             {refs && (refs.connections.length > 0 || refs.tables.length > 0) && (
-              <details className="sect" open={unresolved > 0}>
-                <summary>Connections and tables{unresolved ? ` · ${unresolved} to check` : ' · matched'}</summary>
+              <details className="sect" open={unresolved > 0 || guessed > 0 || Object.keys(fixed).length > 0}>
+                <summary>Connections and tables{unresolved ? ` · ${unresolved} to choose` : guessed ? ' · chosen for you, please check' : ' · matched'}</summary>
                 {!mapping ? <small className="hint">Matching…</small> : (
                   <div className="stack">
-                    <small className="hint">Tables and connections have different ids on each server, so they are matched by name. Anything left as “keep as is” will show an error in the app until you pick one in the builder.</small>
+                    <small className="hint">Tables and connections can have other ids and names on each server, so they are matched by both. Anything left as “keep as is” will show an error in the app until you pick one in the builder.</small>
                     {refs.connections.map((c) => (
-                      <label key={c.id}>{c.kind === 'n8n' ? 'n8n' : 'Database'}: {c.name ?? c.id}
+                      <label key={c.id} className={lostConn(c.id) ? 'imp-miss' : undefined}>{c.kind === 'n8n' ? 'n8n' : 'Database'}: {c.name ?? c.id}
                         <select value={mapping.connections[c.id] === null ? '__keep' : mapping.connections[c.id] === '' ? '__default' : mapping.connections[c.id] ?? '__keep'}
                           onChange={(e) => setFixed({ ...fixed, [c.id]: e.target.value === '__keep' ? null : e.target.value === '__default' ? '' : e.target.value })}>
                           {c.kind === 'database' && <option value="__default">This server’s default database</option>}
                           {targetsFor(c.kind).map((t) => <option key={t.id} value={t.id}>{t.name}</option>)}
-                          <option value="__keep">{mapping.connections[c.id] === null ? '— not matched: keep as is —' : 'Keep as is (don’t map)'}</option>
+                          <option value="__keep">{mapping.connections[c.id] === null ? '— not found here: choose one —' : 'Keep as is (don’t map)'}</option>
                         </select>
+                        {mapping.chosen?.[c.id] && <small className="hint">Chosen for you: {mapping.chosen[c.id]}. Change it if that is wrong.</small>}
+                        {lostConn(c.id) && <small className="ss-err">{targetsFor(c.kind).length === 0 ? `There is no ${c.kind === 'n8n' ? 'n8n' : 'database'} connection here yet: add one in Settings first.` : 'Choose the connection to use here.'}{broken.connections[c.id] ? ` ${broken.connections[c.id]} element${broken.connections[c.id] === 1 ? ' needs' : 's need'} it.` : ''}</small>}
                       </label>
                     ))}
-                    {refs.tables.map((t) => {
+                    {shownTables.map((t) => {
                       const k = keyT(t.connectionId, t.id)
                       return (
-                        <label key={k}>Table: {t.title ?? t.id} <small className="hint">in {connName(t.connectionId)}</small>
+                        <label key={k} className={mapping.tables[k] === null ? 'imp-miss' : undefined}>Table: {t.title ?? t.id} <small className="hint">in {connName(t.connectionId)}</small>
                           <select value={mapping.tables[k] ?? ''} onChange={(e) => setMapping({ ...mapping, tables: { ...mapping.tables, [k]: e.target.value || null } })}>
                             <option value="">{mapping.tables[k] === null ? '— not matched: keep as is —' : 'Keep as is'}</option>
                             {tableOptions(t.connectionId).map((x) => <option key={x.id} value={x.id}>{x.title}</option>)}
@@ -223,9 +247,10 @@ export function ImportDialog({ existing, onClose, onDone }: { existing: string[]
             )}
           </>
         )}
+        {ready && broken.elements > 0 && <div className="banner bad inline" role="alert"><b>{broken.elements} element{broken.elements === 1 ? '' : 's'} on {broken.pages} page{broken.pages === 1 ? '' : 's'} will not work, or only partly.</b> They use a connection or table that was not found here. Choose the ones marked in red above before you import.</div>}
         <div className="dialog-btns">
           <button type="button" onClick={onClose}>Cancel</button>
-          <button type="button" className="primary" disabled={busy || !parsed || !mapping || picked.length === 0} onClick={run}>{busy ? 'Importing…' : `Import ${picked.length || ''} app${picked.length === 1 ? '' : 's'}`}</button>
+          <button type="button" className="primary" disabled={busy || !parsed || !ready || picked.length === 0} onClick={run}>{busy ? 'Importing…' : `Import ${broken.elements ? 'anyway: ' : ''}${picked.length || ''} app${picked.length === 1 ? '' : 's'}`}</button>
         </div>
         {fileName && !parsed && !err && <small className="hint">Reading {fileName}…</small>}
       </div>

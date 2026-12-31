@@ -203,6 +203,7 @@ test('staff only see published apps; table data is read through the proxy', asyn
 
 test('staff cannot read tables that no visible page uses', async () => {
   assert.equal((await sup('GET', `/nocodb/@${connId}/api/v2/tables/secret_table/records`)).status, 403)
+  assert.equal((await sup('GET', `/nocodb/@${connId}/api/v2/tables/secret_table/records?fields=Id,Photo&pictures=fresh`)).status, 403) // nor by asking for links to pictures
 })
 
 test('a calendar block opens up every table it uses (and only those)', async () => {
@@ -855,7 +856,8 @@ test('date & time, pictures, links, copies, prompts and several conditions: the 
   assert.deepEqual(linksOf[row.Id], [102])                                             // linked through the links API, not the record
   assert.equal((await sup('POST', '/api/records', { appId: id, blockId: 'f2', values: { Item: 'Cup', Photo: { upload: 'nope' } } })).status, 400)
   assert.equal((await sup('POST', '/api/records', { appId: id, blockId: 'f2', values: { Item: 'Cup', Photo: 'typed' } })).status, 400)
-  assert.equal((await sup('POST', '/api/records', { appId: id, blockId: 'f2', values: { Item: 'Cup', Days: '999' } })).status, 400)  // no such record to link
+  const half = await sup('POST', '/api/records', { appId: id, blockId: 'f2', values: { Item: 'Cup', Days: '999' } })  // no such record to link: the record is there, and that is said
+  assert.equal(half.status, 200); assert.match(half.json.notes[0], /could not be linked: No record “999”/)
 
   // Editing a record: a date-time with a zone is kept as that moment; pictures are added and removed; a link is swapped.
   const edit = (changes) => sup('PATCH', '/api/records', { appId: id, blockId: 'g2', key: row.Id, changes })
@@ -866,7 +868,16 @@ test('date & time, pictures, links, copies, prompts and several conditions: the 
   assert.equal(up2.status, 200, up2.text)
   assert.equal((await edit({ Photo: { upload: up2.json.upload, remove: ['cup.png'] } })).status, 200)
   assert.deepEqual(row.Photo.map((a) => a.title), ['bowl.png'])
-  assert.equal((await edit({ Photo: { upload: up2.json.upload } })).status, 400)   // an upload is used once
+  const twice = await edit({ Photo: { upload: up2.json.upload } })   // sent once more ("Try again" after an answer that got lost): it is there once
+  assert.equal(twice.status, 200); assert.equal(twice.json.row.Photo.filter((x) => x.path === twice.json.row.Photo.at(-1).path).length, 1)
+  assert.equal((await sup('POST', '/api/records', { appId: id, blockId: 'f2', values: { Item: 'Cup', Photo: { upload: up2.json.upload } } })).status, 409)   // and another record does not get it
+  // Phones call every photo image.jpg: exactly the one named goes, a name alone is not enough, and undo puts it back.
+  const phone = (n) => ({ id: 'at' + n, title: 'image.jpg', path: `download/${n}.jpg` }); row.Photo = [phone(1), phone(2), phone(3)]
+  const byName = await edit({ Photo: { remove: ['image.jpg'] } }); assert.equal(byName.status, 409); assert.match(byName.json.error, /3 pictures/); assert.equal(row.Photo.length, 3)
+  const off = await edit({ Photo: { remove: [{ id: 'at2', path: 'download/2.jpg', at: 1 }] } }); assert.equal(off.status, 200, off.text); assert.deepEqual(row.Photo.map((a) => a.id), ['at1', 'at3'])
+  assert.equal((await edit({ Photo: { remove: [{ id: 'at2', at: 1 }] } })).status, 409)
+  assert.equal((await sup('POST', '/api/records/undo', { undo: off.json.undo })).status, 200); assert.deepEqual(row.Photo.map((a) => a.id), ['at1', 'at2', 'at3'])
+  const both = await Promise.all([edit({ Photo: { remove: [{ id: 'at1' }] } }), edit({ Photo: { remove: [{ id: 'at3' }] } })]); assert.deepEqual(both.map((r) => r.status), [200, 200]); assert.deepEqual(row.Photo.map((a) => a.id), ['at2'])
   assert.equal((await edit({ Photo: null })).status, 200); assert.deepEqual(row.Photo, [])
   assert.equal((await edit({ Days: '101' })).status, 200); assert.deepEqual(linksOf[row.Id], [101])
   assert.equal((await edit({ Days: null })).status, 200); assert.deepEqual(linksOf[row.Id], [])

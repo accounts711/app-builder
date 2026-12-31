@@ -265,6 +265,9 @@ export function toNum(v: unknown): number {
   return s === '' ? NaN : Number(s)
 }
 
+/** Can a name in a formula mean this field? (The exact name wins, then one that differs only in capitals, then in spaces and signs.) */
+export const sameName = (field: string, name: string): boolean => field === name || field.toLowerCase() === name.toLowerCase() || squash(field) === squash(name)
+
 /** Works out one row's value for a per-row formula such as [Qty] * [Price]. */
 export function rowValue(ast: Ast, row: Row): number {
   const keys = Object.keys(row)

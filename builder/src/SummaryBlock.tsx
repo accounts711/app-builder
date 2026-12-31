@@ -3,12 +3,13 @@ import { useContext, useMemo, useRef, useEffect } from 'react'
 import { scopeSel } from './daterange-core'
 import { DateRangeCtx, useToday } from './daterange-ctx'
 import { before, figureRead, rowsOf, useFigureRows } from './figure-rows'
+import { figureWants } from './read-fields'
 import { summaryPlan, templateProblems, usedInTemplate, writeSummary } from './summary-core'
 import type { SummaryResult } from './summary-core'
 import { datedFigure, figureDateField, figureDays } from './supersum-dates-core'
 import { figureValue } from './supersum-core'
 import { publish } from './SuperSumBlock'
-import type { Block, SummaryConfig } from './types'
+import type { Block, SummaryConfig, SummaryFigure } from './types'
 import './css/daterange.css'
 import './css/results.css'
 
@@ -21,9 +22,10 @@ export function SummaryBlock({ block, hints }: { block: Block; hints?: boolean }
   const sel = scopeSel(scope, page?.sel), today = useToday(!!sel), compare = page?.compare
   const { used, compared } = useMemo(() => usedInTemplate(cfg), [cfg])
   const figs = used.filter((f) => f.tableId)
+  const wants = (f: SummaryFigure) => (hints ? undefined : figureWants(f, scope, f))
   const reads = [
-    ...figs.map((f) => figureRead(f.id, datedFigure(f, scope, sel, compare, today), figureDays(f, scope, sel, compare, today))),
-    ...figs.filter((f) => compared.includes(f)).flatMap((f) => { const p = summaryPlan(f, cfg, scope, sel, today); return (p?.reads ?? []).map((x) => figureRead(before(f.id), x, { field: figureDateField(x, scope)!, ...p!.windows!.prev })) }),
+    ...figs.map((f) => figureRead(f.id, datedFigure(f, scope, sel, compare, today), figureDays(f, scope, sel, compare, today), undefined, wants(f))),
+    ...figs.filter((f) => compared.includes(f)).flatMap((f) => { const p = summaryPlan(f, cfg, scope, sel, today); return (p?.reads ?? []).map((x) => figureRead(before(f.id), x, { field: figureDateField(x, scope)!, ...p!.windows!.prev }, undefined, wants(f))) }),
   ]
   const data = useFigureRows(reads, block.config.refreshSec), keyAll = reads.map((r) => r.id + r.key).join('|')
   const ready = reads.every((r) => data[r.id]?.key === r.key), failed = reads.filter((r) => data[r.id]?.err)

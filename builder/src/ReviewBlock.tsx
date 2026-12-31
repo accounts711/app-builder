@@ -3,12 +3,13 @@ import { useCallback, useContext, useEffect, useMemo, useRef, useState } from 'r
 import { heightPx } from './height-core'
 import type { CSSProperties, ReactNode } from 'react'
 import { updateRecord } from './api'
-import { ConnContext, firstImage } from './attachments'
+import { ConnContext, Pic, firstImage } from './attachments'
+import type { Att } from './attachments'
 import { ActionCtx, canEditBlock, EditCtx, makeEditApi, sourceAsBlock } from './editing'
 import type { EditApi } from './editing'
 import { startLive } from './live'
 import { LiveScopeCtx } from './page-ctx'
-import { getColumns, getPage, getSignature } from './nocodb'
+import { getColumns, getPage, questionSignature } from './nocodb'
 import { barNode, searchNode } from './bar-where'
 import { textHas } from './search-core'
 import type { WhereNode } from './where'
@@ -49,9 +50,9 @@ interface Item {
 const usable = (s: ReviewSource) => !!s.tableId
 // A thumbnail can come from a link field now, and a link to a web page (not a picture) would show a broken image: hide it
 // instead. Keyed by address at the call site, so a new address gets a fresh try.
-function Thumb({ src }: { src: string }) {
+function Thumb({ a }: { a: Att }) {
   const [broken, setBroken] = useState(false)
-  return broken ? null : <img className="rv-thumb" src={src} alt="" loading="lazy" draggable={false} onError={() => setBroken(true)} />
+  return broken ? null : <Pic a={a} className="rv-thumb" alt="" loading="lazy" draggable={false} onBroken={() => setBroken(true)} />
 }
 
 const accentOf = (s: ReviewSource, i: number) => s.color || ['#2563eb', '#16a34a', '#ea580c', '#9333ea', '#0891b2', '#dc2626', '#ca8a04', '#db2777'][i % 8]
@@ -167,7 +168,7 @@ export function ReviewBlock({ block, popupViews }: { block: Block; popupViews: P
   useEffect(() => startLive(
     sources.filter((s) => s.tableId).map((s) => ({
       id: s.id, tableId: s.tableId!, conn: s.connectionId, reload: () => { void loadOne(s) },
-      signature: () => getSignature(s.tableId!, { viewId: s.viewId, filters: s.filters, conn: s.connectionId }),
+      signature: () => questionSignature(s.tableId!, { viewId: s.viewId, filters: s.filters, conn: s.connectionId }),
     })), sec, liveScope),
     // eslint-disable-next-line react-hooks/exhaustive-deps
     [keyAll, sec, loadOne])
@@ -226,24 +227,18 @@ export function ReviewBlock({ block, popupViews }: { block: Block; popupViews: P
 
   // Keep a valid record selected: the first one in the list when nothing (or something that is no longer listed) is chosen.
   // When the chosen record leaves the list (an edit made it fail a filter, say), the one that took its place is chosen, not the top.
-  // With a finger, a record that leaves the list because of a colleague stays on screen until the person moves on: a panel that
-  // changed by itself would throw away what is being typed, and put another record under the finger. (Their own change moves on.)
+  // A record that leaves the list because it was changed, by this person or a colleague, stays on screen (and in the list, greyed) until
+  // the person moves on: a panel that changed by itself would throw away what is being typed, and put the next record, with the same
+  // buttons, under the finger. (A button with "then go to the next record" does move on.)
   const listed = items.find((it) => it.key === sel)
   const looking = JSON.stringify([q, bar, [...hidden]])
-  const held = useRef<{ it: Item; looking: string }>(undefined), mine = useRef({ key: '', at: 0 })
+  const held = useRef<{ it: Item; looking: string }>(undefined)
   if (listed) held.current = { it: listed, looking }
-  // ...unless something has been opened over the record since: then it stays too, until what is typed there is saved (which is a new
-  // change of their own) or the person moves on.
-  if (!listed && mine.current.key === sel && busyOver()) mine.current = { key: '', at: 0 }
-  // Read again since their change and still listed: that change did not take it out, so whatever does so later is a colleague's.
-  if (listed && mine.current.key === sel && (data[listed.src.id]?.from ?? 0) > mine.current.at) mine.current = { key: '', at: 0 }
-  const onList = useRef(new Set<string>())
-  onList.current = useMemo(() => new Set(items.map((it) => it.key)), [items])
-  const last = held.current, kept = !listed && touch && last && last.it.key === sel && last.looking === looking && mine.current.key !== sel ? last.it : undefined
+  const last = held.current, kept = !listed && last && last.it.key === sel && last.looking === looking ? last.it : undefined
   const current = listed ?? (kept && (all.find((it) => it.key === sel) ?? kept))
-  // (their own change to a record that is only being kept, or taking one back, does not send it away)
-  const own = (it: Item, now?: NcRecord) => { if (onList.current.has(it.key)) mine.current = { key: it.key, at: Date.now() }; const h = held.current; if (now && h?.it.key === it.key) h.it = { ...h.it, row: { ...h.it.row, ...now } } }
-  const lastPos = useRef(0)
+  // (a change to a record that is only being kept shows too)
+  const own = (it: Item, now: NcRecord) => { const h = held.current; if (h?.it.key === it.key) { h.it = { ...h.it, row: { ...h.it.row, ...now } }; again((n) => n + 1) } }
+  const lastPos = useRef(0), [, again] = useState(0)
   if (listed) lastPos.current = items.indexOf(listed)
   useEffect(() => {
     if (current) return
@@ -253,11 +248,11 @@ export function ReviewBlock({ block, popupViews }: { block: Block; popupViews: P
   useEffect(() => { listRef.current?.querySelector('[aria-selected="true"]')?.scrollIntoView({ block: 'nearest' }) }, [current?.key])
 
   // Editing the record panel: only in the finished app and Preview (never on the builder canvas), only for tables that allow it.
-  const save = useCallback(async (it: Item, src: ReviewSource, cols: ColumnMeta[], row: NcRecord, field: string, value: unknown) => {
+  const save = useCallback(async (it: Item, src: ReviewSource, cols: ColumnMeta[], row: NcRecord, field: string, value: unknown, again?: boolean) => {
     const keyField = cols.find((c) => c.pk)?.title
     if (!keyField || ctx.appId == null) throw new Error('Save the app first, then open it to edit records.')
     const key = row[keyField]
-    const res = await updateRecord(ctx.appId, block, key, { [field]: value }, 'popup', { id: src.id, tableId: src.tableId })
+    const res = await updateRecord(ctx.appId, block, key, { [field]: value }, 'popup', { id: src.id, tableId: src.tableId }, false, again ? { [field]: row[field] ?? null } : undefined)
     const show = (now: NcRecord) => setData((d) => d[src.id] ? { ...d, [src.id]: { ...d[src.id], rows: d[src.id].rows.map((r) => (r[keyField] === key ? { ...r, ...now } : r)) } } : d)
     own(it, res.row)
     show(res.row)
@@ -266,14 +261,15 @@ export function ReviewBlock({ block, popupViews }: { block: Block; popupViews: P
   const editFor = (it: Item): EditApi | undefined => {
     if (ctx.appId == null) return undefined
     const sb = sourceAsBlock(block, it.src)
-    return canEditBlock(sb, ctx.role, ctx.user) ? makeEditApi(sb, it.cols, (r, f, v) => save(it, it.src, it.cols, r, f, v), 'popup', it.src.id) : undefined
+    return canEditBlock(sb, ctx.role, ctx.user) ? makeEditApi(sb, it.cols, (r, f, v, _, again) => save(it, it.src, it.cols, r, f, v, again), 'popup', it.src.id) : undefined
   }
 
   /** Record buttons that change a record: which table the server should look in, and how the list and panel show the new values. */
   const actionScope = (it: Item) => ({
     blockId: block.id,
     sourceId: it.src.id,
-    reload: () => { own(it); void loadOne(it.src) },
+    reload: () => { void loadOne(it.src) },
+    keyField: it.cols.find((c) => c.pk)?.title,
     next: () => go(1),   // "then go to the next record" buttons step down the list
     applyRow: (key: unknown, row: NcRecord) => {
       const k = it.cols.find((c) => c.pk)?.title
@@ -310,11 +306,12 @@ export function ReviewBlock({ block, popupViews }: { block: Block; popupViews: P
   const card = (it: Item) => {
     const img = it.src.imageField ? firstImage(it.row[it.src.imageField], it.src.connectionId) : undefined
     return (
-      <div key={it.key} role="option" aria-selected={current?.key === it.key} className={'rv-card' + (current?.key === it.key ? ' sel' : '')}
+      <div key={it.key} role="option" aria-selected={current?.key === it.key} className={'rv-card' + (current?.key === it.key ? ' sel' + (listed ? '' : ' row-left') : '')}
         style={{ '--c': accentOf(it.src, it.index) } as CSSProperties} onClick={() => { setSel(it.key); if (upright) setPanel(true) }}>
-        {img && <Thumb key={img.thumb} src={img.thumb} />}
+        {img && <Thumb key={img.thumb} a={img} />}
         <div className="rv-main">
           <b className="rv-title">{it.title}</b>
+          {!listed && current?.key === it.key && <small className="left-note">No longer in this list</small>}
           {it.subs.map((s, i) => <small key={i} className="rv-sub">{s}</small>)}
           {it.badges.length > 0 && (
             <div className="rv-badges">
@@ -355,6 +352,8 @@ export function ReviewBlock({ block, popupViews }: { block: Block; popupViews: P
         <div className="rv-scroll" ref={listRef} role="listbox" tabIndex={0} aria-label="Records">
           {sources.filter((s) => !hidden.has(s.id)).map((s) => {
             const mine = items.filter((it) => it.src.id === s.id)
+            // the record on screen that has just left the list keeps its place in it until another one is chosen
+            if (current && !listed && current.src.id === s.id) mine.splice(Math.max(0, Math.min(mine.length, lastPos.current - items.findIndex((it) => it.src.id === s.id))), 0, current)
             if (!mine.length) return null
             return (
               <div key={s.id} className="rv-group">

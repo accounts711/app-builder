@@ -10,6 +10,9 @@ import { linkKey, linkTitle } from './form-core'
 
 interface Option { key: string; title: string }
 
+/** A list that opens near the edge of a short table is scrolled into view, or only its first line could be seen. */
+const shownWhole = (el: HTMLElement | null) => { if (el) requestAnimationFrame(() => el.scrollIntoView({ block: 'nearest' })) }
+
 /**
  * Chooses the one record a link field points at: a search box, the matching records underneath (newest first, narrowed as you
  * type), and "none". `value` is the record's key (or the raw cell value from NocoDB); `onChange` gets the chosen key or null.
@@ -99,7 +102,7 @@ export function LinkPicker({ block, field, value, appId, sourceId, onChange, onC
         onBlur={() => { if (cell) giveUp(); else { setOpen(false); setQ('') } }} />
       {!open && current && !disabled && <button type="button" className="lp-clear" aria-label="Clear" onMouseDown={(e) => e.preventDefault()} onClick={() => choose(null)}>✕</button>}
       {open && (
-        <ul className="lp-list" role="listbox" onMouseDown={(e) => e.preventDefault() /* keep the box focused so the click lands before blur */}>
+        <ul className="lp-list" role="listbox" ref={shownWhole} onMouseDown={(e) => e.preventDefault() /* keep the box focused so the click lands before blur */}>
           <li role="option" aria-selected={current === null} className={'none' + (hi === 0 ? ' on' : '') + (current === null ? ' sel' : '')} onClick={() => choose(null)}>— none —</li>
           {opts.map((o, i) => (
             <li key={o.key} role="option" aria-selected={o.key === current} className={(hi === i + 1 ? 'on' : '') + (o.key === current ? ' sel' : '')} onMouseEnter={() => setHi(i + 1)} onClick={() => choose(o)}>{o.title || o.key}</li>

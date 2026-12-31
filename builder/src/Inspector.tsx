@@ -12,7 +12,7 @@ import { pictureFieldOptions, PICTURE_LINK_HINT } from './record-core'
 import { SuperSumInspector } from './SuperSumInspector'
 import { EditingInspector } from './editing'
 import { FilterBarInspector } from './FilterBar'
-import { getConnections, isDb } from './api'
+import { findConn, getConnections, isDb } from './api'
 import type { ConnInfo } from './api'
 import { getRecords, listTables } from './nocodb'
 import { DateScopeControl } from './DateScopeInspector'
@@ -161,7 +161,7 @@ function KnownInspector({ block, tables, columns, views, siblings, pages, popupV
           {!(block.type === 'number' && c.tile?.from) && <>
           {dbs.length > 1 && (
             <label>Database connection
-              <select value={block.connectionId ?? ''} onChange={(e) => onChange({ ...block, connectionId: e.target.value || undefined, tableId: undefined, viewId: undefined, config: { limit: c.limit, actions: c.actions, css: c.css, ...keptDates } })}>
+              <select value={findConn(conns, block.connectionId)?.id ?? block.connectionId ?? ''} onChange={(e) => onChange({ ...block, connectionId: e.target.value || undefined, tableId: undefined, viewId: undefined, config: { limit: c.limit, actions: c.actions, css: c.css, ...keptDates } })}>
                 <option value="">Default{defaultDb ? ` (${defaultDb.name})` : ''}</option>
                 {dbs.filter((x) => !x.isDefault).map((x) => <option key={x.id} value={x.id}>{x.name}</option>)}
               </select>

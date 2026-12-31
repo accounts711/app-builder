@@ -67,6 +67,7 @@ test('shown again with nothing changed meanwhile: nothing is read again, and a s
   const scope = createLiveScope()
   let reads = 0
   const stop = startLive([{ id: 'grid', tableId: 't', signature: async () => 'same', reload: () => { reads++ } }], 0, scope)
+  await sleep(300)                              // (its first look, to have something to compare with)
   scope.set(true)
   scope.set(true)                               // (said twice: still one wake)
   scope.set(false)

@@ -5,7 +5,8 @@ import { copyRecord, runRecordAction } from './api'
 import { askConfirm, askText } from './dialogs'
 import { ActionCtx, EditCtx } from './editing'
 import { toggled } from './kanban-core'
-import { notify, runAction } from './n8n'
+import { notify, sendEach } from './n8n'
+import { stepName } from './action-core'
 import { getColumns } from './nocodb'
 import { usePromptForm } from './PromptForm'
 import { promptsOf, seenOf } from './prompts-core'
@@ -95,21 +96,27 @@ export function BulkBar({ block, rows, selected, keyField, onClear }: {
     }
     setBusy(b.id)
     let done = 0, failed = 0, firstError = ''
+    const send: NcRecord[] = []   // what the workflow gets, once every record is saved: a workflow that fails holds no save up
     for (const r of fit) {
       const key = r[keyField]
       try {
         if (b.kind === 'update') {
           const res = await runRecordAction(ctx.appId!, scope.blockId!, b, key, block.tableId, source, input, seenOf(b, r)).catch((e: Error & { row?: NcRecord }) => { if (e.row) scope.applyRow?.(key, e.row); throw e })
           scope.applyRow?.(key, res.row)
-          // like the button on one record: the saved record then goes to its n8n workflow (a failure there counts as failed)
-          if (b.webhook) await runAction(b, block, res.row)
+          if (b.webhook) send.push(res.row)
         } else if (b.kind === 'copy') {
           const res = await copyRecord(ctx.appId!, scope.blockId!, b, key, block.tableId, source)
           scope.addRow?.(res.row)
-        } else await runAction(b, block, r)
+        } else { send.push(r); continue }
         done++
       } catch (e) { failed++; firstError ||= String((e as Error).message) }
     }
+    const changed = b.kind === 'update', step = async (rows: NcRecord[]): Promise<number> => {
+      const r = await sendEach(b, block, rows), n = r.left.length, name = stepName(b)
+      if (r.why) notify(`${changed ? `Saved, but the next step (${name}) could not be started` : `“${b.label}” did not work`} for ${n || 'the last'} of ${rows.length}: ${r.why}.`, 'error', n ? { label: 'Try again', run: async () => { if (await step(r.left) === n) notify(`${name}: done for ${n}.`) } } : undefined)
+      return r.sent
+    }
+    if (send.length) { const n = await step(send); if (!changed) { done += n; if (n < send.length) { failed += send.length - n; firstError ||= 'see the other message' } } }
     setBusy(undefined)
     const notes = [skipped ? `${skipped} skipped` : '', failed ? `${failed} failed${firstError ? ': ' + firstError : ''}` : ''].filter(Boolean)
     notify(`${b.label}: done for ${done} of ${picked.length}${notes.length ? ` (${notes.join(', ')})` : ''}`, failed ? 'error' : 'ok')

@@ -2,13 +2,17 @@ import { useContext, useEffect, useId, useMemo, useRef, useState } from 'react'
 import type { FocusEvent, FormEvent, KeyboardEvent } from 'react'
 import { createRecord, uploadAttachments } from './api'
 import { allows } from './access-core'
+import { askConfirm } from './dialogs'
 import { Dropdown } from './Dropdown'
 import { EditCtx } from './editing'
-import { canScan, initialValues, labelOf, missingFields, pendingUploads, stepOf, validate, valuesToSend, widgetOf } from './form-core'
+import { canScan, initialValues, isFormColumn, labelOf, pendingUploads, skippedFields, stepOf, validate, valuesToSend, widgetOf } from './form-core'
 import type { FormValue } from './form-core'
 import { LinkPicker } from './LinkPicker'
+import { Skeleton } from './Loading'
 import { notify } from './n8n'
 import { getColumns } from './nocodb'
+import { formPairs } from './pair-core'
+import { whyOf } from './saving-core'
 import { ScanButton } from './Scan'
 import { buzz, useTouch, useKeyboardRoom } from './touch'
 import { dayWords } from './touch-forms-core'
@@ -18,6 +22,7 @@ import { Upload } from './Upload'
 import './css/forms.css'
 
 type Values = Record<string, FormValue>
+const NO_COLS: ColumnMeta[] = []
 /** The keyboard an iPad or phone opens for a box. */
 const KEYS = { email: { inputMode: 'email', autoCapitalize: 'off', autoCorrect: 'off', spellCheck: false }, url: { inputMode: 'url', autoCapitalize: 'off', autoCorrect: 'off', spellCheck: false }, tel: { inputMode: 'tel' } } as const
 
@@ -31,10 +36,13 @@ export function Field({ f, col, value, error, block, appId, sourceId, busy, onCh
   const text = typeof value === 'string' ? value : ''
   const files = Array.isArray(value) ? (value as File[]) : []
   const wide = f.span === 2 || w === 'longtext' || w === 'files'
-  const options = col.options ?? [], tiles = touch && w === 'select' && options.length > 0 && options.length <= 6
+  const options = col.options ?? [], tiles = w === 'multi' || (touch && w === 'select' && options.length > 0 && options.length <= 6)
   let input
   if (touch && w === 'checkbox') {
     input = <label className="fm-switch"><span>{f.placeholder || (value === true ? 'Yes' : 'No')}</span><input {...common} type="checkbox" role="switch" disabled={busy} checked={value === true} onChange={(e) => onChange(e.target.checked)} /></label>
+  } else if (w === 'multi') {
+    const picked = text.split(',').map((x) => x.trim()).filter(Boolean)
+    input = <Tiles id={id} labelledBy={id + '-l'} describedBy={common['aria-describedby']} invalid={!!error} options={options} picked={picked} colors={col.colors} disabled={busy} onTap={(o) => onChange(options.filter((x) => (x === o) !== picked.includes(x)).join(','))} />
   } else if (tiles) {
     // tapping the one that is on takes it off again, unless the field must be filled in
     input = <Tiles id={id} labelledBy={id + '-l'} describedBy={common['aria-describedby']} invalid={!!error} options={options} picked={text ? [text] : []} colors={col.colors} disabled={busy} onTap={(o) => onChange(o === text && !f.required ? '' : o)} />
@@ -78,8 +86,9 @@ export function Field({ f, col, value, error, block, appId, sourceId, busy, onCh
 export function FormBlock({ block }: { block: Block }) {
   const cfg = block.config.form
   const ctx = useContext(EditCtx)
-  const [cols, setCols] = useState<ColumnMeta[]>([])
-  const [loadErr, setLoadErr] = useState('')
+  const [read, setRead] = useState<{ of: string; cols: ColumnMeta[] }>()   // the table's fields, once they are in, and which table they are of
+  const [loadErr, setLoadErr] = useState(''), [again, setAgain] = useState(0)
+  const table = `${block.connectionId ?? ''}|${block.tableId ?? ''}`, ready = read?.of === table, cols = ready ? read.cols : NO_COLS
   const [values, setValues] = useState<Values>({})
   const [errors, setErrors] = useState<Record<string, string>>({})
   const [busy, setBusy] = useState<'' | 'upload' | 'save'>('')
@@ -93,10 +102,12 @@ export function FormBlock({ block }: { block: Block }) {
   useKeyboardRoom(touch)
 
   useEffect(() => {
-    setCols([]); setLoadErr('')
+    setLoadErr('')
     if (!block.tableId) return
-    getColumns(block.tableId, block.connectionId).then(setCols).catch((e) => setLoadErr(String(e.message ?? e)))
-  }, [block.tableId, block.connectionId])
+    let on = true
+    getColumns(block.tableId, block.connectionId).then((c) => { if (!on) return; if (c.length) setRead({ of: table, cols: c }); else setLoadErr('The table has no fields.') }, (e) => { if (on) setLoadErr(String(e?.message ?? e)) })
+    return () => { on = false }
+  }, [table, again])   // eslint-disable-line react-hooks/exhaustive-deps
 
   // Start again (from the defaults) when the table or the list of fields changes.
   const shape = JSON.stringify((cfg?.fields ?? []).map((f) => [f.field, f.default, f.hidden]))
@@ -104,13 +115,15 @@ export function FormBlock({ block }: { block: Block }) {
     // eslint-disable-next-line react-hooks/exhaustive-deps
     [cols, shape])
 
-  const shown = useMemo(() => (cfg?.fields ?? []).filter((f) => !f.hidden && cols.some((c) => c.title === f.field)), [cfg?.fields, cols])
-  const missing = missingFields(cfg, cols)
+  const shown = useMemo(() => (cfg?.fields ?? []).filter((f) => !f.hidden && cols.some((c) => c.title === f.field && isFormColumn(c))), [cfg?.fields, cols])
+  const skipped = skippedFields(cfg, cols), stops = skipped.filter((x) => x.stops), admin = !ctx.role || ctx.role === 'editor'
   const canUse = ctx.appId != null && !!ctx.role && (ctx.role === 'editor' || ((ctx.role === 'supervisor' || ctx.role === 'floor') && allows(cfg?.roles, ctx.role, ctx.user)))
 
   if (!block.tableId) return <div className="empty">Pick a table in the inspector →</div>
-  if (loadErr) return <div className="empty err">{loadErr}</div>
   if (!cfg?.fields.length) return <div className="empty">Add the fields people should fill in, in the inspector →</div>
+  // (nothing can be said about its fields, and nothing sent, before they are in)
+  if (loadErr) return <div className="empty err" role="alert">{/not set up here yet/.test(loadErr) ? loadErr : `This form could not be loaded. ${loadErr}`} <button type="button" onClick={(e) => { e.stopPropagation(); setAgain((n) => n + 1) }}>Try again</button></div>
+  if (!ready) return <Skeleton kind="list" say="Loading the form…" />
 
   /** The next record is being filled in: the button is an Add button again, not "Added". */
   const begun = () => { if (added) { clearTimeout(calm.current); setAdded(false) } }
@@ -118,13 +131,15 @@ export function FormBlock({ block }: { block: Block }) {
 
   const submit = async (e: FormEvent) => {
     e.preventDefault()
-    if (busy || sending.current || (touch && added)) return
+    if (busy || sending.current || stops.length || (touch && added)) return
     const errs = validate(cfg, cols, values)
     // a number or date box that cannot read what is in it says it is empty: do not save the record without it
     for (const box of form.current?.querySelectorAll<HTMLInputElement>('.fm-field input') ?? []) {
       const field = box.validity.badInput ? box.closest<HTMLElement>('.fm-field')?.dataset.field : undefined
       if (field) errs[field] = `${labelOf(shown.find((f) => f.field === field)!)} must be ${box.type === 'number' ? 'a number' : 'a full date'}.`
     }
+    const pairs = formPairs(cfg, cols, values)
+    for (const [f, why] of Object.entries(pairs.errors)) errs[f] ??= why
     setErrors(errs)
     if (Object.keys(errs).length) {
       setMsg({ ok: false, text: 'Please fix the highlighted fields.' })
@@ -135,6 +150,7 @@ export function FormBlock({ block }: { block: Block }) {
     setMsg(undefined)
     sending.current = true
     if (touch) closeKeyboard()
+    for (const q of pairs.ask) if (!(await askConfirm(q.text, { title: 'Past midnight?', ok: 'Yes, the next day' }))) { sending.current = false; setErrors({ [q.field]: 'Check this time.' }); return }
     try {
       // pictures go up first; the record then names the uploads
       const uploads: Record<string, string> = {}
@@ -144,8 +160,8 @@ export function FormBlock({ block }: { block: Block }) {
         for (const p of pending) uploads[p.field] = (await uploadAttachments(ctx.appId, block, p.field, p.files as File[])).upload
       }
       setBusy('save')
-      await createRecord(ctx.appId, block, valuesToSend(cfg, cols, values, uploads))
-      setMsg({ ok: true, text: cfg.successMessage?.trim() || 'Saved.' })
+      const { notes } = await createRecord(ctx.appId, block, valuesToSend(cfg, cols, values, uploads), pairs.nextDay)
+      setMsg(notes?.length ? { ok: false, text: `Added, but ${notes.join(' ')} Please don’t add it again: put that right in the record.` } : { ok: true, text: cfg.successMessage?.trim() || 'Saved.' })
       setValues(initialValues(cfg, cols))
       setErrors({})
       if (touch) {
@@ -155,7 +171,8 @@ export function FormBlock({ block }: { block: Block }) {
         if ((form.current?.getBoundingClientRect().top ?? 0) < 0) form.current?.scrollIntoView({ block: 'start', behavior: smooth() })
       }
     } catch (err) {
-      setMsg({ ok: false, text: (err as Error).message || 'Could not save.' })
+      const why = whyOf(err) || 'Could not save.'
+      setMsg({ ok: false, text: `${/did not answer|could not be reached/i.test(why) ? 'It is not certain that this was added: look before you add it again.' : 'Not added.'} ${/[.!?]$/.test(why) ? why : why + '.'} What you filled in is still here.` })
     } finally { setBusy(''); sending.current = false }
   }
 
@@ -187,7 +204,8 @@ export function FormBlock({ block }: { block: Block }) {
   return (
     <form ref={form} className="fm" onSubmit={submit} onKeyDown={touch ? next : undefined} onFocus={touch ? reveal : undefined} onInput={touch ? begun : undefined} noValidate onClick={(e) => e.stopPropagation()}>
       {cfg.intro?.trim() && <p className="fm-intro">{cfg.intro}</p>}
-      {missing.length > 0 && <div className="ss-warn" role="status">These fields are not in the table any more: {missing.join(', ')}.</div>}
+      {stops.length > 0 && <div className="ss-warn" role="alert">Nothing can be added with this form yet: {stops.map((x) => `“${x.label}” ${x.why === 'gone' ? 'is not in the table any more' : 'cannot be filled in from a form'}`).join(', ')}. {admin ? 'Take it out of the form in the builder.' : 'Tell whoever looks after the app.'}</div>}
+      {admin && skipped.length > stops.length && <div className="ss-warn" role="status">Left out of the form (only admins see this): {skipped.filter((x) => !x.stops).map((x) => `“${x.label}” ${x.why === 'gone' ? 'is not in the table any more' : 'cannot be filled in from a form'}`).join(', ')}.</div>}
       {/* (with a finger two columns become one where they would be too narrow for a big box) */}
       <div className="fm-grid" style={{ gridTemplateColumns: touch && cfg.columns === 2 ? 'repeat(auto-fit, minmax(max(min(200px, 100%), calc(50% - 10px)), 1fr))' : `repeat(${cfg.columns === 2 ? 2 : 1}, minmax(0, 1fr))` }}>
         {shown.map((f) => <Field key={f.id} f={f} col={cols.find((c) => c.title === f.field)!} value={values[f.field]} error={errors[f.field]} block={block} appId={ctx.appId} busy={!!busy} onChange={(v) => set(f.field, v)} />)}
@@ -197,8 +215,8 @@ export function FormBlock({ block }: { block: Block }) {
         {touch && note}
         {touch && filled && <button type="button" className="fm-clear" disabled={!!busy} onClick={clear}>Clear</button>}
         {touch
-          ? <button type="submit" className={'primary fm-add' + (added ? ' done' : '')} disabled={!!busy || !canUse}>{busy ? <><i className="spin" aria-hidden="true" />{busy === 'upload' ? 'Sending pictures' : 'Adding'}</> : added ? '✓ Added' : cfg.submitLabel?.trim() || 'Add record'}</button>
-          : <button type="submit" className="primary" disabled={!!busy || !canUse}>{busy === 'upload' ? 'Uploading pictures…' : busy ? 'Saving…' : cfg.submitLabel?.trim() || 'Add record'}</button>}
+          ? <button type="submit" className={'primary fm-add' + (added ? ' done' : '')} disabled={!!busy || !canUse || stops.length > 0}>{busy ? <><i className="spin" aria-hidden="true" />{busy === 'upload' ? 'Sending pictures' : 'Adding'}</> : added ? '✓ Added' : cfg.submitLabel?.trim() || 'Add record'}</button>
+          : <button type="submit" className="primary" disabled={!!busy || !canUse || stops.length > 0}>{busy === 'upload' ? 'Uploading pictures…' : busy ? 'Saving…' : cfg.submitLabel?.trim() || 'Add record'}</button>}
         {!canUse && <small className="hint">{ctx.appId == null ? 'Preview: forms can be submitted in the finished app and in Preview.' : 'You do not have permission to add records here.'}</small>}
       </div>
     </form>

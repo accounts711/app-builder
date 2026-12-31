@@ -1,22 +1,24 @@
 import { useState } from 'react'
-import { isDb } from './api'
+import { findConn, isDb } from './api'
 import type { ConnInfo } from './api'
-import { canScan, isFormColumn, labelOf, newFormField, widgetOf } from './form-core'
+import { canScan, isFormColumn, skippedFields, labelOf, newFormField, widgetOf } from './form-core'
+import { PAIR_TYPES, pairsOf } from './pair-core'
 import { TablePicker } from './TablePicker'
 import type { Block, BlockConfig, ColumnMeta, FormConfig, FormField, TableMeta } from './types'
 import { WhoPicker } from './Who'
 
-function FieldCard({ f, col, index, count, twoCols, onChange, onMove, onRemove }: {
-  f: FormField; col?: ColumnMeta; index: number; count: number; twoCols: boolean
+function FieldCard({ f, col, known, others, index, count, twoCols, onChange, onMove, onRemove }: {
+  f: FormField; col?: ColumnMeta; known: boolean /* the table's fields are in */; others: FormField[] /* the fields this one can be held against */; index: number; count: number; twoCols: boolean
   onChange: (f: FormField) => void; onMove: (d: -1 | 1) => void; onRemove: () => void
 }) {
   const w = col ? widgetOf(col) : 'text'
   const set = (p: Partial<FormField>) => onChange({ ...f, ...p })
+  const wrong = !!col && !isFormColumn(col), stops = !!f.required || (!!f.hidden && !!f.default?.trim())
   return (
-    <details className="fcard fm-fcard" open={!col}>
+    <details className="fcard fm-fcard" open={known && (!col || wrong)}>
       <summary>
         <b>{labelOf(f)}</b>
-        <span className="mute">{!col ? 'missing from the table' : f.hidden ? 'fixed' : f.required ? 'required' : ''}</span>
+        <span className="mute">{known && !col ? 'missing from the table' : known && wrong ? (stops ? 'cannot work' : 'left out') : f.hidden ? 'fixed' : f.required ? 'required' : ''}</span>
         <span className="tools">
           <button type="button" disabled={index === 0} onClick={(e) => { e.preventDefault(); onMove(-1) }} aria-label="Move up">↑</button>
           <button type="button" disabled={index === count - 1} onClick={(e) => { e.preventDefault(); onMove(1) }} aria-label="Move down">↓</button>
@@ -24,7 +26,8 @@ function FieldCard({ f, col, index, count, twoCols, onChange, onMove, onRemove }
         </span>
       </summary>
       <div className="stack">
-        {!col && <small className="ss-err">“{f.field}” is not in the table any more. Remove it from the form.</small>}
+        {known && !col && <small className="ss-err">“{f.field}” is not in the table any more. Remove it from the form.{stops ? ' Until then nobody can add a record.' : ' It is left out until then.'}</small>}
+        {known && wrong && <small className="ss-err">“{f.field}” cannot be filled in from a form ({col.uidt === 'User' ? 'it holds people' : 'the database fills it in'}). {stops ? 'It is required or has a fixed value here, so nobody can add a record: remove it from the form.' : 'It is left out: the form works without it.'}</small>}
         <label>Label<input value={f.label ?? ''} placeholder={f.field} onChange={(e) => set({ label: e.target.value || undefined })} /></label>
         {w !== 'files' && <label className="check"><input type="checkbox" checked={!!f.hidden} onChange={(e) => set({ hidden: e.target.checked || undefined, required: e.target.checked ? undefined : f.required })} />Don’t show it: every new record gets the value below</label>}
         {w !== 'files' && w !== 'link' && <label>{f.hidden ? 'Fixed value' : 'Starts as'}
@@ -46,6 +49,8 @@ function FieldCard({ f, col, index, count, twoCols, onChange, onMove, onRemove }
         {!f.hidden && (
           <>
             <label className="check"><input type="checkbox" checked={!!f.required} onChange={(e) => set({ required: e.target.checked || undefined })} />{w === 'checkbox' ? 'Must be ticked' : w === 'files' ? 'At least one picture is needed' : 'Required'}</label>
+            {(others.length > 0 || f.notBefore) && <label>Must not be before<select value={f.notBefore ?? ''} onChange={(e) => set({ notBefore: e.target.value || undefined })}><option value="">— no rule —</option>{f.notBefore && !others.some((x) => x.field === f.notBefore) && <option value={f.notBefore}>{f.notBefore} (does not fit)</option>}{others.map((x) => <option key={x.id} value={x.field}>{labelOf(x)}</option>)}</select>
+              {w === 'time' && f.notBefore && <small>An earlier time is still possible when it ends the next day: the form asks.</small>}</label>}
             <label>Help text<input value={f.help ?? ''} placeholder="Small text under the field" onChange={(e) => set({ help: e.target.value || undefined })} /></label>
             {!['checkbox', 'date', 'datetime', 'time', 'files'].includes(w) && <label>Placeholder<input value={f.placeholder ?? ''} onChange={(e) => set({ placeholder: e.target.value || undefined })} /></label>}
             {twoCols && (
@@ -70,10 +75,13 @@ export function FormInspector({ block, columns, blockTables, conns, onChange }: 
   const set = (p: Partial<FormConfig>) => onChange({ ...block, config: { ...c, form: { ...form, ...p } } as BlockConfig })
   const dbs = conns.filter((x) => isDb(x.type))
   const defaultDb = dbs.find((x) => x.isDefault)
-  const conn = block.connectionId ? conns.find((x) => x.id === block.connectionId) : defaultDb
+  const conn = block.connectionId ? findConn(conns, block.connectionId) : defaultDb
   const usable = columns.filter(isFormColumn)
   const used = new Set(form.fields.map((f) => f.field))
   const left = usable.filter((x) => !used.has(x.title))
+  const typeOf = (f: FormField) => columns.find((x) => x.title === f.field)?.uidt ?? ''
+  const comparable = (f: FormField) => (PAIR_TYPES.includes(typeOf(f)) ? form.fields.filter((x) => x.id !== f.id && !x.hidden && typeOf(x) === typeOf(f)) : [])
+  const pairs = pairsOf(form.fields.filter((f) => !f.hidden).flatMap((f) => columns.find((x) => x.title === f.field) ?? []))
   const upd = (id: string, f: FormField) => set({ fields: form.fields.map((x) => (x.id === id ? f : x)) })
   const move = (i: number, d: -1 | 1) => { const a = [...form.fields]; const j = i + d; if (j < 0 || j >= a.length) return; [a[i], a[j]] = [a[j], a[i]]; set({ fields: a }) }
 
@@ -82,7 +90,7 @@ export function FormInspector({ block, columns, blockTables, conns, onChange }: 
       <small className="hint">A form that lets your team add records to a table. Records are saved straight to the database and noted in the audit log.</small>
       {dbs.length > 1 && (
         <label>Database connection
-          <select value={block.connectionId ?? ''} onChange={(e) => onChange({ ...block, connectionId: e.target.value || undefined, tableId: undefined, config: { ...c, form: { ...form, fields: [] } } as BlockConfig })}>
+          <select value={findConn(conns, block.connectionId)?.id ?? block.connectionId ?? ''} onChange={(e) => onChange({ ...block, connectionId: e.target.value || undefined, tableId: undefined, config: { ...c, form: { ...form, fields: [] } } as BlockConfig })}>
             <option value="">Default{defaultDb ? ` (${defaultDb.name})` : ''}</option>
             {dbs.filter((x) => !x.isDefault).map((x) => <option key={x.id} value={x.id}>{x.name}</option>)}
           </select>
@@ -94,10 +102,11 @@ export function FormInspector({ block, columns, blockTables, conns, onChange }: 
 
       {block.tableId && (
         <>
+          {skippedFields(form, columns).some((x) => x.stops) && <div className="probe bad">Nobody can add records with this form yet: {skippedFields(form, columns).filter((x) => x.stops).map((x) => `“${x.label}”`).join(', ')} cannot be filled in. Remove it below.</div>}
           <fieldset className="fm-fields"><legend>Fields{form.fields.length ? ` · ${form.fields.length}` : ''}</legend>
             {form.fields.length === 0 && <small className="hint">Nothing yet. Add the fields people should fill in.</small>}
             {form.fields.map((f, i) => (
-              <FieldCard key={f.id} f={f} col={columns.find((x) => x.title === f.field)} index={i} count={form.fields.length} twoCols={form.columns === 2}
+              <FieldCard key={f.id} f={f} col={columns.find((x) => x.title === f.field)} known={columns.length > 0} others={comparable(f)} index={i} count={form.fields.length} twoCols={form.columns === 2}
                 onChange={(n) => upd(f.id, n)} onMove={(d) => move(i, d)} onRemove={() => set({ fields: form.fields.filter((x) => x.id !== f.id) })} />
             ))}
             <div className="frow">
@@ -116,6 +125,8 @@ export function FormInspector({ block, columns, blockTables, conns, onChange }: 
               <label>Layout
                 <select value={form.columns ?? 1} onChange={(e) => set({ columns: +e.target.value === 2 ? 2 : 1 })}><option value={1}>One column</option><option value={2}>Two columns</option></select>
               </label>
+              {pairs.length > 0 && <label className="check"><input type="checkbox" checked={form.checkPairs === true} onChange={(e) => set({ checkPairs: e.target.checked || undefined })} />
+                <span>An end can’t be before its start<small className="hint">{pairs.map((p) => `“${p.start}” and “${p.end}”`).join(', ')}. For other fields, choose “Must not be before” on the field itself.</small></span></label>}
               <label>Text above the fields<textarea rows={2} value={form.intro ?? ''} onChange={(e) => set({ intro: e.target.value || undefined })} /></label>
               <label>Button label<input value={form.submitLabel ?? ''} placeholder="Add record" onChange={(e) => set({ submitLabel: e.target.value || undefined })} /></label>
               <label>Message after saving<input value={form.successMessage ?? ''} placeholder="Saved." onChange={(e) => set({ successMessage: e.target.value || undefined })} /></label>

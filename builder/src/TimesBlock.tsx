@@ -4,14 +4,14 @@
 import { Skeleton } from './Loading'
 import { useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react'
 import { allows } from './access-core'
-import { saveTimes } from './api'
+import { rebuildTimes, saveTimes, websiteOf } from './api'
 import { useToday } from './daterange-ctx'
 import { EditCtx } from './editing'
 import { startLive } from './live'
 import { notify } from './n8n'
 import { getAllRecords, getColumns, getSignature } from './nocodb'
 import { LiveScopeCtx, PrintCtx } from './page-ctx'
-import { blockedOf, byTime, dayState, patternOf, sameTimes, timeKey, weekdayOf } from './times-core'
+import { blockedOf, byTime, dayState, patternOf, sameTimes, timeKey, unreadRows, weekdayOf } from './times-core'
 import type { DayState, TimesDay } from './times-core'
 import type { Block, TimesConfig } from './types'
 import './css/times.css'
@@ -24,7 +24,7 @@ const plus = (day: string, n: number) => { const d = local(day); d.setDate(d.get
 const say = (day: string, long = false) => local(day).toLocaleDateString('en-IE', { weekday: long ? 'long' : 'short', day: 'numeric', month: long ? 'long' : 'short' })
 const ready = (c?: TimesConfig) => !!(c?.weekly?.tableId && c.weekly.dayField && c.weekly.timeField && c.blocked?.tableId && c.blocked.dateField && c.blocked.timeField)
 
-interface Read { pattern: string[][]; days: Map<string, TimesDay>; unread: number }
+interface Read { pattern: string[][]; days: Map<string, TimesDay>; unread: number; lost: { key: unknown; date: string }[]; pk: string }
 interface Pending { times: string[]; reason: string; seen: string[] }
 type Changes = ReadonlyMap<string, Pending>
 
@@ -48,7 +48,7 @@ export function TimesBlock({ block, editor }: { block: Block; editor?: boolean }
         getAllRecords(b.tableId!, { conn: b.connectionId, fields: [pk, b.dateField!, b.timeField!, ...(b.reasonField ? [b.reasonField] : [])], cap: 20000 }),
       ])
       if (off.truncated || week.truncated) throw new Error('There are too many rows to read them all.')
-      const got = { pattern: patternOf(week.rows, w.dayField!, w.timeField!), ...blockedOf(off.rows, b, pk) }
+      const got = { pattern: patternOf(week.rows, w.dayField!, w.timeField!), ...blockedOf(off.rows, b, pk), lost: unreadRows(off.rows, b, pk), pk }
       if (run.current === mine) { setData(got); setErr('') }
       return got
     } catch (e) { if (run.current === mine) setErr(String((e as Error).message ?? e)); return undefined }
@@ -58,7 +58,7 @@ export function TimesBlock({ block, editor }: { block: Block; editor?: boolean }
   const liveScope = useContext(LiveScopeCtx)   // (nothing is read while the page is kept in the background)
   useEffect(() => {
     if (!can) return
-    return startLive([{ t: w.tableId!, c: w.connectionId }, { t: b.tableId!, c: b.connectionId }].map((x) => ({ id: `${block.id}~${x.t}`, tableId: x.t, conn: x.c, reload: () => void load(), signature: () => getSignature(x.t, { conn: x.c }) })), block.config.refreshSec, liveScope)
+    return startLive([{ t: w.tableId!, c: w.connectionId }, { t: b.tableId!, c: b.connectionId }].map((x) => ({ id: `${block.id}~${x.t}`, tableId: x.t, conn: x.c, reload: () => void load(), signature: () => getSignature(x.t, x.c) })), block.config.refreshSec, liveScope)
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [can, setup, load, block.config.refreshSec])
   // closing the tab with changes that were not saved asks first
@@ -107,14 +107,20 @@ export function TimesBlock({ block, editor }: { block: Block; editor?: boolean }
   const withTimes = useful.filter((d) => now(d).times.length), reasons = [...new Set(withTimes.map((d) => now(d).reason))]
   const pick = (day: string, many: boolean) => setSel((s) => { if (!many) return s.size === 1 && s.has(day) ? new Set() : new Set([day]); const n = new Set(s); if (n.has(day)) n.delete(day); else n.add(day); return n })
 
-  const save = async (rebuild = false) => {
+  /** Says how the website's workflow went, for days that are saved already: "Try again" only calls that workflow. */
+  const website = async (dates: string[], ask: () => Promise<{ website?: { ok: boolean; message?: string } }>) => {
+    const about = `times-${block.id}`, site = await ask().then((r) => r.website, (e: Error) => ({ ok: false, message: e.message }))
+    if (site?.ok) notify('The website’s times are updated.', 'ok', undefined, about)
+    else notify(`Saved, but the website’s times were not updated: ${(site?.message ?? 'it is not known how that went').replace(/\.$/, '')}.`, 'error', { label: 'Try again', run: () => website(dates, () => rebuildTimes(app.appId!, block, dates)) }, about)
+  }
+  const save = async () => {
     setBusy(true); setStale('')
     try {
-      const r = await saveTimes(app.appId!, block, rebuild ? undefined : [...changes].map(([day, c]) => ({ day, times: c.times, reason: c.reason.trim(), seen: c.seen })))
-      if (!rebuild) { await load(); setChanges(new Map()); setSel(new Set()) }
-      const site = r.website
-      if (site && !site.ok) notify(`${rebuild ? '' : 'Saved, but the '}${rebuild ? 'The ' : ''}website’s times were not updated: ${site.message}.`, 'error', { label: 'Try again', run: () => save(true) })
-      else notify(rebuild ? 'The website’s times are updated.' : site ? 'Saved, and the website’s times are updated.' : 'Saved.')
+      const r = await saveTimes(app.appId!, block, [...changes].map(([day, c]) => ({ day, times: c.times, reason: c.reason.trim(), seen: c.seen })))
+      const dates = [...changes.keys()]
+      await load(); setChanges(new Map()); setSel(new Set())
+      notify(r.website ? 'Saved. The website is being told now.' : 'Saved.')
+      if (r.website) void website(dates, () => websiteOf(app.appId!, block, r.website!.ticket))   // (nobody waits for it)
     } catch (e) {
       const fresh = await load(), moved = fresh ? [...changes].filter(([d, c]) => !sameTimes(c.seen, fresh.days.get(d)?.times ?? [])).map(([d]) => d) : []
       if ((e as { code?: string }).code === 'moved' && moved.length) {
@@ -133,7 +139,7 @@ export function TimesBlock({ block, editor }: { block: Block; editor?: boolean }
   return (
     <div className="times" onClick={(e) => e.stopPropagation()}>
       {err && <p className="ss-err" role="alert">The times could not be read again, so this may be out of date. {err}</p>}
-      {data.unread > 0 && <p className="ss-err">{data.unread} {data.unread > 1 ? 'rows have' : 'row has'} blocked times without a date the app can read, so {data.unread > 1 ? 'they are' : 'it is'} not shown here.</p>}
+      {editor && data.unread > 0 && <div className="ss-warn" role="status">{data.unread} {data.unread > 1 ? 'rows of the table of blocked times have' : 'row of the table of blocked times has'} times but no day the app can read in “{b.dateField}”, so {data.unread > 1 ? 'they block' : 'it blocks'} nothing here. To find {data.unread > 1 ? 'them' : 'it'}, look for {data.pk} {data.lost.slice(0, 10).map((x) => `${String(x.key)} (${x.date ? `“${x.date.slice(0, 30)}”` : 'empty'})`).join(', ')}{data.lost.length > 10 ? ` and ${data.lost.length - 10} more` : ''} in that table, and fill in the date or empty the times. Only you see this, here in the builder.</div>}
       <div className="times-cols">
         <div className="times-cal">
           <div className="times-bar">

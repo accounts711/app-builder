@@ -3,7 +3,7 @@
 export interface AuditEntry {
   at: string; kind: string; who?: string; role?: string; action?: string; app?: string; block?: string; page?: string
   connection?: string; table?: string; key?: unknown; target?: string; ip?: string; reason?: string; error?: string
-  method?: string; path?: string; status?: number; truncated?: boolean; via?: string; button?: string
+  method?: string; path?: string; status?: number; note?: string; truncated?: boolean; via?: string; button?: string
   changes?: Record<string, { from?: unknown; to?: unknown }>; created?: Record<string, unknown>; detail?: Record<string, unknown>
 }
 
@@ -72,7 +72,7 @@ export function describe(e: AuditEntry): { what: string; detail: string; tone: '
     case 'connection': return { what: `${cap(e.action ?? 'Changed a connection')}${e.detail?.name ? `: ${String(e.detail.name)}` : ''}`, detail: detailText({ ...e.detail, name: undefined }), tone: 'normal' }
     case 'app': return { what: `${cap(e.action ?? 'Changed an app')}${e.app ? `: ${e.app}` : ''}`, detail: '', tone: 'normal' }
     case 'storage': return { what: cap(e.action ?? 'Changed storage'), detail: detailText(e.detail), tone: 'normal' }
-    case 'n8n': return { what: `Ran a workflow (${e.method ?? 'POST'} ${e.path ?? ''})`.replace(/ \)$/, ')'), detail: [e.connection, e.status !== undefined && `result ${e.status}`].filter(Boolean).join(' · '), tone: e.status && e.status >= 400 ? 'warn' : 'normal' }
+    case 'n8n': return { what: `${e.status === 0 ? 'Called a workflow that did not answer' : (e.status ?? 0) >= 400 ? 'Could not run a workflow' : 'Ran a workflow'} (${e.method ?? 'POST'} ${e.path ?? ''})`.replace(/ \)$/, ')'), detail: [e.connection, e.button && `button “${e.button}”`, e.note, e.status !== undefined && `result ${e.status || 'none'}`].filter(Boolean).join(' · '), tone: e.status === 0 || (e.status ?? 0) >= 400 ? 'warn' : 'normal' }
     case 'portal': return { what: `Portal page called a workflow (${e.method ?? ''} ${e.path ?? ''})`.replace(/ \)$/, ')'), detail: [where, e.status !== undefined && `result ${e.status}`].filter(Boolean).join(' · '), tone: e.status && e.status >= 400 ? 'warn' : 'normal' }
     case 'audit-export': return { what: 'Downloaded the activity log', detail: detailText(e.detail), tone: 'normal' }
     default: return { what: cap(e.kind), detail: detailText(e.detail), tone: 'normal' }

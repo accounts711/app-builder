@@ -1,23 +1,29 @@
 import { Loading } from './Loading'
 import { createContext, useContext, useEffect, useId, useRef, useState } from 'react'
-import { getConnections, linkOptions, uploadAttachments } from './api'
+import { findConn, getConnections, linkOptions, uploadAttachments } from './api'
 import type { ConnInfo, Role } from './api'
 import { allows } from './access-core'
 import { attachments } from './attachments'
 import { askConfirm } from './dialogs'
+import { canChange, chosenFields, mayEdit } from './edit-rule-core'
 import { notify } from './n8n'
 import { fromDateTimeLocal, linkKey, stepOf, toDateTimeLocal, toTimeInput } from './form-core'
+import { editTrouble, pairsOf } from './pair-core'
 import { httpUrl } from './link-core'
 import { LinkPicker } from './LinkPicker'
 import { solid } from './select-colors'
-import { Choices } from './Choices'
 import { Dropdown } from './Dropdown'
 import { InAppCtx } from './touch'
+import { holdsMany, LinksEditor, MultiEditor } from './SeveralEditors'
 import { ChoiceSheet, Sheet } from './Sheet'
+import { cellId, heldValue, holdCell, shownValue } from './saving-core'
+import { NONE_KEPT } from './kept-core'
+import type { KeptRows } from './kept-core'
 import { choicesOf, nudge, quickDay } from './touch-edit-core'
 import { isLinkType } from './types'
 import type { Block, BlockConfig, ColumnMeta, EditClick, NcRecord, Who } from './types'
 import { Upload } from './Upload'
+import type { FileRef } from './picture-core'
 import { WhoPicker } from './Who'
 import './css/touch-grid.css'
 
@@ -29,13 +35,16 @@ export const EditCtx = createContext<{ appId?: number; role?: Role; user?: strin
  * with the changed record. Set by the live block; "update" and "duplicate" buttons need it, n8n buttons do not.
  */
 export const ActionCtx = createContext<{
-  blockId?: string; sourceId?: string; applyRow?: (key: unknown, row: NcRecord) => void; reload?: () => void
+  blockId?: string; sourceId?: string; reload?: () => void
+  applyRow?: (key: unknown, row: NcRecord, said?: string) => void   // `said`: what happened to it, for a list the record leaves
+  keyField?: string          // the table's key, to tell one record from the next (a second press that lands on another one)
   next?: () => void          // the record popup: move on to the next record (for buttons with "then go to the next record")
   addRow?: (row: NcRecord) => void   // a new record was made (copy buttons): show it
 }>({})
 
-/** Field types a person can change inline (link fields too, see isEditableType). Everything else (ids, formulas, created / updated times) is read only. */
-const EDITABLE = new Set(['SingleLineText', 'LongText', 'Email', 'URL', 'PhoneNumber', 'Number', 'Decimal', 'Currency', 'Percent', 'Rating', 'Year', 'Checkbox', 'Date', 'DateTime', 'Time', 'SingleSelect', 'Attachment'])
+/** The rows of a list that were changed a moment ago and keep their place (kept-core.ts). */
+export const KeptCtx = createContext<KeptRows>(NONE_KEPT)
+
 const NUMBERS = new Set(['Number', 'Decimal', 'Currency', 'Percent', 'Rating', 'Year'])
 
 /** Does the block allow this person to edit? (The server checks again; this only decides what to show.) */
@@ -46,8 +55,8 @@ export function canEditBlock(block: Block, role?: Role, user?: string): boolean 
 }
 
 /** A table inside a record review block, seen as the single-table block the editing helpers understand. Nothing is editable until fields are ticked. */
-export function sourceAsBlock(block: Block, s: { id: string; label: string; tableId?: string; connectionId?: string; viewId?: string; editable?: boolean; editRoles?: Who[]; editFields?: string[]; editStyle?: 'plain' | 'box'; editClick?: EditClick }): Block {
-  return { id: block.id, type: 'grid', title: s.label, span: 12, tableId: s.tableId, connectionId: s.connectionId, viewId: s.viewId, config: { editable: s.editable, editRoles: s.editRoles, editFields: s.editFields ?? [], popupEditFields: s.editFields ?? [], editStyle: s.editStyle, editClick: s.editClick } }
+export function sourceAsBlock(block: Block, s: { id: string; label: string; tableId?: string; connectionId?: string; viewId?: string; editable?: boolean; editRoles?: Who[]; editFields?: string[]; editStyle?: 'plain' | 'box'; editClick?: EditClick; checkPairs?: boolean }): Block {
+  return { id: block.id, type: 'grid', title: s.label, span: 12, tableId: s.tableId, connectionId: s.connectionId, viewId: s.viewId, config: { editable: s.editable, editRoles: s.editRoles, editFields: s.editFields ?? [], popupEditFields: s.editFields ?? [], editStyle: s.editStyle, editClick: s.editClick, checkPairs: s.checkPairs } }
 }
 
 /** One click or a double-click to start editing. Text-box values in a popup have always opened with one click. */
@@ -78,19 +87,19 @@ export interface EditApi {
   can: (field: string) => boolean
   box?: boolean              // show editable values as text boxes that open with one click (record popup / panel)
   click: EditClick           // how editing starts: one click or a double-click
-  save: (row: NcRecord, field: string, value: unknown) => Promise<void>
+  save: (row: NcRecord, field: string, value: unknown, /** a card moved on a board */ move?: boolean, /** "Try again": not when it holds something newer by now than `row` does */ again?: boolean) => Promise<void>
+  /** The new value of a field while it is being saved, to show at once (draw again with useSaving). */
+  now: (row: NcRecord, field: string) => { v: unknown } | undefined
   block?: Block              // the block the edits go through (pictures are uploaded against it, link choices are read from it)
   sourceId?: string          // record review / calendar: which of the block's tables
 }
 
-export const isEditableType = (c: ColumnMeta) => !c.pk && (EDITABLE.has(c.uidt) || isLinkType(c.uidt))
+/** Field types a person can change (see edit-rule-core.ts). Everything else (ids, formulas, created / updated times) is read only. */
+export const isEditableType = (c: ColumnMeta) => !c.system && canChange(c)
 
 /** The fields chosen as editable in the block itself ('grid') or in its record popup ('popup'). */
 export function editableFields(block: Block, where: 'grid' | 'popup'): string[] | undefined {
-  const c = block.config
-  const list = where === 'popup' ? (c.popupEditFields ?? c.editFields) : c.editFields
-  if (list) return list
-  return undefined // older apps: every editable field except columns marked read-only
+  return chosenFields(block.config, where) // none: older apps, every editable field except columns marked read-only
 }
 
 export function makeEditApi(block: Block, cols: ColumnMeta[], save: EditApi['save'], where: 'grid' | 'popup' = 'grid', sourceId?: string): EditApi | undefined {
@@ -99,11 +108,19 @@ export function makeEditApi(block: Block, cols: ColumnMeta[], save: EditApi['sav
   const legacyLocked = new Set((block.config.columns ?? []).filter((c) => c.readOnly).map((c) => c.field))
   const can = (f: string) => {
     const c = cols.find((x) => x.title === f)
-    if (!c || !isEditableType(c)) return false
-    return chosen ? chosen.includes(f) : !legacyLocked.has(f)
+    return !!c && mayEdit(f, c, chosen, legacyLocked)
   }
   if (!cols.some((c) => can(c.title))) return undefined
-  return { save, can, box: where === 'popup' && block.config.editStyle === 'box', click: editClickOf(block.config, where), block, sourceId }
+  const checked: EditApi['save'] = async (row, field, value, move, again) => {
+    const wrong = block.config.checkPairs ? editTrouble(cols, row, field, value) : undefined
+    if (wrong?.refuse) throw new Error(wrong.refuse)
+    if (wrong?.ask && !(await askConfirm(wrong.ask, { title: field, ok: wrong.ok }))) throw new Error('Not saved.')
+    const c = cols.find((x) => x.title === field)
+    return save(row, field, value, move, again && !!c && !isLinkType(c.uidt) && c.uidt !== 'Attachment')
+  }
+  const pk = cols.find((c) => c.pk)!.title, idOf = (row: NcRecord, f: string) => cellId(block.connectionId, block.tableId, row[pk], f)
+  const now = (row: NcRecord, f: string) => { const h = heldValue(idOf(row, f)); return h && { v: shownValue(cols.find((c) => c.title === f), row[f], h.v, block.tableId) } }
+  return { save: (row, f, v, move, again) => holdCell(idOf(row, f), v, () => checked(row, f, v, move, again)), now, can, box: where === 'popup' && block.config.editStyle === 'box', click: editClickOf(block.config, where), block, sourceId }
 }
 
 const toText = (v: unknown) => (v == null ? '' : String(v))
@@ -118,20 +135,21 @@ const draftOf = (col: ColumnMeta, value: unknown) => (col.uidt === 'Date' ? toTe
 function AttachmentEditor({ col, value, block, sourceId, onCommit, onCancel, touch }: { touch?: string; col: ColumnMeta; value: unknown; block?: Block; sourceId?: string; onCommit: (v: unknown) => void; onCancel: () => void }) {
   const ctx = useContext(EditCtx)
   const [files, setFiles] = useState<File[]>([])
-  const [removed, setRemoved] = useState<string[]>([])
+  const [removed, setRemoved] = useState<string[]>([])   // which ones (Att.key), never by name: phones call every photo image.jpg
   const [busy, setBusy] = useState(false)
   const [err, setErr] = useState('')
   const existing = attachments(value, block?.connectionId)
   const live = ctx.appId !== undefined && !!block   // the finished app and Preview know which app this is; the builder canvas does not
-  const changed = files.length > 0 || removed.length > 0
+  const off = existing.filter((a) => a.key && removed.includes(a.key))   // (one a colleague took off meanwhile is off already)
+  const changed = files.length > 0 || off.length > 0
   const save = async () => {
     if (!changed) { onCancel(); return }
     if (!live) return
     setBusy(true); setErr('')
     try {
-      const change: { upload?: string; remove?: string[] } = {}
+      const change: { upload?: string; remove?: FileRef[] } = {}
       if (files.length) change.upload = (await uploadAttachments(ctx.appId!, block!, col.title, files, sourceId ? { id: sourceId } : undefined)).upload
-      if (removed.length) change.remove = removed
+      if (off.length) change.remove = off.map((a) => a.ref!)
       onCommit(change)
     } catch (e) { setErr((e as Error).message || 'Could not upload.'); setBusy(false) }
   }
@@ -139,10 +157,11 @@ function AttachmentEditor({ col, value, block, sourceId, onCommit, onCancel, tou
   const leave = async () => { if (!busy && (!changed || await askConfirm(`“${touch}” has not been saved yet.`, { title: 'Leave without saving?', ok: 'Leave', danger: true }))) onCancel() }
   useEffect(() => {
     if (touch) return   // the sheet has its own Escape
-    const k = (e: KeyboardEvent) => { if (e.key === 'Escape') { e.stopPropagation(); onCancel() } }
+    // (not while the pictures are on their way: they would be dropped without a word)
+    const k = (e: KeyboardEvent) => { if (e.key === 'Escape') { e.stopPropagation(); if (!busy) onCancel() } }
     document.addEventListener('keydown', k, true)
     return () => document.removeEventListener('keydown', k, true)
-  }, [onCancel, touch])
+  }, [onCancel, touch, busy])
   if (touch) {
     return (
       <Sheet kind="choose" className="touch-ed" title={touch} onClose={() => void leave()}
@@ -179,7 +198,7 @@ function OptionTags({ col, now }: { col: ColumnMeta; now: string }) {
 const OPENS = typeof HTMLSelectElement === 'undefined' || 'showPicker' in HTMLSelectElement.prototype
 export function QuickSelect({ col, value, onPick }: { col?: ColumnMeta; value: unknown; onPick: (v: unknown) => void }) {
   const inApp = useContext(InAppCtx)
-  if (OPENS || inApp || !col || editKind(col) !== 'select') return null   // (the app's own dropdown opens by itself in any browser)
+  if (OPENS || inApp || !col || col.uidt !== 'SingleSelect') return null   // (the app's own dropdown opens by itself in any browser)
   const now = toText(value), stop = (e: React.SyntheticEvent) => e.stopPropagation()
   return (
     <select className="quick-sel" tabIndex={-1} aria-label={col.title} title={editTip('single')} value={now} onClick={stop} onDoubleClick={stop} onKeyDown={stop}
@@ -191,7 +210,8 @@ export function QuickSelect({ col, value, onPick }: { col?: ColumnMeta; value: u
  * The little editor that replaces a value after a double click. Enter or clicking away saves, Esc cancels. `block` and
  * `sourceId` say where pictures are uploaded to and which table link choices come from (the record review and calendar pass a source).
  */
-export function CellEditor({ col, value, onCommit, onCancel, block, sourceId }: {
+export function CellEditor({ col, value, onCommit, onCancel, block, sourceId, row }: {
+  row?: NcRecord   // the record itself: a field with several links asks which ones it has
   col: ColumnMeta; value: unknown; onCommit: (v: unknown) => void; onCancel: () => void; block?: Block; sourceId?: string
 }) {
   const ctx = useContext(EditCtx), inApp = useContext(InAppCtx)
@@ -278,8 +298,10 @@ export function CellEditor({ col, value, onCommit, onCancel, block, sourceId }: 
   if (col.uidt === 'Attachment') {
     return <AttachmentEditor col={col} value={value} block={block} sourceId={sourceId} onCommit={(v) => finish(v, true)} onCancel={() => finish(null, false)} />
   }
+  if (col.uidt === 'MultiSelect') return <MultiEditor col={col} value={value} title={col.title} onDone={(r) => finish(r?.v, !!r)} />
   if (isLinkType(col.uidt)) {
     if (!block) return <span className="hint">Links can be changed in the finished app and in Preview.</span>
+    if (row && holdsMany(col)) return <LinksEditor col={col} row={row} title={col.title} block={block} sourceId={sourceId} onDone={(r) => finish(r?.v, !!r)} />
     return <LinkPicker cell block={block} field={col.title} value={value} appId={ctx.appId} sourceId={sourceId}
       onChange={(k) => finish(k, k !== linkKey(value))} onCancel={() => finish(null, false)} />
   }
@@ -343,21 +365,6 @@ function TouchBox({ col, value, title, onDone }: { col: ColumnMeta; value: unkno
   )
 }
 
-/** Ticks for a field that can hold several choices, saved together. */
-function TouchMulti({ col, value, title, onDone }: { col: ColumnMeta; value: unknown; title: string; onDone: (v?: { v: unknown }) => void }) {
-  const [start] = useState(() => choicesOf(value))
-  const [on, setOn] = useState(start)
-  const all = [...(col.options ?? []), ...start.filter((x) => !col.options?.includes(x))]
-  const list = all.filter((x) => on.includes(x))
-  const save = () => onDone(list.length !== start.length || list.some((x) => !start.includes(x)) ? { v: list.join(',') || null } : undefined)
-  return (
-    <Sheet kind="choose" className="touch-ed choices" title={title} sub="Tap all that apply" onClose={() => onDone()}
-      footer={<><button type="button" onClick={() => onDone()}>Cancel</button><button type="button" className="primary" onClick={save}>Save</button></>}>
-      <Choices multi label={title} picked={on} options={all.map((o) => ({ value: o, label: o, color: solid(col.colors?.[o])?.bg }))} onPick={(o) => setOn(on.includes(o) ? on.filter((x) => x !== o) : [...on, o])} />
-    </Sheet>
-  )
-}
-
 /** The records a link field may point at, as big rows under a search box. A tap picks one. */
 function TouchLink({ col, value, title, block, sourceId, onDone }: { col: ColumnMeta; value: unknown; title: string; block?: Block; sourceId?: string; onDone: (v?: { v: unknown }) => void }) {
   const { appId } = useContext(EditCtx)
@@ -405,7 +412,7 @@ function TouchLink({ col, value, title, block, sourceId, onDone }: { col: Column
  * gets exactly what CellEditor would give, and only when the value changed; `onClose` always follows, also after Cancel. Show it
  * only for a field the person may edit (`editing.can`). `title` is the field's name unless another one is given.
  */
-export function TouchEditor({ col, value, onCommit, onClose, block, sourceId, title }: { col: ColumnMeta; value: unknown; onCommit: (v: unknown) => void; onClose: () => void; block?: Block; sourceId?: string; title?: string }) {
+export function TouchEditor({ col, value, onCommit, onClose, block, sourceId, title, row }: { row?: NcRecord; col: ColumnMeta; value: unknown; onCommit: (v: unknown) => void; onClose: () => void; block?: Block; sourceId?: string; title?: string }) {
   const done = useRef(false)
   const finish = (r?: { v: unknown }) => {
     if (done.current) return
@@ -422,8 +429,9 @@ export function TouchEditor({ col, value, onCommit, onClose, block, sourceId, ti
     const options = [...list, ...(now && !list.includes(now) ? [now] : [])].map((o) => ({ value: o, label: o, color: solid(col.colors?.[o])?.bg }))
     return <ChoiceSheet title={name} options={[...options, { value: '', label: 'Empty', color: undefined }]} value={now} onPick={(v) => finish({ v: v || null })} onClose={() => finish()} />
   }
-  if (col.uidt === 'MultiSelect') return <TouchMulti col={col} value={value} title={name} onDone={finish} />
+  if (col.uidt === 'MultiSelect') return <MultiEditor touch col={col} value={value} title={name} onDone={finish} />
   if (col.uidt === 'Attachment') return <AttachmentEditor touch={name} col={col} value={value} block={block} sourceId={sourceId} onCommit={(v) => finish({ v })} onCancel={() => finish()} />
+  if (isLinkType(col.uidt) && row && block && holdsMany(col)) return <LinksEditor touch col={col} row={row} title={name} block={block} sourceId={sourceId} onDone={finish} />
   if (isLinkType(col.uidt)) return <TouchLink col={col} value={value} title={name} block={block} sourceId={sourceId} onDone={finish} />
   return <TouchBox col={col} value={value} title={name} onDone={finish} />
 }
@@ -453,7 +461,7 @@ function FieldPicker({ title, hint, fields, value, onChange }: {
 }
 const TYPE_LABEL: Record<string, string> = {
   SingleLineText: 'text', LongText: 'long text', Email: 'email', URL: 'link', PhoneNumber: 'phone', Number: 'number', Decimal: 'number', Currency: 'money',
-  Percent: 'percent', Rating: 'rating', Year: 'year', Checkbox: 'checkbox', Date: 'date', DateTime: 'date & time', Time: 'time', SingleSelect: 'dropdown',
+  Percent: 'percent', Rating: 'rating', Year: 'year', Checkbox: 'checkbox', Date: 'date', DateTime: 'date & time', Time: 'time', SingleSelect: 'dropdown', MultiSelect: 'several choices',
   Attachment: 'pictures / files', LinkToAnotherRecord: 'link', Links: 'link',
 }
 
@@ -464,12 +472,12 @@ export function EditingInspector({ block, columns, onChange, panelOnly }: { bloc
   const [conns, setConns] = useState<ConnInfo[]>([])
   useEffect(() => { getConnections().then(setConns).catch(() => {}) }, [])
   const set = (p: Partial<BlockConfig>) => onChange({ ...block, config: { ...c, ...p } as BlockConfig })
-  const conn = block.connectionId ? conns.find((x) => x.id === block.connectionId) : conns.find((x) => x.type !== 'n8n' && x.isDefault)
+  const conn = block.connectionId ? findConn(conns, block.connectionId) : conns.find((x) => x.type !== 'n8n' && x.isDefault)
   const eligible = columns.filter(isEditableType)
   const eligibleNames = eligible.map((x) => x.title)
   // Older apps had no list: show what was effectively editable (everything except locked columns).
   const legacyLocked = new Set((c.columns ?? []).filter((x) => x.readOnly).map((x) => x.field))
-  const gridFields = c.editFields ?? eligibleNames.filter((n) => !legacyLocked.has(n))
+  const gridFields = c.editFields ?? eligible.filter((x) => mayEdit(x.title, x, undefined, legacyLocked)).map((x) => x.title)
   const popupFields = c.popupEditFields ?? gridFields
 
   return (
@@ -509,6 +517,10 @@ export function EditingInspector({ block, columns, onChange, panelOnly }: { bloc
               <input type="checkbox" checked={c.editStyle === 'box'} onChange={(e) => set({ editStyle: e.target.checked ? 'box' : undefined })} />
               {panelOnly ? 'Editable values look like text boxes (click once to edit)' : 'Editable values in the record popup look like text boxes (click once to edit)'}
             </label>
+            {pairsOf(eligible).map((p, i) => (i ? null : <label key="pairs" className="check">
+              <input type="checkbox" checked={c.checkPairs === true} onChange={(e) => set({ checkPairs: e.target.checked || undefined })} />
+              <span>An end can’t be saved before its start<small className="hint">“{p.start}” and “{p.end}”. Times that run past midnight are asked about.</small></span>
+            </label>))}
             <small>IDs, formulas and timestamps are never editable. Pictures and links can be changed in the record popup.</small>
             {conn && !conn.writable && (
               <div className="probe bad">This block's database connection is read only. Turn on “Allow editing” for it in Settings, or nobody can save changes.</div>

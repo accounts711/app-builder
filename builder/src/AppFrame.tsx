@@ -1,9 +1,11 @@
 import { flushSync } from 'react-dom'
 import { PageSearchBox } from './ListTools'
 import { LiveScopeCtx, PageSearchCtx, PrintCtx } from './page-ctx'
+import { pictureLinks } from './picture-core'
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import type { ContextType, ReactNode } from 'react'
 import { Toasts } from './Actions'
+import { showsDraft } from './api'
 import type { Role } from './api'
 import { DateRangeCtx, usePageDates } from './daterange-ctx'
 import { DateRangeBar } from './DateRangeBar'
@@ -14,6 +16,7 @@ import { IdleGuard } from './IdleGuard'
 import { sendsRowsOf } from './grid-fields'
 import { LiveBlock } from './LiveBlock'
 import { createLiveScope } from './live'
+import { pageOpened } from './read-queue'
 import { dropPage, keepPages, KEEP_PAGES } from './keep-pages-core'
 import { cleanGroup, navItems } from './nav-core'
 import type { RangeSel } from './daterange-core'
@@ -74,9 +77,17 @@ function usePrinting() {
   const print = async () => {
     setBusy(true); setOn(true)
     await new Promise((r) => window.setTimeout(r, 100))
-    const pics = [...document.querySelectorAll<HTMLImageElement>('.view-canvas:not([hidden]) img')]
-    pics.forEach((i) => { i.loading = 'eager' })
-    await Promise.race([Promise.all(pics.map((i) => i.decode().catch(() => {}))), new Promise((r) => window.setTimeout(r, 4000))])
+    const loaded = async () => {   // (again when links to pictures had to be asked for meanwhile: those load after that)
+      for (let more = true; more;) {
+        await pictureLinks.settled(); await new Promise((r) => window.setTimeout(r, 30))
+        const pics = [...document.querySelectorAll<HTMLImageElement>('.view-canvas:not([hidden]) img')]
+        pics.forEach((i) => { i.loading = 'eager' })
+        await Promise.all(pics.map((i) => i.decode().catch(() => {})))
+        await new Promise((r) => window.setTimeout(r, 30))
+        more = pictureLinks.busy
+      }
+    }
+    await Promise.race([loaded(), new Promise((r) => window.setTimeout(r, 4000))])
     try { window.print() } finally { setBusy(false) }
   }
   return { on, busy, print: () => void print() }
@@ -136,6 +147,8 @@ export function AppFrame({ layout, pageId, onPage, pageTo, actions, footer, appI
   const rowsRef = useRef<Record<string, NcRecord[] | null>>({})
   const onRows = useCallback((id: string, r: NcRecord[] | null) => { rowsRef.current[id] = r }, [])
   const page = layout.pages.find((p) => p.id === pageId) ?? layout.pages[0]
+  useLayoutEffect(() => { showsDraft(!!draft); return () => showsDraft(undefined) }, [draft])   // (before anything on the page asks the server)
+  useLayoutEffect(() => pageOpened(page?.id), [page?.id])   // (before its elements ask for anything)
   const closed = !!gate && !gate.opened
   const getRows = useCallback((id: string) => {
     if (closed && page?.blocks.some((b) => b.id === id && blockSensitive(b))) { delete rowsRef.current[id]; throw new Error('Nothing was sent: the list this button sends asks for your PIN or password first. Open it, then try again.') }

@@ -6,7 +6,7 @@ import { WhoPicker } from './Who'
 import { RelatedSetupPanel } from './RelatedRecords'
 import { headingFields } from './heading-core'
 import { cleanPaths } from './related-core'
-import { LASTS_MIN, PAGE_LIST } from './relatedlist-core'
+import { endFieldOf, LASTS_MIN, PAGE_LIST } from './relatedlist-core'
 import type { Block, BlockConfig, ColumnMeta, PopupView, RecordItem, RelatedSetup } from './types'
 
 const NUMBERS = new Set(['Number', 'Decimal', 'Rollup', 'Formula', 'Lookup', 'Links'])
@@ -19,7 +19,8 @@ export function RelatedListInspector({ block, columns, popupViews, onChange, pag
   const path = cleanPaths(r)[0] ?? [], [steps, setSteps] = useState<ColumnMeta[][]>([])
   const key = path.map((h) => h.tableId ?? '').join('|')
   useEffect(() => { let on = true; Promise.all(key.split('|').map((t) => (t ? getColumns(t, block.connectionId).catch(() => []) : []))).then((x) => on && setSteps(x)); return () => { on = false } }, [key, block.connectionId])
-  const names = columns.filter((x) => !x.pk).map((x) => x.title), last = steps[steps.length - 1] ?? []
+  const ownEnd = c.endField ? undefined : endFieldOf({ ...c, lasts: undefined }, columns)   // the end the list goes by itself, unless it is told how long things last
+  const names = columns.filter((x) => !x.pk && (!x.system || [c.startField, c.endField, c.placesField].includes(x.title))).map((x) => x.title), last = steps[steps.length - 1] ?? []
   const wrong = columns.length ? [...new Set([c.titleTemplate, c.headLead, c.headSub].flatMap((t) => headingFields(t)))].filter((f) => !columns.some((x) => x.title === f)) : []
   const pick = (label: string, value: string | undefined, none: string, on: (v?: string) => void) => (
     <label>{label}<select value={value ?? ''} onChange={(e) => on(e.target.value || undefined)}><option value="">{none}</option>{names.map((n) => <option key={n}>{n}</option>)}</select></label>
@@ -65,9 +66,9 @@ export function RelatedListInspector({ block, columns, popupViews, onChange, pag
           <label>Open to begin with<select value={c.open ?? 'none'} onChange={(e) => setC({ open: e.target.value === 'none' ? undefined : e.target.value as BlockConfig['open'] })}><option value="none">None</option><option value="first">The first</option><option value="first-upcoming">The first that isn’t over</option><option value="all">All</option></select></label>
           <label className="check"><input type="checkbox" checked={!!c.finishedLast} onChange={(e) => setC({ finishedLast: e.target.checked || undefined })} />What is over moves to the end</label>
           {pick('Starts at', c.startField, c.dateScope?.field ? `the date field above (${c.dateScope.field})` : '— choose —', (startField) => setC({ startField }))}
-          {pick('Ends at', c.endField, '— work it out from the start —', (endField) => setC({ endField }))}
+          {pick('Ends at', c.endField, ownEnd ? `the end that goes with it (${ownEnd})` : '— work it out from the start —', (endField) => setC({ endField }))}
           <label>Counts as on now, minutes before it starts<input type="number" min={0} max={600} value={c.soonMin ?? ''} placeholder="0" onChange={(e) => setC({ soonMin: e.target.value ? Math.max(0, +e.target.value) : undefined })} /></label>
-          {!c.endField && <label>Lasts (minutes)<input type="number" min={1} max={1440} value={c.lasts ?? ''} placeholder={String(LASTS_MIN)} onChange={(e) => setC({ lasts: e.target.value ? Math.max(1, +e.target.value) : undefined })} /></label>}
+          {!c.endField && <label>Lasts (minutes){ownEnd && <small>Leave this empty to go by “{ownEnd}”.</small>}<input type="number" min={1} max={1440} value={c.lasts ?? ''} placeholder={String(LASTS_MIN)} onChange={(e) => setC({ lasts: e.target.value ? Math.max(1, +e.target.value) : undefined })} /></label>}
           <label>Words when there is nothing<input value={c.emptyState ?? ''} placeholder="Nothing here." onChange={(e) => setC({ emptyState: e.target.value || undefined })} /></label>
         </div>
       </details>

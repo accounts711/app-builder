@@ -36,7 +36,7 @@ export function drillCount(shown: number, limit: number, total?: number): string
 export function drillColumns(d: DrillConfig, cols: ColumnMeta[]): string[] {
   const has = new Set(cols.map((c) => c.title)), own = (d.columns ?? []).filter((c) => has.has(c))
   if (own.length) return own
-  const plain = cols.filter((c) => !c.pk && !['Attachment', 'LongText', 'JSON', 'Links', 'LinkToAnotherRecord', 'CreatedBy', 'LastModifiedBy', 'Button'].includes(c.uidt)).map((c) => c.title)
+  const plain = cols.filter((c) => !c.pk && !c.system && !['Attachment', 'LongText', 'JSON', 'Links', 'LinkToAnotherRecord', 'CreatedBy', 'LastModifiedBy', 'Button'].includes(c.uidt)).map((c) => c.title)
   const date = d.dateField && plain.includes(d.dateField) ? [d.dateField] : []
   return [...date, ...plain.filter((c) => c !== d.dateField)].slice(0, 6)
 }

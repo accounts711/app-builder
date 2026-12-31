@@ -23,3 +23,26 @@ if (typeof document !== 'undefined') document.addEventListener('click', (e) => {
   if (same.length) { for (const h of same) h.t = now; e.stopPropagation(); e.preventDefault(); return }
   last = { x: e.clientX, y: e.clientY }
 }, true)
+
+// ---- the same button on another record ----
+// A button that changes a record can put the next record, with the same button, exactly where the finger or the mouse is. A press
+// there straight afterwards was meant for the first one: it does not count. Also not in the moment after rows have moved up.
+const AGAIN = 900, SAME_SPOT = 60, MOVED = 400
+let pressed: (Point & { who: string; t: number }) | undefined, moved: { list: string; t: number } | undefined
+/** What is said when a press was not counted. */
+export const STRAY = 'That press was not counted: the list had just moved to another record. Press again if you meant this one.'
+/** Which record a button is on: its table and key. */
+export const recordId = (table: string | undefined, key: unknown) => `${table ?? ''}|${String(key)}`
+/** Is this press meant for another record? `at` is missing for the keyboard, which never presses by accident. Otherwise it is remembered. */
+export function strayPress(who: string, at?: Point): boolean {
+  const now = Date.now()
+  if (!at) { pressed = undefined; return false }
+  if (moved && now - moved.t < MOVED && who.startsWith(moved.list + '|')) return true
+  if (pressed && pressed.who !== who && now - pressed.t < AGAIN && Math.hypot(at.x - pressed.x, at.y - pressed.y) < SAME_SPOT) return true
+  pressed = { ...at, who, t: now }
+  return false
+}
+/** The work of that press has finished: what is on the screen may change just now. */
+export const pressDone = (who: string) => { if (pressed?.who === who) pressed.t = Date.now() }
+/** Rows of this table's list have just moved by themselves. */
+export const rowsMoved = (table: string | undefined) => { moved = { list: table ?? '', t: Date.now() } }

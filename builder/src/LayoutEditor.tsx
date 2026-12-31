@@ -18,7 +18,7 @@ type Rect = Pick<RecordItem, 'x' | 'y' | 'w' | 'h'>
 
 /** Starting arrangement built from the simple list settings (so nothing is lost when switching). */
 export function defaultItems(layout: RecordLayout, columns: ColumnMeta[], block: Block): RecordItem[] {
-  const fields = (layout.fields?.length ? layout.fields.filter((f) => !f.hidden) : columns.filter((c) => !isSystemField(c.title, c.uidt)).map((c) => ({ field: c.title, label: undefined as string | undefined, span: 1 as 1 | 2 })))
+  const fields = (layout.fields?.length ? layout.fields.filter((f) => !f.hidden) : columns.filter((c) => !c.system && !isSystemField(c.title, c.uidt)).map((c) => ({ field: c.title, label: undefined as string | undefined, span: 1 as 1 | 2 })))
     .filter((f) => f.field !== layout.sidePhoto?.field) // already shown as the photo on the side
   const two = layout.columns === 2
   const items: RecordItem[] = []
@@ -261,8 +261,8 @@ export function LayoutEditor({ block, columns, sample, initial, ownButtons, popu
   const placedButtons = new Map(items.filter((i) => i.kind === 'button').map((i) => [i.buttonId, i.id]))
   const q = find.trim().toLowerCase()
   const shown = columns.filter((c) => !q || c.title.toLowerCase().includes(q))
-  const main = shown.filter((c) => !isSystemField(c.title, c.uidt))
-  const system = shown.filter((c) => isSystemField(c.title, c.uidt))
+  const main = shown.filter((c) => !c.system && !isSystemField(c.title, c.uidt))
+  const system = shown.filter((c) => c.system || isSystemField(c.title, c.uidt))
   const fieldItem = (c: ColumnMeta) => {
     const pics = c.uidt === 'Attachment'
     const on = placedFields.get(c.title)

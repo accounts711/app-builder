@@ -212,6 +212,7 @@ making those three line up. This is what is handled and how:
 | **Development ↔ live** (same kind of database) | **Export** on one, **Import** on the other. Connections and tables are matched by id, then by name; you can change any match in the dialog. Using the same `env-` connections (above) makes them match by themselves. Nothing goes live until you publish. |
 | **NocoDB → Postgres** | Export, import, and in the dialog point the NocoDB connection at the Postgres one. Tables are matched by name, ignoring capitals, spaces and underscores (“Pottery Classes” finds `pottery_classes`). |
 | **Postgres → NocoDB** | The same, the other way round. |
+| **Apps that still name the other server's connection** | *Settings > Connections* lists them under **Connections from another server**: choose which connection to use for them. The apps are not changed, and you can undo it. |
 | **Field names** | NocoDB calls a column “Item Name”; Postgres calls it `item_name`. Turn on **Show column names like NocoDB does** on the Postgres connection and the same field names work on both. They are then also matched without caring about capitals, spaces or underscores (`item name`, `ITEM_NAME`). If you only ever use Postgres and want the exact database names, leave it off. |
 | **Things that differ** | Postgres has no saved NocoDB views (the “Source view” picker is empty) and no NocoDB record history (the history panel shows what was changed through this app). Filter operators `allof`/`anyof` (multi-select) are NocoDB only. Pictures need a `jsonb` list of `{url, title}` on Postgres. Everything else (grids, kanban, cards, forms, record review, editing, buttons that change records, n8n buttons, the activity log) behaves the same on both. |
 
@@ -226,12 +227,35 @@ Switching off goes back to NocoDB at once.
 - Apps keep NocoDB's table ids, view ids and field titles. NocoDB's list of names is kept in `data/direct-names.json` (no records,
   but it includes the names and emails of the base's NocoDB users), so most lists can
   still be read while NocoDB is down (nothing can be saved until it is back).
-- Apps get the answers NocoDB would give. Whatever cannot be worked out exactly from Postgres (formulas, filters and orders on
-  linked or calculated fields, some special filters) is asked from NocoDB instead: the same result, just not faster.
-- Links, lookups and rollups are read from Postgres. Pictures, and the records behind a link, come from NocoDB.
+- Apps get the answers NocoDB would give. Formulas, links, lookups and totals, and filters and orders on them, are worked out in Postgres.
+  What cannot be worked out exactly (a few formula functions, some rare filters) is asked from NocoDB instead: the same result, just not
+  faster. The server log and Settings say why.
+- A page that uses a table that is not there any more does not stop you switching on: that part goes on asking NocoDB.
+- Links, lookups, rollups and the records behind a link are read from Postgres. Pictures come from NocoDB; a list never waits long for
+  the links to them: the page then asks NocoDB for the links itself, and draws the pictures when they are in. Links run out after
+  a few hours; a page left open asks for new ones. NocoDB may keep its files private (`NC_SECURE_ATTACHMENTS`) or in outside storage.
+- Under the switch, Settings says how many reads Postgres answered since the server started, how many NocoDB, and why.
 - When NocoDB keeps its own settings in the same database (as it usually does), renamed fields and edited views are noticed at once;
   otherwise within a few minutes.
 - It must be the database NocoDB itself uses. With a copy, people would see old records while their changes went to the real NocoDB.
+
+#### Big tables: indexes worth asking for
+
+The app only reads and never adds an index itself. For tables of tens of thousands of records and more, ask whoever looks after the
+database to add these, once for each big table. `CONCURRENTLY` lets people carry on working meanwhile (run each statement on its own,
+not inside a transaction). Put the real names in place of `my_schema`, `my_table` and `event_date`; on NocoDB's database the schema is
+usually the base's id, and the names are the database's own, not the titles NocoDB shows.
+
+```sql
+-- "what changed last": live updates, and lists sorted by newest change
+CREATE INDEX CONCURRENTLY IF NOT EXISTS my_table_updated_idx ON "my_schema"."my_table" ("updated_at" DESC NULLS LAST);
+-- the date (or date and time) that calendars, week lists and charts go by: one for each such field
+CREATE INDEX CONCURRENTLY IF NOT EXISTS my_table_event_date_idx ON "my_schema"."my_table" ("event_date" DESC NULLS LAST);
+ANALYZE "my_schema"."my_table";
+```
+
+Keep `DESC NULLS LAST`: without it Postgres cannot use the index for “newest first”. NocoDB already has indexes for the key, its own
+order and links. Each index makes saving a tiny bit slower, so add them for the dates apps really filter or sort on, not for every field.
 
 The Postgres checks run against a real database in the tests: see `server/test/pg.test.mjs` for how to run them
 (a throwaway Postgres in Docker, one command).

@@ -11,6 +11,8 @@ export interface LiveItem {
   conn?: string
   /** A short text that changes whenever the data this item shows has changed (the old way of checking). */
   signature: () => Promise<string>
+  /** The signature of what is shown now, when the element knows it: what the first check compares with. */
+  shown?: () => string | undefined
   /** Reads the data again. */
   reload: () => void
 }
@@ -18,6 +20,8 @@ export interface LiveItem {
 export const FALLBACK_SECONDS = 10   // checking while the stream is down
 export const SAFETY_SECONDS = 90     // an occasional check even while the stream is up, in case an event was lost
 const DEBOUNCE_MS = 150
+const OWN_PACE_MS = 250
+export const FIRST_CHECK_MS = 1500   // the first check leaves a page that opens this long (and then waits for its records, see read-queue.ts)
 
 const keyOf = (conn: string | undefined, table: string) => `${conn ?? ''}|${table}`
 
@@ -115,6 +119,21 @@ export function createLiveScope(): LiveScope & { set: (asleep: boolean) => void 
   }
 }
 
+// ---------- the first check ----------
+// A first check has nothing to compare with, and the element read its records some time before it. So it goes by when the table
+// was last changed: at or after the moment the element read (or a little before: when in doubt), the element reads once more.
+let skew = 0   // how far the server's clock is ahead of this device's
+export function noteClock(date: string | null) { const t = Date.parse(date ?? ''); if (Number.isFinite(t)) skew = t - Date.now() }
+const DOUBT_MS = 3000            // times come in whole seconds
+const RESTART_MS = 30000         // an element set up anew may still show records it read since its last check
+/** Was the table changed after `since` (this device's clock)? `sig` is a text from getSignature: count|newest change. */
+export function changedSince(sig: string, since: number): boolean {
+  const m = /\|(\d{4}-\d\d-\d\d)[ T](\d\d:\d\d:\d\d(?:\.\d+)?) ?(Z|[+-]\d\d(?::?\d\d)?)?$/.exec(sig)
+  if (!m) return false
+  const zone = m[3] && /^[+-]\d\d$/.test(m[3]) ? m[3] + ':00' : m[3] ?? 'Z'
+  return Date.parse(`${m[1]}T${m[2]}${zone}`) >= since + skew - DOUBT_MS
+}
+
 // ---------- per block ----------
 /**
  * Keeps the items up to date. `sec` undefined = follow the connection (push, with checks as a safety net); a number = check that
@@ -124,11 +143,13 @@ export function createLiveScope(): LiveScope & { set: (asleep: boolean) => void 
 export function startLive(items: LiveItem[], sec: number | undefined, scope: LiveScope = AWAKE): () => void {
   if (!items.length) return () => {}
   const last = new Map<string, string>()
+  const readAt = new Map(items.map((it) => [it.id, Date.now() - RESTART_MS]))   // what is shown is at least this new
   const dirty = new Set<string>()
   const timers = new Set<ReturnType<typeof setTimeout>>()
   let stopped = false
 
-  const reload = (it: LiveItem) => { if (stopped || paused) return; if (document.hidden || scope.asleep()) { dirty.add(it.id); return } it.reload() }
+  const read = (it: LiveItem) => { readAt.set(it.id, Date.now()); it.reload() }
+  const reload = (it: LiveItem) => { if (stopped || paused) return; if (document.hidden || scope.asleep()) { dirty.add(it.id); return } read(it) }
   const pending = new Map<string, ReturnType<typeof setTimeout>>()
   const pushed = (it: LiveItem) => {
     if (pending.has(it.id)) return
@@ -143,9 +164,9 @@ export function startLive(items: LiveItem[], sec: number | undefined, scope: Liv
       await Promise.all(items.map(async (it) => {
         try {
           const sig = await it.signature()
-          const was = last.get(it.id)
+          const was = last.get(it.id) ?? it.shown?.()
           last.set(it.id, sig)
-          if (was !== undefined && was !== sig) it.reload()
+          if (was === undefined ? changedSince(sig, readAt.get(it.id)!) : was !== sig) reload(it)
         } catch { /* try again next time */ }
       }))
     } finally { running = false }
@@ -153,7 +174,7 @@ export function startLive(items: LiveItem[], sec: number | undefined, scope: Liv
 
   const unsubs: (() => void)[] = []
   // woken after a pause: read it all again (an element on a page in the background reads when its page is shown)
-  const refresh = () => { if (!stopped) items.forEach((it) => { if (scope.asleep()) dirty.add(it.id); else it.reload() }) }
+  const refresh = () => { if (!stopped) items.forEach((it) => { if (scope.asleep()) dirty.add(it.id); else read(it) }) }
   refreshers.add(refresh)
   const poke = (key: string) => items.forEach((it) => { if (keyOf(it.conn, it.tableId) === key) pushed(it) })   // (also when the element checks at its own pace, or never)
   pokes.add(poke)
@@ -163,7 +184,10 @@ export function startLive(items: LiveItem[], sec: number | undefined, scope: Liv
     const every = sec !== undefined ? sec : liveState() === 'live' ? SAFETY_SECONDS : FALLBACK_SECONDS
     if (every > 0) poll = setInterval(check, every * 1000)
   }
-  void check() // a first look, so later checks have something to compare with
+  // A first look, so later checks have something to compare with; not at once, for it would compete with the records themselves.
+  // While the stream is up it says what changes, and the first of the occasional checks is soon enough.
+  const first = setTimeout(() => { timers.delete(first); if (sec !== undefined || liveState() !== 'live') void check() }, sec === undefined ? FIRST_CHECK_MS : OWN_PACE_MS) // (an element that checks by itself has nothing else to notice a deletion by)
+  timers.add(first)
   if (sec === undefined) {
     for (const it of items) unsubs.push(subscribe(keyOf(it.conn, it.tableId), () => pushed(it)))
     stateListeners.add(setPoll)
@@ -172,7 +196,8 @@ export function startLive(items: LiveItem[], sec: number | undefined, scope: Liv
 
   const vis = () => {
     if (document.hidden || scope.asleep() || stopped) return
-    for (const it of items) if (dirty.delete(it.id)) it.reload()
+    // (one that was left before its first check has nothing to compare with: read again, unless the stream has kept an eye on it)
+    for (const it of items) if (dirty.delete(it.id) || (!last.has(it.id) && liveState() !== 'live')) read(it)
     void check()
   }
   document.addEventListener('visibilitychange', vis)

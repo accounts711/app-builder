@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
+import { Pic } from './attachments'
 import type { Att } from './attachments'
 import { useTouch } from './touch'
 import './css/forms.css'
@@ -43,7 +44,7 @@ function Chosen({ file, onRemove, disabled }: { file: File; onRemove: () => void
 export function Upload({ files, onFiles, existing = [], removed = [], onRemoved, camera, disabled, note, label = 'Add pictures' }: {
   files: File[]; onFiles: (files: File[]) => void
   existing?: Att[]                       // files already on the record
-  removed?: string[]; onRemoved?: (titles: string[]) => void   // titles ticked off for removal (click the cross again to keep them)
+  removed?: string[]; onRemoved?: (keys: string[]) => void   // the keys (Att.key) ticked off for removal (click the cross again to keep them)
   camera?: boolean                       // the field asks for the camera first on phones
   disabled?: boolean
   note?: string                          // small text under the buttons (e.g. why uploading is not possible here)
@@ -59,20 +60,20 @@ export function Upload({ files, onFiles, existing = [], removed = [], onRemoved,
     const next = [...files, ...Array.from(list)].slice(0, MAX_FILES)
     onFiles(next)
   }
-  const total = existing.length - removed.length + files.length
+  const total = existing.filter((a) => !removed.includes(a.key ?? '')).length + files.length
   const full = files.length >= MAX_FILES
   return (
     <div className="upl" onClick={(e) => e.stopPropagation()} onDoubleClick={(e) => e.stopPropagation()}>
       {(existing.length > 0 || files.length > 0) && (
         <div className="upl-list">
           {existing.map((a, i) => {
-            const gone = removed.includes(a.title)
+            const key = a.key ?? '', gone = removed.includes(key)
             return (
-              <span key={'e' + i} className={'upl-item' + (gone ? ' gone' : '')} title={gone ? `${a.title} (will be removed)` : a.title}>
-                {a.image ? <img src={a.thumb} alt={a.title} /> : <span className="upl-file">{a.title || 'file'}</span>}
+              <span key={key || 'e' + i} className={'upl-item' + (gone ? ' gone' : '')} title={gone ? `${a.title} (will be removed)` : a.title}>
+                {a.image ? <Pic a={a} /> : <span className="upl-file">{a.title || 'file'}</span>}
                 {!disabled && onRemoved && (
                   <button type="button" className="upl-x" aria-label={gone ? `Keep ${a.title}` : `Remove ${a.title}`}
-                    onClick={(e) => { e.stopPropagation(); onRemoved(gone ? removed.filter((t) => t !== a.title) : [...removed, a.title]) }}>{gone ? '↺' : '✕'}</button>
+                    onClick={(e) => { e.stopPropagation(); onRemoved(gone ? removed.filter((k) => k !== key) : [...removed, key]) }}>{gone ? '↺' : '✕'}</button>
                 )}
               </span>
             )

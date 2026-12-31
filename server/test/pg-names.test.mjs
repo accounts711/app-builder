@@ -9,6 +9,7 @@ import { tmpdir } from 'node:os'
 import { join, dirname } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { mockNoco } from './support/mock-noco.mjs'
+import * as pgdb from '../pgdb.mjs'
 
 const PGPORT = process.env.PG_TEST_PORT
 const opts = { skip: PGPORT ? false : 'set PG_TEST_PORT to run the Postgres checks' }
@@ -30,7 +31,7 @@ function client() {
 const admin = client(), sue = client()
 const query = (q) => new URLSearchParams(q).toString()
 const ask = (path, q = {}, who = admin) => who('GET', `/nocodb/@${X}/api/v2/${path}?${query(q)}`)
-// (everything but “Label”, a formula: a list with that in it is NocoDB's to answer)
+// (everything but “Label”, a formula with a function formula.mjs leaves alone: a list with that in it is NocoDB's to answer)
 const SHOWN = 'Id,Title,Start time,Where it happens,Max seats,Max-Seats,Price,Old price,Status,Tags,Photos,Shown on site,Teacher,Bookings,Guest names,Guests in all,Room,Fee'
 const read = (q, table = T.workshops, who = admin) => ask(`tables/${table}/records`, table === T.workshops && !('fields' in q) ? { ...q, fields: SHOWN.split(',').filter((f) => noco.has(f)).join() } : q, who)
 const count = (q) => ask(`tables/${T.workshops}/records/count`, q)
@@ -107,16 +108,28 @@ test('a check compares the tables, switches nothing and writes nothing', opts, a
   assert.deepEqual(noco.requests.filter((x) => x.method !== 'GET'), [])
 })
 
-test('it stays off when an app uses a table that is not in Postgres', opts, async () => {
-  const kiln = await publish({ name: 'Kiln app', pages: [{ id: 'k', name: 'Firings', blocks: [{ id: 'kg', type: 'grid', title: 'Kiln list', span: 12, connectionId: X, tableId: T.kiln, config: {} }] }] })
+test('it goes on although an app uses tables that are not in Postgres: NocoDB answers for those, and is not asked for the names each time', opts, async () => {
+  const kiln = await publish({ name: 'Kiln app', pages: [{ id: 'k', name: 'Firings', blocks: [{ id: 'kg', type: 'grid', title: 'Kiln list', span: 12, connectionId: X, tableId: T.kiln, config: {} }, { id: 'kx', type: 'grid', title: 'Old list', span: 12, connectionId: X, tableId: 'mgone', config: {} }] }] })
   try {
     const report = (await check()).json
-    assert.equal(report?.ok, false)
-    const p = report.problems.find((x) => x.app === 'Kiln app'); assert.ok(p, JSON.stringify(report))
-    assert.deepEqual([p.page, p.block], ['Firings', 'Kiln list']); assert.ok(p.text)
-    const r = await direct('PUT', { pg: PG, on: true }); assert.equal(r.status, 409, r.text)
+    assert.deepEqual([report.ok, report.wrong, report.lost.length], [false, undefined, 2])
+    const p = report.problems.filter((x) => x.app === 'Kiln app'); assert.deepEqual(p.map((x) => [x.page, x.block, !!x.text]), [['Firings', 'Kiln list', true], ['Firings', 'Old list', true]], JSON.stringify(report))
+    assert.equal((await turn(true)).json.inUse, true)
+    const lists = () => noco.requests.filter((x) => x.path.includes(`/bases/${T.base}/tables`)).length
+    noco.requests.length = 0
+    for (let i = 0; i < 4; i++) for (const id of [T.kiln, 'mgone']) await ask(`tables/${id}/records`)
+    assert.equal(noco.requests.filter((x) => /\/(mgone|\w+)\/records/.test(x.path)).length, 8, 'NocoDB was asked each time'); assert.ok(lists() <= 1)
+    assert.equal((await ask(`tables/mgone/records`, {}, sue)).status, (await admin('GET', `/nocodb/@${X}/api/v2/tables/mgone/records`)).status); assert.equal((await ask('tables/mother/records', {}, sue)).status, 403)
+    noco.requests.length = 0; assert.equal((await read({ fields: 'Title' })).status, 200); assert.ok(!noco.requests.some((x) => /\/records/.test(x.path)), 'the rest comes from Postgres')
+  } finally { await admin('DELETE', `/api/apps/${kiln}`); await turn(false) }
+})
+
+test('it stays off when the numbers of records say it is another copy of the database', opts, async () => {
+  for (const k of ['workshops', 'bookings', 'weekly', 'closed']) noco.counts[T[k]] = 500
+  try {
+    const r = await direct('PUT', { pg: PG, on: true }); assert.equal(r.status, 409, r.text); assert.match(r.json.error, /another copy/)
     assert.ok(!(await direct('GET')).json.on)
-  } finally { await admin('DELETE', `/api/apps/${kiln}`) }
+  } finally { for (const k of ['workshops', 'bookings', 'weekly', 'closed']) delete noco.counts[T[k]] }
 })
 
 test('switching on: NocoDB’s ids and titles, and NocoDB is no longer asked for rows', opts, async () => {
@@ -134,7 +147,7 @@ test('switching on: NocoDB’s ids and titles, and NocoDB is no longer asked for
   assert.deepEqual(views.find((v) => v.id === V.nested)?.title, 'Open now'); assert.ok(!views.some((v) => v.id === V.staff))
   assert.equal((await read({})).json.list.length, 6)
   const again = noco.requests.length; await read({}); assert.equal(noco.requests.length, again, 'kept: the pictures are signed once')
-  assert.ok(noco.requests.every((x) => /fields=Id%2CPhotos/.test(x.path)), 'only the links to small pictures')
+  assert.deepEqual(noco.requests.filter((x) => !/fields=Id%2CPhotos/.test(x.path)).map((x) => x.path).filter((x) => !/^\/api\/v2\/meta\//.test(x)), [], 'only the links to small pictures')
 })
 
 test('rows are keyed by title, each from its own column; links, lookups and totals are worked out', opts, async () => {
@@ -163,7 +176,10 @@ test('filters and sorts take titles, never a column that happens to have that na
   refused(await read({ where: '(MAX SEATS,gt,1)' }), 'two fields fit')
   const low = await read({ where: '(price,gt,40)', sort: 'Id' }) // “price” is the column behind “Old price”
   refused(low, 'price')
-  for (const f of ['Label', 'Bookings', 'Guest names', 'Guests in all']) { refused(await read({ where: `(${f},like,a)` }), f); refused(await read({ sort: f }), f); refused(await count({ where: `(${f},like,a)` }), f) }
+  refused(await read({ where: '(Label,like,a)' }), 'a formula'); refused(await read({ sort: 'Label' }), 'a formula'); refused(await count({ where: '(Label,like,a)' }), 'a formula')
+  const ids = async (q) => { const r = await read({ sort: 'Id', ...q, fields: 'Id' }); assert.equal(r.status, 200, r.text); return r.json.list.map((x) => x.Id) }
+  assert.deepEqual([await ids({ where: '(Bookings,gt,0)' }), await ids({ where: '(Guests in all,eq,2)' }), await ids({ where: '(Guest names,like,ada)' }), (await ids({ where: '(Guest names,nlike,ada)' })).includes(1)], [[1, 2], [1], [1], false])
+  assert.deepEqual([(await ids({ sort: '-Bookings' })).slice(0, 2), (await count({ where: '(Guest names,is,notblank)' })).json], [[1, 2], { count: 2 }])
 })
 
 test('a view’s filters, groups within groups, hold together with the question’s own; its order gives way', opts, async () => {
@@ -184,7 +200,7 @@ test('a view that cannot be reproduced is NocoDB’s to answer, never shown unfi
 
 test('staff read the tables of their apps by NocoDB id, and nothing else by any name', opts, async () => {
   await turn(true)
-  // linked records come from NocoDB, by the same rules as before
+  // linked records follow the rules of the tables they lead from and to
   const links = `tables/${T.workshops}/links/cwrk_links/records/1`
   assert.deepEqual((await ask(links, {}, sue)).json.list.map((r) => r.Guest), ['Ada Example', 'Ben Example']); assert.equal((await ask(`tables/${T.staff}/links/cwrk_links/records/1`, {}, sue)).status, 403)
   assert.equal((await read({}, T.workshops, sue)).status, 200); assert.equal((await ask(`meta/tables/${T.bookings}`, {}, sue)).status, 200)
@@ -194,6 +210,32 @@ test('staff read the tables of their apps by NocoDB id, and nothing else by any 
     for (const path of [`tables/${id}/records`, `tables/${id}/records/count`, `meta/tables/${id}`, `meta/tables/${id}/views`]) { const r = await ask(path, {}, sue); assert.equal(r.status, 403, `${path}: ${r.text.slice(0, 100)}`) }
     assert.equal((await sue('GET', `/nocodb/@${PG}/api/v2/tables/${id}/records`)).status, 403, 'nor through the Postgres connection')
   }
+})
+
+test('linked records come from Postgres, by the same rules: names only when their own table is not theirs to read', opts, async () => {
+  await turn(true)
+  const amy = client(), links = `tables/${T.workshops}/links/cwrk_links/records`, all = (r) => { assert.equal(r.status, 200, r.text); return r.json.list }
+  const id = await publish({ name: 'Small app', pages: [{ id: 'p', name: 'P', blocks: [{ id: 'g', type: 'grid', title: 'W', span: 12, connectionId: X, tableId: T.workshops, config: {} }] }] })
+  try {
+    assert.equal((await admin('POST', '/api/users', { username: 'amy', password: 'amy-pass-1', role: 'floor', apps: [id] })).status, 200)
+    assert.equal((await amy('POST', '/api/login', { username: 'amy', password: 'amy-pass-1' })).status, 200)
+    noco.requests.length = 0
+    const rows = await ask(`${links}/1`, { fields: 'Id,Guest,Paid?' }); assert.deepEqual(Object.keys(all(rows)[0]), ['Id', 'Guest', 'Paid?'])
+    assert.deepEqual(all(await ask(`${links}/1`, { limit: 1, offset: 1, fields: 'Id,Guest' }, sue)), [{ Id: 2, Guest: 'Ben Example' }])
+    assert.deepEqual(all(await ask(`${links}/1`, { where: '(Guest,like,ben)' })), [{ Id: 2, Guest: 'Ben Example' }])
+    for (const q of [{ fields: 'Paid?' }, { 'fields[]': 'Paid?' }, { where: '(Guest,like,ben)' }, { sort: '-Id' }, { 'nested[Workshop][fields]': 'Price' }, { '[nested][Workshop][fields]': 'Price' }])
+      assert.deepEqual(all(await ask(`${links}/1`, q, amy)), [{ Id: 1, Guest: 'Ada Example' }, { Id: 2, Guest: 'Ben Example' }], JSON.stringify(q))
+    assert.deepEqual(noco.requests.filter((r) => /links/.test(r.path)), [], 'NocoDB was not asked')
+    // what NocoDB has to answer is asked the same way: only names, and nothing nested
+    await ask(`${links}/99`, { fields: 'Paid?', where: '(Guest,like,ben)', 'nested[Workshop][fields]': 'Price', limit: 5 }, amy)
+    await ask(`${links}/99`, { fields: 'Guest', 'nested[Workshop][fields]': 'Price' }, sue)
+    const asked = noco.requests.filter((r) => /links/.test(r.path)).map((r) => Object.fromEntries(new URL(r.path, 'http://x').searchParams))
+    assert.deepEqual(asked, [{ limit: '5', fields: 'Id,Guest' }, { fields: 'Guest' }])
+    for (const path of [`tables/${T.bookings}/links/cbkg_parent/records/1`, `tables/${T.workshops}/links/cwrk_title/records/1`]) assert.equal((await ask(path, {}, amy)).status, 403, path)
+    for (const path of [`${links}/1/x`, links, `tables/${T.workshops}/LINKS/cwrk_links/x/1`]) assert.equal((await ask(path, {}, amy)).status, 403, path)
+    assert.equal((await ask(`tables/${T.workshops}/LINKS/cwrk_links/Records/1`, {}, amy)).status !== 200 || !/orkshop/.test((await ask(`tables/${T.workshops}/LINKS/cwrk_links/Records/1`, {}, amy)).text), true)
+    const said = (await direct('GET')).json.reads; assert.ok(said.postgres > 5); assert.ok(said.nocodb >= 2); assert.ok(said.reasons.some((r) => /no longer exists/.test(r.why) && r.count >= 2))
+  } finally { await admin('DELETE', `/api/apps/${id}`) }
 })
 
 test('saving goes through NocoDB, so its webhooks see every change, and the lists show it at once', opts, async () => {
@@ -265,12 +307,34 @@ test('fields renamed in NocoDB: right after the next check, and an old name neve
   } finally { noco.rename('cwrk_place', 'Where it happens'); noco.rename('cwrk_old', 'Old price'); noco.rename('cwrk_price', 'Price'); await check() }
 })
 
+test('a field whose column is not there: only questions that need it go to NocoDB', opts, async () => {
+  await turn(true)
+  await db.query(`ALTER TABLE "nc_ab12___Workshops" RENAME COLUMN price TO not_price`)
+  try {
+    assert.equal((await check()).status, 200); noco.requests.length = 0
+    const asked = async (q, path = `tables/${T.workshops}/records`) => { const r = await ask(path, q), n = noco.requests.filter((x) => /\/records/.test(x.path)).length; noco.requests.length = 0; return [r.status, n > 0] }
+    for (const q of [{ fields: 'Id,Title,Price' }, { fields: 'Title', sort: '-Price' }, { fields: 'Title', where: '(Price,gt,1)' }]) assert.deepEqual(await asked(q), [200, false], JSON.stringify(q))
+    assert.deepEqual(await asked({}, `tables/${T.workshops}/records/count`), [200, false])
+    for (const q of [{ fields: 'Id,Old price' }, { fields: 'Title', sort: 'Old price' }, { fields: 'Title', where: '(Old price,gt,1)' }, {}]) assert.equal((await asked(q))[1], true, JSON.stringify(q))
+  } finally { await db.query(`ALTER TABLE "nc_ab12___Workshops" RENAME COLUMN not_price TO price`); await check() }
+})
+test('a field missing from a table with a plain name: perhaps another table, so nothing is read from it', opts, async () => {
+  await db.query('CREATE TABLE "Mugs" (id int PRIMARY KEY, name text); CREATE TABLE "nc_ab12___Mugs" (id int PRIMARY KEY, name text)')
+  const c = (title, column, more) => ({ id: 'c' + column, title, column, uidt: 'SingleLineText', ...more })
+  const get = (name, base, columns) => { const t = { id: 'mmug', title: 'Mugs', name, base, at: { schema: S, name }, views: [], columns, lacks: ['glaze'] }; return pgdb.handleApi({ ...at, secret: at.password, id: `mugs ${name} ${base} ${columns.length}`, schema: S, names: { at: 1, byId: new Map([[t.id, t]]) } }, 'api/v2/tables/mmug/records', new URLSearchParams('fields=Name')) }
+  const all = [c('Id', 'id', { pk: true, uidt: 'ID' }), c('Name', 'name'), c('Glaze', 'glaze')]
+  await assert.rejects(get('Mugs', 'pother', all), (e) => /Glaze/.test(e.message) && !e.stale)
+  for (const [name, base, columns] of [['nc_ab12___Mugs', 'pother', all], ['Mugs', S, all], ['Mugs', 'pother', all.slice(0, 2)]]) assert.deepEqual((await get(name, base, columns)).list, [], name + base)
+  pgdb.dropPools()
+})
+
 test('people are shown by name, found by name, and copied as they are stored', opts, async () => {
   await turn(true)
   const [a] = (await read({ where: '(Id,eq,1)' })).json.list
   assert.deepEqual(a.Teacher, [{ id: 'us_z', email: 'ann@example.com', display_name: 'Ann', meta: null }])
   assert.deepEqual(titles(await read({ where: '(Teacher,eq,ann@example.com)' })), ['Wheel basics'], 'that person and nobody else')
-  assert.deepEqual(titles(await read({ where: '(Teacher,anyof,Ann)' })).sort(), ['Glaze chat', 'Wheel basics'])
+  assert.deepEqual(titles(await read({ where: '(Teacher,anyof,ann@example.com)' })).sort(), ['Glaze chat', 'Wheel basics'])
+  refused(await read({ where: '(Teacher,anyof,Ann)' }), 'a full name')
   refused(await read({ sort: 'Teacher' }), 'an order by person')
   try {
     assert.equal((await admin('POST', '/api/records/copy', { appId, blockId: 'g', buttonId: 'cp', key: 3 })).status, 200)

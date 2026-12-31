@@ -217,6 +217,8 @@ export function typeIcon(uidt?: string): string {
     default: return 'Aa'
   }
 }
+/** The names NocoDB gives columns of its own (nc_order, __nc_deleted, _nc_m2m_…). */
+export const INTERNAL_NAME = /^_{0,2}nc_/i
 /** NocoDB's own bookkeeping columns: offered under "More fields", not in the main list. */
 export const isSystemField = (title: string, uidt?: string) =>
-  /^(nc_|__nc_)/i.test(title) || title === 'Id' || uidt === 'ID' || uidt === 'ForeignKey' || uidt === 'CreatedBy' || uidt === 'LastModifiedBy'
+  INTERNAL_NAME.test(title) || title === 'Id' || uidt === 'ID' || uidt === 'ForeignKey' || uidt === 'CreatedBy' || uidt === 'LastModifiedBy'

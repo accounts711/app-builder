@@ -2,12 +2,17 @@
 // Written to give the rows NocoDB gives: empty cells, joined filters and dates follow its rules, not ours. Anything that is not
 // certain to come out the same throws a ViewError saying what: a list with too many records is worse than one that says why not.
 
+import { compare, compareFields, WORDS } from './ordinary.mjs'
+import { condition, itemsIn, sortBy } from './worked.mjs'
+
 export class ViewError extends Error {}
 const no = (why) => { throw new ViewError(why) }
 const qi = (name) => '"' + String(name).replace(/"/g, '""') + '"'
 export const splitItems = (v) => String(v ?? '').split(',').map((x) => x.trim()).filter(Boolean)
+/** A column, or the SQL of a value worked out (worked.mjs). */
+export const cellSql = (col) => col.sql ?? qi(col.name)
 /** The items of a cell holding several ("a,b", or a real list). */
-export const itemsSql = (col) => (col.type === 'ARRAY' ? `${qi(col.name)}::text[]` : `string_to_array(replace(${qi(col.name)}::text, ', ', ','), ',')`)
+export const itemsSql = (col) => (col.type === 'ARRAY' ? `${cellSql(col)}::text[]` : `string_to_array(replace(${cellSql(col)}::text, ', ', ','), ',')`)
 
 /** Today on a clock, as 2026-01-31. */
 function todayIn(zone) {
@@ -15,15 +20,33 @@ function todayIn(zone) {
 }
 const HARD = { Formula: 'formula', Lookup: 'lookup', Rollup: 'rollup', Links: 'link', LinkToAnotherRecord: 'link', Button: 'button', QrCode: 'code', Barcode: 'code' }
 
+/** One filter on a worked-out field. */
+function workedSql(f, v, how, push) {
+  const word = String(f.value ?? '').trim().toLowerCase(), said = `it uses “${v.title}” “${f.comparison_op}”`
+  const op = !['is', 'isnot'].includes(f.comparison_op) ? f.comparison_op : f.comparison_op === 'is' ? word : { null: 'notnull', notnull: 'null', blank: 'notblank', notblank: 'blank' }[word] ?? no(said)
+  if (f.fk_value_col_id || f.enabled === false || f.enabled === 0) no(said)
+  if ((how.from || how.formula) && op === 'nlike' && /[%_\\]/.test(f.value)) no(said)
+  const sql = condition(how, op, (col, cols, o) => o === 'items' ? itemsIn(col, f.value, push) ?? no(said) : filterSql({ ...f, fk_column_id: col.id, comparison_op: o }, cols, push))
+  return sql === null ? no(said) : sql
+}
 /** The condition for one filter, or undefined when NocoDB leaves the filter out. */
 function filterSql(f, cols, push) {
   if (f.enabled === false || f.enabled === 0) no('it has a filter that is switched off, which NocoDB versions treat differently')
-  if (f.fk_value_col_id) no('it compares one field with another')
-  const v = cols.virtual?.find((c) => c.id === f.fk_column_id)
+  const v = cols.virtual?.find((c) => c.id === f.fk_column_id), how = v && cols.asked?.get(v.id)
+  if (how && !f.fk_value_col_id) return workedSql(f, v, how, push)
   if (v) no(`it filters on “${v.title}”, a ${HARD[v.uidt] ?? 'worked out'} field`)
   const col = cols.find((c) => c.id === f.fk_column_id)
   if (!col) no('it filters on a field that was not found')
-  const c = qi(col.name), kind = col.base
+  // (NocoDB treats a filter in a view as it treats filter code, so the rules are in one place)
+  if (!col.sql) try {
+    if (f.fk_value_col_id && !WORDS.includes(f.comparison_op)) {
+      const other = cols.find((x) => x.id === f.fk_value_col_id)
+      return other ? compareFields(col, other, f.comparison_op, f.comparison_sub_op) : no('it compares with a field that was not found or is worked out')
+    }
+    return compare(col, { view: true, op: f.comparison_op, sub: f.comparison_sub_op || undefined, value: f.value, zone: f.zone || col.meta?.zone, people: cols.people, push })
+  } catch (e) { throw e.status === 400 ? new ViewError(`its filter on “${col.title}”: ${e.message.replace(/ is left to NocoDB\.$/, '')}`) : e }
+  // the cell of a worked-out field, or of the records linked through it (worked.mjs)
+  const c = cellSql(col), kind = col.base
   const numeric = kind === 'Number' || kind === 'Decimal', date = kind === 'Date' || kind === 'DateTime', check = kind === 'Checkbox', text = !numeric && !date && !check
   const people = ['User', 'CreatedBy', 'LastModifiedBy'].includes(col.uidt)
   let op = f.comparison_op, sub = f.comparison_sub_op || undefined
@@ -87,7 +110,7 @@ function filterSql(f, cols, push) {
     if ((!on && !off) || !['eq', 'neq', 'not'].includes(op)) no(`it uses ${said}`)
     return `${c} ${op === 'eq' ? '=' : 'IS DISTINCT FROM'} ${on}`
   }
-  const num = (x) => (/^\s*-?(\d+\.?\d*|\.\d+)\s*$/.test(x) ? `${push(x.trim())}::numeric` : no(`it compares “${col.title}” with “${x}”, which is not a number`))
+  const num = (x) => (/^\s*-?(\d+\.?\d*|\.\d+)\s*$/.test(x) ? `${push(x.trim())}${kind === 'Number' ? '' : '::numeric'}` /* (a whole-number field takes no parts, as in NocoDB) */ : no(`it compares “${col.title}” with “${x}”, which is not a number`))
   // an empty rating counts as no stars
   const stars = (sql, zero) => (rating && zero(Number(value)) ? `(${sql} OR ${c} IS NULL)` : sql)
   const like = () => push(`%${value.replace(/^%([\s\S]*)%$/, '$1').replace(/[\\%_]/g, '\\$&')}%`)
@@ -136,9 +159,10 @@ export const viewWhere = (view, cols, params) => groupSql(view.filters ?? [], co
 export function viewSorts(view, cols) {
   return inOrder(view.sorts ?? []).filter((s) => s.enabled !== false && s.enabled !== 0).map((s) => {
     const v = cols.virtual?.find((c) => c.id === s.column), col = cols.find((c) => c.id === s.column)
+    const how = v && cols.asked?.get(v.id), sql = how && sortBy(how)
+    if (sql && ['asc', 'desc'].includes(s.direction ?? 'asc') && (!s.order_by || s.order_by === 'value')) return { col: { name: v.title, sql }, desc: s.direction === 'desc' }
     if (v) no(`it is sorted by “${v.title}”, a ${HARD[v.uidt] ?? 'worked out'} field`)
     if (!col) no('it is sorted by a field that was not found')
-    if (['User', 'CreatedBy', 'LastModifiedBy'].includes(col.uidt)) no(`it is sorted by “${col.title}”, which holds people`)
     if (!['asc', 'desc'].includes(s.direction ?? 'asc') || (s.order_by && s.order_by !== 'value')) no(`it is sorted by “${col.title}” in a special order`)
     return { col, desc: s.direction === 'desc' }
   })

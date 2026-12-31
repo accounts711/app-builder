@@ -4,7 +4,7 @@ import { Fields, LOOKUP } from './ListInspector'
 import { usualFields } from './calendar-search-core'
 import { useEffect, useRef, useState } from 'react'
 import { ActionsInspector } from './Actions'
-import { getConnections, isDb } from './api'
+import { findConn, getConnections, isDb } from './api'
 import { EditingInspector, sourceAsBlock } from './editing'
 import type { ConnInfo } from './api'
 import { CAL_PALETTE, cleanColor, newSource } from './calendar'
@@ -160,7 +160,7 @@ function SourceCard({ src, index, conns, popupViews, blockAllowsHide, legendOn, 
         )}
         {dbs.length > 1 && (
           <label>Database connection
-            <select value={src.connectionId ?? ''} onChange={(e) => set({ connectionId: e.target.value || undefined, tableId: undefined, viewId: undefined, startField: undefined, endField: undefined, titleField: undefined, actions: undefined, linked: undefined })}>
+            <select value={findConn(conns, src.connectionId)?.id ?? src.connectionId ?? ''} onChange={(e) => set({ connectionId: e.target.value || undefined, tableId: undefined, viewId: undefined, startField: undefined, endField: undefined, titleField: undefined, actions: undefined, linked: undefined })}>
               <option value="">Default{defaultDb ? ` (${defaultDb.name})` : ''}</option>
               {dbs.filter((x) => !x.isDefault).map((x) => <option key={x.id} value={x.id}>{x.name}</option>)}
             </select>
@@ -211,7 +211,7 @@ function SourceCard({ src, index, conns, popupViews, blockAllowsHide, legendOn, 
               onChange={(b) => set({ actions: b.config.actions?.length ? b.config.actions : undefined })} />
 
             <EditingInspector block={sourceAsBlock(pseudo, src)} columns={columns} panelOnly
-              onChange={(b) => set({ editable: b.config.editable || undefined, editRoles: b.config.editRoles, editFields: b.config.editFields, editStyle: b.config.editStyle, editClick: b.config.editClick })} />
+              onChange={(b) => set({ editable: b.config.editable || undefined, editRoles: b.config.editRoles, editFields: b.config.editFields, editStyle: b.config.editStyle, editClick: b.config.editClick, checkPairs: b.config.checkPairs })} />
 
             <FiltersEditor filters={filters} columns={columns} onChange={(fs) => set({ filters: fs })} legend="Extra filters (all must match)" hint="Only matching entries are loaded onto the calendar." />
 

@@ -33,7 +33,7 @@ export function GridInspector({ block, columns, onChange }: {
   const setS = (p: Partial<GridStyle>) => setC({ style: { ...s, ...p } })
 
   // Columns are materialised on first edit so order/labels/etc. become explicit.
-  const all: GridColumn[] = c.columns ?? columns.filter((x) => !x.pk).map((x) => ({ field: x.title, hidden: !!c.fields && !c.fields.includes(x.title) }))
+  const all: GridColumn[] = c.columns ?? columns.filter((x) => !x.pk).map((x) => ({ field: x.title, hidden: c.fields?.length ? !c.fields.includes(x.title) : !!x.system }))
   const setCol = (i: number, p: Partial<GridColumn>) => setC({ columns: all.map((k, j) => (j === i ? { ...k, ...p } : k)) })
   const moveCol = (i: number, d: -1 | 1) => {
     const j = i + d

@@ -1,5 +1,5 @@
 import { useEffect, useId, useRef, useState } from 'react'
-import { getConnections, isDb } from './api'
+import { findConn, getConnections, isDb } from './api'
 import type { ConnInfo } from './api'
 import { ColorInput } from './CalendarInspector'
 import { DateScopeControl } from './DateScopeInspector'
@@ -91,7 +91,7 @@ export function FigureCard({ fig, index, conns, taken, onChange, onRename, onRem
         {nameErr && <small className="ss-err">{nameErr}</small>}
         {dbs.length > 1 && (
           <label>Database connection
-            <select value={fig.connectionId ?? ''} onChange={(e) => set({ connectionId: e.target.value || undefined, tableId: undefined, viewId: undefined, field: undefined, filters: [], where: undefined, ...noDate })}>
+            <select value={findConn(conns, fig.connectionId)?.id ?? fig.connectionId ?? ''} onChange={(e) => set({ connectionId: e.target.value || undefined, tableId: undefined, viewId: undefined, field: undefined, filters: [], where: undefined, ...noDate })}>
               <option value="">Default{defaultDb ? ` (${defaultDb.name})` : ''}</option>
               {dbs.filter((x) => !x.isDefault).map((x) => <option key={x.id} value={x.id}>{x.name}</option>)}
             </select>

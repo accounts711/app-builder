@@ -1,6 +1,6 @@
 import { Loading, Skeleton, Spinner } from './Loading'
 import { Fragment, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react'
-import type { ContextType, CSSProperties, MouseEvent as ReactMouseEvent } from 'react'
+import type { ContextType, CSSProperties, MouseEvent as ReactMouseEvent, ReactNode } from 'react'
 import { ActionBtn } from './Actions'
 import { getLinked, updateRecord } from './api'
 import type { LinkedData } from './api'
@@ -8,6 +8,7 @@ import { ConnContext } from './attachments'
 import { addDays, buildEntries, CAL_PALETTE, cleanColor, dayKey, groupByDay, parseWhen, startOfDay, timeLabel, titleOf } from './calendar'
 import type { Entry } from './calendar'
 import { canHide, displayName, perDay, startsHidden } from './calendar-core'
+import { daysFilters, joined } from './calendar-window-core'
 import { FOUND_ROWS, inOrder, LISTED, rowHit, searchedFields, searchTries, withFound } from './calendar-search-core'
 import './css/calendar-search.css'
 import { scopeSel } from './daterange-core'
@@ -21,24 +22,36 @@ import { startLive } from './live'
 import { LiveScopeCtx, PageSearchCtx } from './page-ctx'
 import { ymd } from './filter-core'
 import { isDateColumn } from './timeline-core'
-import { getColumns, getPage, getSignature } from './nocodb'
+import { isSlim, markSlim, waitingRow, wholeRow } from './grid-fields'
+import { fullRow, getColumns, getPage, questionSignature } from './nocodb'
+import type { QueryOpts, RowsPage } from './nocodb'
+import { calendarFields, calendarFieldsKey } from './read-fields'
 import { RecordSheet, RecordView, resolveRecord, saidValue } from './RecordView'
 import { RelatedEditCtx } from './RelatedRecords'
 import { readDateValue } from './timechart-core'
 import { useTouch } from './touch'
 import { dotsFor, openDay, whenText } from './touch-calendar-core'
 import './css/touch-calendar.css'
-import type { Block, CalSource, ColumnMeta, NcRecord, PopupView } from './types'
+import type { Block, CalSource, ColumnMeta, Filter, NcRecord, PopupView } from './types'
 import { saved, savedText } from './undo'
 
 type View = 'month' | 'week' | 'agenda'
-/** What was read of one table: `win` = the weeks it was read for; `newest` = it could only be read the old way (its newest entries, whatever the month); `total` = how many entries there are for those weeks (or in all). */
-interface Loaded { rows: NcRecord[]; cols: ColumnMeta[]; err?: string; win?: string; newest?: boolean; total?: number }
+/** What was read of one table: `win` = the weeks it was read for; `newest` = it could only be read the old way (its newest entries, whatever the month); `total` = how many entries there are for those weeks (or in all); `days` = only the days on screen are here yet, the weeks around them are on their way. */
+interface Loaded { rows: NcRecord[]; cols: ColumnMeta[]; err?: string; win?: string; newest?: boolean; total?: number; days?: { from: Date; to: Date } }
 /** What a search found in one table, whatever the month. `total` = how many match in all; `near` = its fields can't be asked for, so only the entries loaded were looked through. */
 interface Found { rows: NcRecord[]; total?: number; err?: string; near?: boolean }
 const NO_FINDS: { key: string; by: Record<string, Found> } = { key: '', by: {} }
 /** The most entries of one table read for the weeks on screen. */
 const WINDOW_ROWS = 5000
+
+/** Has every record its key? (A view can hide it; two records can't be told apart then, and one can't be completed later.) */
+const keyed = (rows: NcRecord[], cols: ColumnMeta[]) => { const pk = cols.find((c) => c.pk)?.title; return !!pk && rows.every((r) => r[pk] != null) }
+/** Entries of one table with only the fields the calendar uses, or with every field where that can't be told. */
+async function readEntries(s: CalSource, cols: ColumnMeta[], search: boolean, most: number, q: QueryOpts): Promise<RowsPage> {
+  const fields = calendarFields(s, cols, search), page = await getPage(s.tableId!, most, { ...q, fields })
+  if (fields && !keyed(page.rows, cols)) return getPage(s.tableId!, most, q)
+  return { rows: markSlim(page.rows, fields), total: page.total }
+}
 
 /** The days that show a grey entry while the real ones are read. */
 const greyDay = (d: Date) => (d.getDate() * 7 + d.getMonth()) % 5 < 2
@@ -47,28 +60,29 @@ const usable = (s: CalSource) => !!(s.tableId && s.startField)
 const hasMain = (s: CalSource) => !!(s.linked?.linkField && s.linked.tableId && s.linked.fields?.length)
 type Main = LinkedData & { err?: string }
 
-function RecordModal({ entry, block, views, main, missing, scope, onClose }: {
+function RecordModal({ entry, block, views, main, missing, scope, waiting, onClose }: {
   entry: Entry; block: Block; views: PopupView[]; main: [string, string][]; missing: boolean; scope: ContextType<typeof ActionCtx>; onClose: () => void
+  waiting?: ReactNode   // some fields are still being read (or could not be): said above the record, with no buttons and no editing meanwhile
 }) {
   const ctx = useContext(EditCtx), touch = useTouch()
   const s = entry.src
-  const pseudo: Block = { id: `cal-${s.id}`, type: 'grid', title: s.label, span: 12, tableId: s.tableId, connectionId: s.connectionId, config: { recordViewId: s.recordViewId, actions: s.actions } }
+  const pseudo: Block = { id: `cal-${s.id}`, type: 'grid', title: s.label, span: 12, tableId: s.tableId, connectionId: s.connectionId, config: { recordViewId: s.recordViewId, actions: waiting ? [] : s.actions } }
   const r = resolveRecord(pseudo, views)
   // The record view's header shows the buttons not placed on the layout. Only a layout with that header switched off needs them underneath.
   const items = r.layout?.items
-  const unplaced = r.layout?.headerButtons === false && items?.length ? (s.actions ?? []).filter((a) => a.inRecord !== false && !items.some((i) => i.kind === 'button' && i.buttonId === a.id)) : []
+  const unplaced = r.layout?.headerButtons === false && items?.length && !waiting ? (s.actions ?? []).filter((a) => a.inRecord !== false && !items.some((i) => i.kind === 'button' && i.buttonId === a.id)) : []
   // Editing in the popup: the same rules as a grid block's popup (who, which fields), set per table. Only in the finished app and Preview.
   const sb = sourceAsBlock(block, s)
-  const save = async (row: NcRecord, field: string, value: unknown) => {
+  const save = async (row: NcRecord, field: string, value: unknown, _move?: boolean, again?: boolean) => {
     const pk = entry.cols.find((c) => c.pk)?.title
     if (!pk || ctx.appId == null) throw new Error('Save the app first, then open it to edit records.')
     const key = row[pk]
-    const res = await updateRecord(ctx.appId, block, key, { [field]: value }, 'popup', { id: s.id, tableId: s.tableId })
+    const res = await updateRecord(ctx.appId, block, key, { [field]: value }, 'popup', { id: s.id, tableId: s.tableId }, false, again ? { [field]: row[field] ?? null } : undefined)
     scope.applyRow?.(key, res.row) // the entry on the calendar and in this popup show the new value at once
     if (touch) saved(savedText(field, saidValue(entry.cols.find((c) => c.title === field), value)), res.undo, (old) => scope.applyRow?.(key, old))
   }
-  const editing = ctx.appId != null && canEditBlock(sb, ctx.role, ctx.user) ? makeEditApi(sb, entry.cols, save, 'popup') : undefined
-  const related = { blockId: block.id, sourceId: s.id, allowed: ctx.appId != null && canEditBlock(sb, ctx.role, ctx.user) }
+  const editing = !waiting && ctx.appId != null && canEditBlock(sb, ctx.role, ctx.user) ? makeEditApi(sb, entry.cols, save, 'popup') : undefined
+  const related = { blockId: block.id, sourceId: s.id, allowed: !waiting && ctx.appId != null && canEditBlock(sb, ctx.role, ctx.user) }
   const linked = (main.length > 0 || missing) && (
     <div className="dup-linked">
       <h4>From the main record</h4>
@@ -78,13 +92,14 @@ function RecordModal({ entry, block, views, main, missing, scope, onClose }: {
   const buttons = unplaced.length > 0 && <div className="rec-actions">{unplaced.map((a) => <ActionBtn key={a.id} button={a} block={r.block} row={entry.row} />)}</div>
   if (touch) return (   // for a finger: the same panel at the side as every other record
     <ConnContext.Provider value={s.connectionId}><ActionCtx.Provider value={scope}><RelatedEditCtx.Provider value={related}>
-      <RecordSheet row={entry.row} name={titleOf(s, entry.row, entry.cols)} cols={entry.cols} layout={r.layout} block={r.block} editing={editing} sourceId={s.id} onClose={onClose}
+      <RecordSheet row={entry.row} name={titleOf(s, entry.row, entry.cols)} cols={entry.cols} layout={r.layout} block={r.block} editing={editing} sourceId={s.id} note={waiting} onClose={onClose}
         above={(linked || buttons) && <>{linked}{buttons}</>} />
     </RelatedEditCtx.Provider></ActionCtx.Provider></ConnContext.Provider>
   )
   return (
     <div className="modal-bg" onClick={(e) => { e.stopPropagation(); onClose() }}>
       <div className="modal" onClick={(e) => e.stopPropagation()}>
+        {waiting && <p className="hint" role="status">{waiting}</p>}
         <ConnContext.Provider value={s.connectionId}>
           <ActionCtx.Provider value={scope}>
             <RelatedEditCtx.Provider value={related}>
@@ -147,8 +162,9 @@ export function CalendarBlock({ block, popupViews }: { block: Block; popupViews:
   const dayList = useRef<HTMLElement>(null)
   useEffect(() => { if (tappedDay) dayList.current?.children[1]?.scrollIntoView({ block: 'nearest', behavior: matchMedia('(prefers-reduced-motion: reduce)').matches ? 'auto' : 'smooth' }) }, [tappedDay])
 
+  const canSearch = !!cfg?.search || block.config.pageSearch !== false   // (what a search looks through is read with the entries)
   // What identifies each source's query, so a changed setting reloads only what it must.
-  const keys = sources.map((s) => JSON.stringify([s.id, s.connectionId, s.tableId, s.viewId, s.filters, s.startField, s.endField, s.limit]))
+  const keys = sources.map((s) => JSON.stringify([s.id, s.connectionId, s.tableId, s.viewId, s.filters, s.startField, s.endField, s.limit, calendarFieldsKey(s, canSearch)]))
   const keyAll = keys.join('|')
 
   // The entries are read for the month on screen with two weeks either side (every week or month that can be shown while the
@@ -157,34 +173,54 @@ export function CalendarBlock({ block, popupViews }: { block: Block; popupViews:
   const winFrom = addDays(new Date(cursor.getFullYear(), cursor.getMonth(), 1), -14)
   const winTo = addDays(new Date(cursor.getFullYear(), cursor.getMonth() + 1, 0), 14)
   const winKey = `${ymd(winFrom)}..${ymd(winTo)}`
-  const win = useRef({ key: winKey, from: winFrom, to: winTo })
-  win.current = { key: winKey, from: winFrom, to: winTo }
+  // The days on screen of those weeks: they are read first, and the weeks around them once those are shown.
+  const seen = useMemo(() => {
+    const first = new Date(cursor.getFullYear(), cursor.getMonth(), 1), last = new Date(cursor.getFullYear(), cursor.getMonth() + 1, 0), start = (d: Date) => addDays(d, -((d.getDay() - weekStart + 7) % 7))
+    return view === 'agenda' ? { from: first, to: last } : view === 'week' ? { from: start(cursor), to: addDays(start(cursor), 6) } : { from: start(first), to: addDays(start(last), 6) }
+  }, [view, cursor, weekStart])
+  const win = useRef({ key: winKey, from: winFrom, to: winTo, seen, canSearch })
+  win.current = { key: winKey, from: winFrom, to: winTo, seen, canSearch }
+  const shownWin = useRef<Record<string, string>>({})   // per table: the question its entries on screen answer (asked again, it is read in one go)
   const turn = useRef<Record<string, number>>({})   // answers can land out of order when months are paged quickly: only the last one asked counts
 
   const loadOne = useCallback(async (s: CalSource) => {
     const w = win.current, n = (turn.current[s.id] = (turn.current[s.id] ?? 0) + 1)
     const mine = () => turn.current[s.id] === n
-    const q = { viewId: s.viewId, sort: { field: s.startField!, dir: 'desc' as const }, conn: s.connectionId, saved: true }
+    const q: QueryOpts = { viewId: s.viewId, sort: { field: s.startField!, dir: 'desc' as const }, conn: s.connectionId, saved: true }
     try {
-      const cols = await getColumns(s.tableId!, s.connectionId, true)
+      const cols = await getColumns(s.tableId!, s.connectionId, true), pk = cols.filter((c) => c.pk).length === 1 ? cols.find((c) => c.pk)!.title : undefined
+      const read = (most: number, filters?: Filter[]) => readEntries(s, cols, w.canSearch, most, { ...q, filters })
+      const question = JSON.stringify([w.key, s])
       let got: Loaded
       try {
         const isDate = (f?: string) => { const c = cols.find((x) => x.title === f); return !!c && isDateColumn(c) }
         if (!isDate(s.startField)) throw new Error('not a date field')   // can't be asked for by date: read the old way, below
         // Entries that start in these weeks. With an end date: also the ones that started earlier and have not ended before them
         // (a course, a term), however long ago they began.
-        const from = ymd(w.from), starts = { field: s.startField!, op: 'gte' as const, value: from, date: true }
-        const since = s.endField && isDate(s.endField) ? { field: '', op: 'eq' as const, any: [starts, { field: s.endField, op: 'gte' as const, value: from, date: true }] } : starts
-        const page = await getPage(s.tableId!, WINDOW_ROWS, { ...q, filters: [...(s.filters ?? []), since, { field: s.startField!, op: 'lte', value: ymd(w.to), date: true }] })
-        got = { rows: page.rows, cols, win: w.key, total: page.total }
+        const daysRead = (from: Date, to: Date) => read(WINDOW_ROWS, [...(s.filters ?? []), ...daysFilters(s, from, to, !!s.endField && isDate(s.endField))])
+        if (pk && shownWin.current[s.id] !== question) {
+          // Nothing of these weeks is shown yet: the days on screen first, then the weeks before and after them.
+          const first = await daysRead(w.seen.from, w.seen.to)
+          if (!mine()) return
+          setData((d) => ({ ...d, [s.id]: { rows: first.rows, cols, win: w.key, total: first.total, days: w.seen } }))
+          try {
+            const [after, before] = await Promise.all([daysRead(addDays(w.seen.to, 1), w.to), daysRead(w.from, addDays(w.seen.from, -1))])
+            const parts = [after, first, before]
+            got = { ...(parts.every((p) => keyed(p.rows, cols)) ? joined(parts, pk) : await daysRead(w.from, w.to)), cols, win: w.key }
+          } catch (e) {
+            // the days on screen stay; what is missing is said
+            if (mine()) { setData((d) => ({ ...d, [s.id]: { ...d[s.id], err: `The weeks around these days could not be read: ${String((e as Error).message ?? e)}` } })); setSynced(new Date()) }
+            return
+          }
+        } else got = { ...await daysRead(w.from, w.to), cols, win: w.key }
       } catch (e) {
         if ([401, 403].includes((e as { status?: number }).status ?? 0)) throw e
         // The start field can't be asked for by date (text, or worked out by a formula): the newest entries, as before, and the
         // calendar says so when an older month is opened.
-        const page = await getPage(s.tableId!, Math.min(s.limit ?? 500, 1000), { ...q, filters: s.filters })
+        const page = await read(Math.min(s.limit ?? 500, 1000), s.filters)
         got = { rows: page.rows, cols, win: w.key, newest: true, total: page.total }
       }
-      if (mine()) setData((d) => ({ ...d, [s.id]: got }))
+      if (mine()) { shownWin.current[s.id] = question; setData((d) => ({ ...d, [s.id]: got })) }
     } catch (e) {
       if (mine()) setData((d) => ({ ...d, [s.id]: { rows: [], cols: [], win: w.key, err: String((e as Error).message ?? e) } }))
     }
@@ -200,14 +236,14 @@ export function CalendarBlock({ block, popupViews }: { block: Block; popupViews:
   useEffect(() => startLive(
     sources.filter((s) => s.tableId).map((s) => ({
       id: s.id, tableId: s.tableId!, conn: s.connectionId, reload: () => { void loadOne(s); setAgain((n) => n + 1) },   // (a search in force is asked again too)
-      signature: () => getSignature(s.tableId!, { viewId: s.viewId, filters: s.filters, conn: s.connectionId }),
+      signature: () => questionSignature(s.tableId!, { viewId: s.viewId, filters: s.filters, conn: s.connectionId }),
     })), sec, liveScope),
     // eslint-disable-next-line react-hooks/exhaustive-deps
     [keyAll, sec, loadOne])
 
   // The search, asked of every table that is switched on. The answers are checked again below, so they may hold a little too much.
   const searched = sources.filter((s) => !(hidden.has(s.id) && canHide(cfg, s)))
-  const searchKey = JSON.stringify(searched.map((s) => [s.id, s.connectionId, s.tableId, s.viewId, s.filters, s.startField, s.titleField, s.titleTemplate, s.detailFields, s.searchFields]))
+  const searchKey = JSON.stringify(searched.map((s) => [calendarFieldsKey(s, true), s.id, s.connectionId, s.tableId, s.viewId, s.filters, s.startField, s.titleField, s.titleTemplate, s.detailFields, s.searchFields]))
   const findTurn = useRef(0)
   useEffect(() => {
     const n = ++findTurn.current
@@ -219,7 +255,7 @@ export function CalendarBlock({ block, popupViews }: { block: Block; popupViews:
         if (!tries.length) return { rows: [], near: true }
         for (const [i, extra] of tries.entries()) {
           try {
-            const got = await getPage(s.tableId!, FOUND_ROWS, { viewId: s.viewId, conn: s.connectionId, sort: { field: s.startField!, dir: 'desc' }, filters: [...(s.filters ?? []), { field: s.startField!, op: 'notblank' }], extra })
+            const got = await readEntries(s, cols, true, FOUND_ROWS, { viewId: s.viewId, conn: s.connectionId, sort: { field: s.startField!, dir: 'desc' }, filters: [...(s.filters ?? []), { field: s.startField!, op: 'notblank' }], extra })
             return { rows: got.rows, total: got.total }
           } catch (e) { if (i === tries.length - 1 || [401, 403].includes((e as { status?: number }).status ?? 0)) throw e }
         }
@@ -249,9 +285,10 @@ export function CalendarBlock({ block, popupViews }: { block: Block; popupViews:
   const withMain = sources.filter(hasMain)
   const mainAll = JSON.stringify(withMain.map((s) => [s.id, s.connectionId, s.linked, mainKeys(s)]))
   const readMain = (s: CalSource) => { const keys = mainKeys(s); return keys.length ? getLinked(appId, block.id, s.id, s.linked!, keys) : Promise.resolve<LinkedData>({ fields: [], records: {} }) }
+  const mainText = useRef<Record<string, string>>({})   // what is shown, as the live check below compares it
   const loadMain = (s: CalSource) => {
     readMain(s)
-      .then((d) => setMains((m) => ({ ...m, [s.id]: d })))
+      .then((d) => { mainText.current[s.id] = JSON.stringify(d); setMains((m) => ({ ...m, [s.id]: d })) })
       .catch((e) => setMains((m) => ({ ...m, [s.id]: { fields: [], records: {}, err: String((e as Error).message ?? e) } })))
   }
   useEffect(() => { withMain.forEach(loadMain) },
@@ -260,7 +297,7 @@ export function CalendarBlock({ block, popupViews }: { block: Block; popupViews:
   useEffect(() => startLive(
     withMain.map((s) => ({
       id: `${s.id}~main`, tableId: s.linked!.tableId!, conn: s.connectionId, reload: () => loadMain(s),
-      signature: async () => JSON.stringify(await readMain(s)), // people need not be able to read that table themselves
+      shown: () => mainText.current[s.id], signature: async () => JSON.stringify(await readMain(s)), // people need not be able to read that table themselves
     })), sec, liveScope),
     // eslint-disable-next-line react-hooks/exhaustive-deps
     [mainAll, sec, appId])
@@ -277,7 +314,7 @@ export function CalendarBlock({ block, popupViews }: { block: Block; popupViews:
   }
   /** What the buttons in an entry's popup need: where the server finds them, and how to refresh afterwards. */
   const scopeFor = (s: CalSource): ContextType<typeof ActionCtx> => ({
-    blockId: block.id, sourceId: s.id,
+    blockId: block.id, sourceId: s.id, keyField: data[s.id]?.cols.find((c) => c.pk)?.title,
     reload: () => { sources.forEach((x) => { void loadOne(x) }); setAgain((n) => n + 1) }, // new rows may land in this table or another one shown here
     applyRow: (key: unknown, row: NcRecord) => {
       const pk = data[s.id]?.cols.find((c) => c.pk)?.title
@@ -287,6 +324,22 @@ export function CalendarBlock({ block, popupViews }: { block: Block; popupViews:
       setOpen((o) => (o && o.src.id === s.id && o.row[pk] === key ? { ...o, row: { ...o.row, ...row } } : o))
     },
   })
+
+  // An entry read with only some of its fields is completed when it opens: until then the popup shows "…" for the rest.
+  const slim = isSlim(open?.row), openPk = open?.cols.find((c) => c.pk)?.title, openKey = open && openPk ? open.row[openPk] : undefined
+  const [openErr, setOpenErr] = useState('')
+  useEffect(() => {
+    if (!slim || !open || !openPk) return
+    const s = open.src
+    let on = true
+    setOpenErr('')
+    fullRow(s.tableId!, openPk, openKey, { viewId: s.viewId, conn: s.connectionId })
+      .then((r) => { if (on) setOpen((o) => (o && o.src.id === s.id && o.row[openPk] === openKey ? { ...o, row: wholeRow(o.row, r) } : o)) })
+      .catch((e) => { if (on) setOpenErr(String((e as Error).message ?? e)) })
+    return () => { on = false }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [slim, open?.src.id, openPk, openKey])
+  const openEntry = useMemo(() => (open && isSlim(open.row) ? { ...open, row: waitingRow(open.row, open.cols) } : open), [open])
 
   const entries = useMemo(
     () => sources.flatMap((s, i) => (hidden.has(s.id) && canHide(cfg, s) ? [] : buildEntries(s, i, held[s.id] ?? [], data[s.id]?.cols ?? [], cfg?.radius))),
@@ -313,7 +366,7 @@ export function CalendarBlock({ block, popupViews }: { block: Block; popupViews:
     const m: Record<string, number | undefined> = {}
     sources.forEach((s, i) => {
       const d = data[s.id]
-      m[s.id] = !d || (d.win !== winKey && !d.err) ? undefined : buildEntries(s, i, held[s.id] ?? [], d.cols).filter((e) => +e.firstDay <= +range.to && +e.lastDay >= +range.from).length
+      m[s.id] = !d || (!d.err && (d.win !== winKey || (d.days && (d.days.from > range.from || d.days.to < range.to)))) ? undefined : buildEntries(s, i, held[s.id] ?? [], d.cols).filter((e) => +e.firstDay <= +range.to && +e.lastDay >= +range.from).length
     })
     return m
   }, [sources, data, held, winKey, range])
@@ -566,7 +619,7 @@ export function CalendarBlock({ block, popupViews }: { block: Block; popupViews:
           {days.map(dayCell)}
         </div>
       )}
-      {open && <RecordModal entry={open} block={block} views={popupViews} main={mainOf(open)} missing={mainMissing(open)} scope={scopeFor(open.src)} onClose={() => setOpen(undefined)} />}
+      {open && openEntry && <RecordModal entry={openEntry} waiting={!slim ? undefined : openErr ? `The rest of this record could not be loaded (${openErr}). Close it and open it again.` : <Loading inline>Loading the rest of this record…</Loading>} block={block} views={popupViews} main={mainOf(open)} missing={mainMissing(open)} scope={scopeFor(open.src)} onClose={() => setOpen(undefined)} />}
     </div>
   )
 }

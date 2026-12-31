@@ -7,18 +7,25 @@ import { appendFileSync, copyFileSync, createReadStream, existsSync, mkdirSync, 
 import { gzipSync } from 'node:zlib'
 import { extname, join, normalize, resolve, dirname } from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { Readable } from 'node:stream'
-import { createStore, pollSecondsOf } from './connections.mjs'
+import { Readable, pipeline } from 'node:stream'
+import { createStore, idsUsed, pollSecondsOf } from './connections.mjs'
 import { appAsks, createVisits, hookKey, lockLayout, namesHook, pageAsks, sectionKey, viewsUsed } from './visits.mjs'
 import { createUndos, landed, sameValue, tooLong } from './undo.mjs'
+import { canChange, chosenFields, mayEdit } from './editrule.mjs'
+import { plainRefusal } from './refusals.mjs'
 import { askedFields, createQueue, movedOn, promptProblems, promptsOf } from './prompts.mjs'
 import { blockedOf, dayOf, joinerOf, patternOf, planDay, sameTimes, splitTimes, timeKey, weekdayOf, filterFields, passes } from './times.mjs'
 import { createLive, createNocoSignature } from './live.mjs'
 import { remember } from './memo.mjs'
+import { sendText, squeezed } from './squeeze.mjs'
 import { createPcs, REMEMBER_DAYS } from './pcs.mjs'
 import { belongsTo, findRelatedItem, membersOf, pageList, linkPath, namesOnly, relatedTables } from './related.mjs'
 import * as pgdb from './pgdb.mjs'
-import { createNames, locate, readiness, readNames } from './names.mjs'
+import { createPictures } from './pictures.mjs'
+import { bareFile, readRemove, sameFiles, takeOff } from './attachments.mjs'
+import { createReads, reasonOf } from './reads.mjs'
+import { createNames, locate, readiness, readNames, wrongDatabase } from './names.mjs'
+import { difference } from './nocometa.mjs'
 import { callAllowed, identityHeaders, injectShim, messagePage, normPath, portalCsp, scanHtml } from './portal.mjs'
 import { createUsers, pinProblem } from './users.mjs'
 import { createSecurity } from './security.mjs'
@@ -105,8 +112,7 @@ if (!EDITOR_PASSWORD && env.NODE_ENV === 'production' && env.ALLOW_OPEN !== '1')
 
 // ---------- helpers ----------
 const json = (res, status, body, headers = {}) => {
-  res.writeHead(status, { 'content-type': 'application/json', 'cache-control': 'no-store', ...headers })
-  res.end(JSON.stringify(body))
+  sendText(res, status, { 'content-type': 'application/json', 'cache-control': 'no-store', ...headers }, JSON.stringify(body) ?? '')
 }
 const same = (a, b) => {
   const x = Buffer.from(String(a)), y = Buffer.from(String(b))
@@ -480,6 +486,16 @@ function sessionInfo(req, who, ip) {
 
 // ---------- NocoDB ----------
 const fail = (status, message) => Object.assign(new Error(message), { status })
+/**
+ * A table an app uses that the database does not have (never made here, or deleted): plain words for staff, and for an admin which
+ * table it is. Undefined when the message is about something else.
+ */
+const TABLE_GONE = /TABLE_NOT_FOUND|\bTable '[^']*' not found|\btable “[^”]*” was not found/i
+function tableGone(message, role, conn) {
+  if (!TABLE_GONE.test(message)) return undefined
+  const id = /\btable [‘'“"]([^'’”"]+)/i.exec(message)?.[1]
+  return 'This part of the page is not set up here yet.' + (role !== 'editor' ? '' : ` (For admins: the table${id ? ` “${id}”` : ''} was not found${conn?.name ? ` in “${conn.name}”` : ''}. Create it there, or choose the table again in the builder.)`)
+}
 
 async function nc(conn, path, init = {}) {
   if (!conn) throw fail(503, 'No NocoDB connection yet. An editor can add one in Settings.')
@@ -487,7 +503,7 @@ async function nc(conn, path, init = {}) {
     ...init,
     headers: { 'content-type': 'application/json', 'xc-token': conn.secret, ...(init.headers || {}) },
   }).catch(() => { throw fail(502, init.method && init.method !== 'GET' ? 'NocoDB did not answer. Check whether your change was saved before trying again.' : 'NocoDB did not answer. Try again in a moment.') })
-  if (!r.ok) throw fail(502, `NocoDB ${r.status}: ${(await r.text()).slice(0, 300)}`)
+  if (!r.ok) { const said = await r.text(); throw Object.assign(fail(502, `NocoDB ${r.status}: ${said.slice(0, 300)}`), { noco: { status: r.status, said } }) }
   const t = await r.text()
   return t ? JSON.parse(t) : {}
 }
@@ -710,7 +726,7 @@ function tablesOf(apps) {
     for (const k of timechartTables(b, def)) set.add(k) // chart over time blocks read several tables (never the app's field map on its own)
   }
   for (const a of apps) for (const k of relatedTables(a.layout, def)) set.add(k) // tables a popup's "Related records" list reads
-  return set
+  return store.keysHere(set)
 }
 
 /** The tables a "Chart over time" block reads: its own sources only. */
@@ -761,57 +777,122 @@ function watchableBy(apps) {
   const def = store.defaultId('database')
   for (const a of apps) for (const pg of a.layout.pages) for (const b of pg.blocks ?? [])
     for (const s of b.config?.calendar?.sources ?? []) if (s?.linked?.tableId) set.add(`${s.connectionId || def}|${s.linked.tableId}`)
-  return set
+  return store.keysHere(set)
 }
 
 // ---------- a NocoDB connection read straight from Postgres (names.mjs) ----------
-/** Asks NocoDB what everything is called and finds it in the Postgres connection `pgId`. Reads only. */
-async function learnNames(id, pgId) {
+/**
+ * What everything is called in NocoDB, found in the Postgres connection `pgId`. Reads only. NocoDB's own settings tables say it at once when
+ * they are there (nocometa.mjs) and its API gave the same list before (`how.same`); otherwise, or to `check` that, NocoDB is asked.
+ */
+async function learnNames(id, pgId, check) {
   const noco = store.real('database', id), pg = store.real('database', pgId)
   if (noco?.type !== 'nocodb') throw fail(400, 'Choose a NocoDB connection.')
   if (!pgId || pg?.type !== 'postgres') throw fail(400, 'Choose the Postgres connection that holds this NocoDB’s data.')
   const ask = (path) => nc(noco, path, { signal: AbortSignal.timeout(20000) }).catch((e) => { throw e.status ? e : fail(502, 'NocoDB did not answer, so its names could not be read. Try again in a moment.') })
-  const print = await pgdb.namesPrint(pg) // (taken first: a change made while the names are read is noticed the next time)
-  const bases = [...new Set([noco.baseId, ...(noco.bases ?? []).map((b) => b.id)].filter(Boolean))]
-  const [tables, found] = await Promise.all([readNames(ask, bases), pgdb.everyTable(pg)])
+  const bases = basesIn(noco), was = names.get(id)?.pg === pgId ? names.get(id).how : undefined
+  const mine = () => pgdb.nocoSettings(pg, bases).then((s) => s && readNames(s.ask, bases)).catch((e) => { log('info', 'NocoDB’s settings could not be read from Postgres', { connection: id, reason: String(e.message).slice(0, 200) }) })
+  let print = await pgdb.namesPrint(pg) // (taken first: a change made while the names are read is noticed the next time)
+  let [tables, found] = await Promise.all([print && mine(), pgdb.everyTable(pg)]), how = was
+  const asked = !tables || check || !was?.same || was.form !== print.form
+  if (asked) {
+    let said, other
+    for (let i = 0; i < 2; i++) {
+      said = await readNames(ask, bases); other = tables ? difference(said, tables) : 'not there'
+      if (!other || !tables) break
+      const now = await pgdb.namesPrint(pg)
+      if (now?.all === print.all) break
+      print = now; tables = now && await mine() // (changed in between: once more)
+    }
+    if (other && other !== was?.other) log('info', 'the names of a NocoDB connection are asked of NocoDB, not read from Postgres', { connection: id, reason: other.slice(0, 300) })
+    how = { same: !other, form: print?.form, access: print?.access, other }
+    if (other) tables = said
+  }
   if (!tables.length) throw fail(502, 'NocoDB listed no tables for this connection.')
-  return { noco, pg, print, list: locate(tables, found, pg.schema) }
+  return { noco, pg, print: print?.all, how, asked, list: locate(tables, found, pg.schema) }
 }
+const basesIn = (noco) => [...new Set([noco.baseId, ...(noco.bases ?? []).map((b) => b.id)].filter(Boolean))]
 /** What the saved apps need, and what would not work. */
 async function directReport(id, { noco, pg, list }) {
   const byId = new Map(list.map((t) => [t.id, t])), counts = [], can = new Set()
   const seen = { ...pg, names: { at: Date.now(), byId } }
   for (const t of list) if (t.at && !t.between) for (const c of t.columns) if (!c.column && !c.system && await pgdb.canWorkOut(seen, t.id, c.id)) can.add(c.id)
-  const { used, problems } = readiness(await allApps(true), id, store.defaultId('database'), list, pgdb.viewProblem, (t, c) => can.has(c.id))
+  const asked = new Map()
+  for (const t of list) if (t.at && !t.between) for (const v of t.views) asked.set(v.id, await pgdb.readyView(seen, t.id, v.id))
+  const { used, problems } = readiness(await allApps(true), id, store.defaultId('database'), list, (t, v) => pgdb.viewProblem(t, v, asked.get(v.id)), (t, c) => can.has(c.id), store.idHere()), counted = []
   for (const t of used.map((x) => byId.get(x)).filter((t) => t?.at)) {
-    const [a, b] = await Promise.all([nc(noco, `/api/v2/tables/${encodeURIComponent(t.id)}/records/count`).then((r) => r.count, () => undefined), pgdb.howMany(seen, t.id).catch(() => undefined)])
+    const both = () => Promise.all([nc(noco, `/api/v2/tables/${encodeURIComponent(t.id)}/records/count`).then((r) => r.count, () => undefined), pgdb.howMany(seen, t.id).catch(() => undefined)])
+    let [a, b] = await both()
+    if (a !== b) [a, b] = await both() // (somebody may have added a record between the two)
+    counted.push([a, b])
     if (a !== b) counts.push({ table: t.title, nocodb: a ?? null, postgres: b ?? null })
   }
-  const missing = list.filter((t) => !t.at && !t.between && t.title !== LAYOUT_TABLE)
-  return { ok: !counts.length && used.every((x) => byId.get(x)?.at), tables: { matched: list.filter((t) => t.at && !t.between).length, missing: missing.map((t) => t.title) }, problems, counts, lost: used.filter((x) => !byId.get(x)?.at).map((x) => byId.get(x)?.title ?? x) }
+  const missing = list.filter((t) => !t.at && !t.between && t.title !== LAYOUT_TABLE), matched = list.filter((t) => t.at && !t.between).length
+  return { checked: Date.now(), ok: !counts.length && used.every((x) => byId.get(x)?.at), wrong: wrongDatabase(matched, counted), tables: { matched, missing: missing.map((t) => t.title) }, problems, counts, lost: used.filter((x) => !byId.get(x)?.at).map((x) => byId.get(x)?.title ?? x) }
 }
-/** `keep`: names that lack a table the apps use are not taken. */
+/** `keep`: names found in what is clearly another database are not taken. (A table that is missing is fine: NocoDB answers for it.) */
 async function checkDirect(id, pgId, keep) {
-  const known = await learnNames(id, pgId), report = await directReport(id, known)
-  if (!keep || !report.lost.length) names.set(id, pgId, known.list, report, known.print)
+  const known = await learnNames(id, pgId, true), report = await directReport(id, known)
+  if (!keep || !report.wrong) names.set(id, pgId, known.list, report, known.print, known.how)
   return report
 }
-const forgetTables = () => { columnMemo.clear(); layoutTableIds.clear(); dropAppsCache() }
+const forgetTables = () => { stillMissing.clear(); columnMemo.clear(); metaMemo.clear(); layoutTableIds.clear(); dropAppsCache() }
 /** Keeps the names up to date while they are in use: now and then, or (`hurry`) because something was not in them. */
 const renewNames = (conn, hurry) => names.renew(conn.id, async () => {
   const k = await learnNames(conn.id, conn.poolId).catch((e) => { if (/^NocoDB 40[13]/.test(e.message)) shutOut.add(conn.id); throw e }), d = store.direct(conn.id)
-  shutOut.delete(conn.id)
-  if (d.on && d.pg === conn.poolId) { names.set(conn.id, conn.poolId, k.list, undefined, k.print); columnMemo.clear() } // (not when it was switched meanwhile)
+  if (k.asked) shutOut.delete(conn.id) // (only NocoDB itself knows whether it takes the token)
+  if (d.on && d.pg === conn.poolId) { names.set(conn.id, conn.poolId, k.list, undefined, k.print, k.how); columnMemo.clear() } // (not when it was switched meanwhile)
 }, hurry)
 const shutOut = new Set() // connections whose NocoDB token is no longer accepted: nothing is read behind NocoDB's back
-/** Throws (so that NocoDB answers) when names or views were changed in NocoDB since they were read here; they are then read again behind the scenes. */
+/**
+ * The connection with names that are up to date. After a change in NocoDB they are read again first when Postgres has them (requests
+ * wait for the same reading); when only NocoDB's API has, this throws, so that NocoDB answers, and they are read behind the scenes.
+ */
 async function upToDate(conn) {
-  renewNames(conn)
+  renewNames(conn); watchToken(conn)
   if (shutOut.has(conn.id)) throw fail(400, 'NocoDB does not accept its token any more.')
-  const now = await pgdb.namesPrint(conn)
-  if (now ? now === conn.names.print : Date.now() - conn.names.at < 6 * 60000 || !(await nocoAwake(conn.noco))) return
+  let now
+  for (let i = 0; i < 3; i++) {
+    now = await pgdb.namesPrint(conn)
+    if (now ? now.all === conn.names.print : Date.now() - conn.names.at < 6 * 60000 || !(await nocoAwake(conn.noco))) return conn
+    if (!now || !conn.names.how?.same || !(await Promise.race([renewNames(conn, 'now'), new Promise((r) => setTimeout(r, 3000, false).unref())]))) break
+    conn = store.resolve('database', conn.id)
+    if (!conn?.noco) throw fail(400, 'This connection was just changed.')
+  }
   renewNames(conn, true)
   throw fail(400, now ? 'Names or views have just been changed in NocoDB.' : 'The list of names is old.')
+}
+/**
+ * Names and records can both be read without NocoDB, so whether it still takes the connection's token for these bases is asked behind the
+ * scenes: every 5 minutes, and soon after somebody's rights changed. A NocoDB that is down says nothing about the token.
+ */
+const watched = new Map() // connection id -> when
+function watchToken(conn) {
+  const how = conn.names.how, rights = async () => how?.same && (await pgdb.namesPrint(conn))?.access !== how.access
+  const since = Date.now() - (watched.get(conn.id) ?? 0)
+  if (since < 10000) return
+  if (since < (shutOut.has(conn.id) ? 30000 : 5 * 60000)) return void rights().then((yes) => { if (yes) look() })
+  look()
+  function look() {
+    watched.set(conn.id, Date.now())
+    const ask = () => Promise.all(basesIn(conn.noco).map((b) => nc(conn.noco, `/api/v2/meta/bases/${encodeURIComponent(b)}/tables`, { signal: AbortSignal.timeout(20000) }))).catch((e) => ({ no: String(e.message) }))
+    const refused = (r) => /^NocoDB 40[13]:|^NocoDB 4\d\d: .*"ERR_/s.test(r.no ?? '') && !/^NocoDB 4(08|29)/.test(r.no)
+    ;(async () => {
+      let r = await ask()
+      if (refused(r)) { await new Promise((x) => setTimeout(x, 1000).unref()); r = await ask() } // (a busy NocoDB may refuse once)
+      if (refused(r)) { if (!shutOut.has(conn.id)) log('error', 'NocoDB does not accept its token any more; nothing is read from Postgres for it', { connection: conn.id }); return void shutOut.add(conn.id) }
+      if (r.no) return
+      shutOut.delete(conn.id)
+      // a table the token may no longer see, or other rights: are the names still what NocoDB would say?
+      const ids = r.flatMap((x) => (x.list ?? []).map((t) => t.id)).sort().join(), known = names.get(conn.id)
+      if (known?.how?.same && ((await rights()) || ids !== known.list.filter((t) => !t.between).map((t) => t.id).sort().join())) await recheck(conn)
+    })().catch(() => {})
+  }
+}
+/** Compares the names with NocoDB's own answer again, while those there are stay in use. */
+async function recheck(conn) {
+  const k = await learnNames(conn.id, conn.poolId, true), d = store.direct(conn.id)
+  if (d.on && d.pg === conn.poolId) { names.set(conn.id, conn.poolId, k.list, undefined, k.print, k.how); columnMemo.clear() }
 }
 /** Does NocoDB answer? (Asked at most every 10 seconds.) */
 const awake = new Map()
@@ -821,60 +902,59 @@ function nocoAwake(noco) {
   const yes = fetch(noco.url + '/api/v1/health', { signal: AbortSignal.timeout(2000) }).then((r) => r.ok, () => false)
   awake.set(noco.id, { at: Date.now(), yes }); return yes
 }
+/** Fills in the links to the small versions of pictures, which only NocoDB can give, without keeping a list waiting (pictures.mjs). */
+const signPictures = createPictures({ ask: (noco, path) => nc(noco, path, { signal: AbortSignal.timeout(20000) }) })
 /**
- * Pictures: only NocoDB can give the links to their small versions, which work for a few hours. They are asked for once for
- * the pictures on the screen and kept until they run out. Without NocoDB the pictures themselves still have their plain path.
+ * Something was not in the list of names: it is read again, once for each such thing. What is still missing then stays with
+ * NocoDB, and is found when the list is next read in the ordinary way. True once there is a new list.
  */
-const signed = new Map() // connection + the field as stored -> { until, value }
-const signPictures = (noco) => async (table, list, keys, titles) => {
-  const id = (v) => `${noco.id}|${JSON.stringify(v)}`, now = Date.now(), pk = table.columns.filter((c) => c.pk), todo = new Map()
-  for (const [i, r] of list.entries()) for (const f of titles) if (Array.isArray(r[f]) && r[f].length) {
-    const hit = signed.get(id(r[f]))
-    if (hit && hit.until > now) r[f] = hit.value
-    else if (/^[\w-]{1,64}$/.test(String(keys[i]))) todo.set(String(keys[i]), r)
-  }
-  if (!todo.size || pk.length !== 1) return
-  const all = [...todo.keys()], parts = Array.from({ length: Math.ceil(all.length / 100) }, (_, i) => all.slice(i * 100, i * 100 + 100))
-  await Promise.all(parts.map(async (some) => {
-    const got = await nc(noco, `/api/v2/tables/${encodeURIComponent(table.id)}/records?limit=${some.length}&fields=${encodeURIComponent([pk[0].title, ...titles].join(','))}&where=${encodeURIComponent(`(${pk[0].title},in,${some.join(',')})`)}`, { signal: AbortSignal.timeout(8000) }).catch(() => undefined)
-    for (const x of got?.list ?? []) for (const f of titles) {
-      const r = todo.get(String(x[pk[0].title])), mine = r?.[f], theirs = x[f]
-      if (!Array.isArray(mine) || !Array.isArray(theirs) || mine.length !== theirs.length || mine.some((a, i) => (a.path ?? a.url) !== (theirs[i].path ?? theirs[i].url))) continue
-      const ends = [...JSON.stringify(theirs).matchAll(/dltemp\/[^/"]+\/(\d{13})\//g)].map((m) => Number(m[1]))
-      if (signed.size > 5000) signed.clear()
-      signed.set(id(mine), { until: ends.length ? Math.min(...ends) - 10 * 60000 : now + 5 * 60000, value: theirs }); r[f] = theirs
-    }
-  }))
+const stillMissing = new Set()
+async function askAgain(conn, e) {
+  const k = `${conn.id}|${e.what ?? ''}|${e.message}`
+  if (stillMissing.has(k)) return false
+  if (stillMissing.size > 2000) stillMissing.clear()
+  stillMissing.add(k)
+  const done = await renewNames(conn, true)
+  if (!done) stillMissing.delete(k)
+  return done
 }
 /** `read(conn)` with the names there are; when something is not in them, once more with new ones. */
 async function withNames(conn, read) {
   if (!conn.names) return read(conn)
-  renewNames(conn)
+  conn = await upToDate(conn).catch((e) => { if (shutOut.has(conn.id)) throw e; return conn })
   try { return await read(conn) } catch (e) {
-    const k = `${conn.id}|${e.message}`
-    if (!e.stale || Date.now() - (stillMissing.get(k) ?? 0) < 300000) throw e
-    const renewed = await Promise.race([renewNames(conn, true), new Promise((r) => setTimeout(r, 6000, false).unref())]) // (nobody waits long for a slow NocoDB)
+    if (!e.stale) throw e
+    const renewed = await Promise.race([askAgain(conn, e), new Promise((r) => setTimeout(r, 6000, false).unref())]) // (nobody waits long for a slow NocoDB)
     if (!renewed) throw e
-    return Promise.resolve(read(store.resolve('database', conn.id))).catch((again) => {
-      if (again.stale) { if (stillMissing.size > 500) stillMissing.clear(); stillMissing.set(k, Date.now()) } // really gone: not worth asking for again straight away
-      throw again
-    })
+    return read(store.resolve('database', conn.id))
   }
 }
-const stillMissing = new Map()
 /** Notes (once an hour for each reason) that NocoDB answered something itself on a connection read from Postgres. */
 const passedOn = new Map()
-function viaNoco(conn, e) {
+/** How many reads Postgres answered and how many NocoDB, since the server started (reads.mjs). */
+const reads = createReads()
+const knownName = (conn) => (x) => !!conn.names?.list?.some((t) => t.title === x || t.columns.some((c) => c.title === x || c.uidt === x) || t.views.some((v) => v.title === x))
+function viaNoco(conn, e, quiet) { // `quiet`: a look behind the scenes, not a read of records
+  if (!quiet) reads.nocodb(conn.id, reasonOf(e, knownName(conn)))
   const k = `${conn.id}|${e.message}`
   if (Date.now() - (passedOn.get(k) ?? 0) < 3600000) return
   if (passedOn.size > 500) passedOn.clear()
   passedOn.set(k, Date.now()); log(e.status ? 'info' : 'error', 'asked NocoDB instead of Postgres', { connection: conn.id, reason: String(e.message).slice(0, 200) })
 }
+/** Says on an answer that NocoDB gave it (and why: that names fields, so for admins only). */
+function passed(res, who, e) {
+  res.setHeader('x-read-from', 'nocodb')
+  if (who.role === 'editor') res.setHeader('x-read-why', encodeURIComponent(String(e.message).slice(0, 200).toWellFormed()))
+}
 /** `read(conn)` from Postgres, or `other(noco)` from NocoDB when that does not work. */
-const eitherWay = (conn, read, other) => (conn.noco ? withNames(conn, read).catch((e) => { viaNoco(conn, e); return other(conn.noco) }) : read(conn))
+const eitherWay = (conn, read, other, quiet) => (conn.noco ? withNames(conn, read).then((r) => { if (!quiet) reads.postgres(conn.id); return r }, (e) => { viaNoco(conn, e, quiet); return other(conn.noco) }) : read(conn))
+/** A list the server reads for itself, by its NocoDB address: straight from Postgres where that gives NocoDB's answer, as for the apps. */
+const readList = (conn, path, q) => (conn.type !== 'postgres' ? nc(conn, `/${path}?${q}`)
+  : eitherWay(conn, async (c) => { if (c.noco) await upToDate(c); return pgdb.handleApi(c, path, q) }, (noco) => nc(noco, `/${path}?${q}`)))
 /** Switched on but not in use (the list of names is gone, or was damaged): read it again. */
 async function repairDirect(id) {
   const d = store.direct(id), conn = store.resolve('database', id)
+  if (d.on && conn?.noco && !conn.names.how) return void renewNames(conn, true) // (a list made by an earlier version: read again before anybody asks)
   if (!d.on || !conn || conn.noco) return
   if (!store.real('database', d.pg)) return log('error', 'a NocoDB connection should be read from Postgres, but that connection is gone; using NocoDB', { connection: id })
   await renewNames({ id, poolId: d.pg }, true)
@@ -935,22 +1015,34 @@ async function probe(body) {
 // block, the database connection has "Allow editing" on, and the field is an ordinary editable field.
 const TEXTY = ['SingleLineText', 'LongText', 'Email', 'URL', 'PhoneNumber']
 const NUMERIC = ['Number', 'Decimal', 'Currency', 'Percent', 'Rating', 'Year']
-const EDITABLE_UIDT = new Set([...TEXTY, ...NUMERIC, 'Checkbox', 'Date', 'DateTime', 'Time', 'SingleSelect'])
+const EDITABLE_UIDT = new Set([...TEXTY, ...NUMERIC, 'Checkbox', 'Date', 'DateTime', 'Time', 'SingleSelect', 'MultiSelect'])
 /** Link fields (NocoDB calls them LinkToAnotherRecord or Links): set through NocoDB's links API, one linked record at a time. */
 const isLink = (col) => col.uidt === 'LinkToAnotherRecord' || col.uidt === 'Links'
-/** Fields a person may change through a block, a popup, a form or a button: ordinary values, pictures / files, and links. */
-const changeable = (col) => EDITABLE_UIDT.has(col.uidt) || col.uidt === 'Attachment' || isLink(col)
+/** A link field that can hold several records (the others hold one). */
+const holdsMany = (col) => col.linkType === 'hm' || col.linkType === 'mm'
 
 /** A table's columns, remembered for a minute (the proxy looks them up for link fields). */
 const columnMemo = new Map()
 const columnsFor = (conn, table) => remember(columnMemo, `${conn.id}|${conn.noco ? 'pg' : ''}|${table}`, 60000, () => tableColumns(conn, table))
+/**
+ * A table's name and fields for the browser, as NocoDB says it. NocoDB sends hundreds of kilobytes for a big table, of which an app uses
+ * the few parts that are also given when reading straight from Postgres. Kept for half a minute; those who ask together share one question.
+ */
+const metaMemo = new Map()
+const tableMeta = (noco, path) => remember(metaMemo, `${noco.id}|${noco.url}|${path}`, 30000, async () => {
+  const t = await nc(noco, '/' + path)
+  if (!Array.isArray(t.columns)) throw fail(502, 'NocoDB gave no fields for this table.')
+  return { id: t.id, title: t.title, columns: t.columns.map((c) => ({ id: c.id, title: c.title, uidt: c.uidt, pk: !!c.pk, pv: !!c.pv, system: !!c.system,
+    colOptions: c.colOptions && { options: c.colOptions.options?.map((o) => ({ id: o.id, title: o.title, color: o.color })), fk_related_model_id: c.colOptions.fk_related_model_id, type: c.colOptions.type } })) }
+}, { max: 50 })
 
 async function tableColumns(conn, table) {
-  if (conn.type === 'postgres') return eitherWay(conn, (c) => pgdb.columns(c, table), (c) => tableColumns(c, table))
+  if (conn.type === 'postgres') return eitherWay(conn, (c) => pgdb.columns(c, table), (c) => tableColumns(c, table), true)
   const res = await nc(conn, `/api/v2/meta/tables/${encodeURIComponent(table)}`)
   return (res.columns ?? []).map((c) => ({
     name: c.title, uidt: c.uidt, pk: !!c.pk, id: c.id, options: c.colOptions?.options?.map((o) => o.title),
     linkTo: c.colOptions?.fk_related_model_id, linkType: c.colOptions?.type, pv: !!c.pv,
+    linkVia: isLink(c) ? { child: c.colOptions?.fk_child_column_id, parent: c.colOptions?.fk_parent_column_id, mm: c.colOptions?.fk_mm_model_id } : undefined,
   }))
 }
 
@@ -1025,6 +1117,13 @@ function coerce(col, v) {
   }
   if (isLink(col)) { // the key of the one record to link (or nothing): checked and applied by setLink
     if (v === null || v === '') return null
+    if (typeof v === 'object' && (v.add !== undefined || v.remove !== undefined)) { // a field with several links: which to add and which to take off
+      const keys = (l) => { const out = l === undefined ? [] : l; if (!Array.isArray(out) || out.length > 100 || out.some((k) => !/^[\w-]{1,64}$/.test(String(k)))) throw fail(400, `“${col.name}” needs the records to link to.`); return [...new Set(out.map(String))] }
+      const change = { add: keys(v.add), remove: keys(v.remove) }
+      if (!holdsMany(col)) throw fail(400, `“${col.name}” holds one record, not several.`)
+      if (!change.add.length && !change.remove.length) throw fail(400, 'Nothing to change.')
+      return change
+    }
     if (typeof v === 'object') v = v.Id ?? v.id ?? v.key ?? null
     if (v === null || !/^[\w-]{1,64}$/.test(String(v))) throw fail(400, `“${col.name}” needs the record to link to.`)
     return String(v)
@@ -1034,16 +1133,25 @@ function coerce(col, v) {
     if (col.options?.length && !col.options.includes(String(v))) throw fail(400, `“${v}” is not one of the choices.`)
     return String(v)
   }
+  if (col.uidt === 'MultiSelect') { // several choices: NocoDB keeps them as "A,B"
+    const list = [...new Set((Array.isArray(v) ? v : v === null ? [] : [v]).flatMap((x) => String(x).split(',')).map((x) => x.trim()).filter(Boolean))]
+    const no = col.options?.length ? list.find((x) => !col.options.includes(x)) : undefined
+    if (no !== undefined) throw fail(400, `“${no}” is not one of the choices.`)
+    return list.join(',') || null
+  }
   if (v !== null && typeof v === 'object') throw fail(400, `“${col.name}” takes text, not a list or a file.`)
   return v === null ? '' : String(v)
 }
 
-/** Finds the block a request claims to edit through, in the version of the app this person is allowed to see. */
+/**
+ * Finds the block a request claims to edit through, in the version of the app this person is allowed to see. An admin may have the
+ * published app on screen while a draft waits: their browser says which of the two it shows (x-app-draft), and that one counts.
+ */
 async function findBlock(who, appId, blockId) {
   const rows = await allApps(true)
   const has = (l) => { for (const pg of l?.pages ?? []) for (const b of pg.blocks ?? []) if (b.id === blockId && !b.locked) return b }
   let layout
-  if (who.role === 'editor') { const a = rows.find((x) => x.rowId === appId); layout = a && (a.draft ?? a.layout) }
+  if (who.role === 'editor') { const a = rows.find((x) => x.rowId === appId); layout = a && (who.draft === false ? a.layout : a.draft ?? a.layout) }
   else if (who.user) layout = seenBy(who, rows).find((x) => x.rowId === appId)?.layout
   const block = has(layout)
   if (block) return { block, app: layout.name, layout }
@@ -1069,7 +1177,7 @@ const live = createLive({
   signature: (connId, table) => {
     const conn = store.resolve('database', connId)
     if (!conn) throw fail(503, 'That database connection no longer exists.')
-    return conn.type === 'postgres' ? eitherWay(conn, (c) => pgdb.signature(c, table), (c) => nocoSignature(c, table)) : nocoSignature(conn, table)
+    return conn.type === 'postgres' ? eitherWay(conn, (c) => pgdb.signature(c, table), (c) => nocoSignature(c, table), true) : nocoSignature(conn, table)
   },
   rateOf: (connId) => pollSecondsOf(store.resolve('database', connId)),
   onError: (w, e) => { if (w.errors === 1) log('warn', 'live check failed', { connection: w.conn, table: w.table, error: String(e?.message ?? e).slice(0, 200) }) },
@@ -1133,7 +1241,7 @@ function editRuleFor(block, body, where) {
     return { editable: !!src.editable, roles: src.editRoles ?? [], chosen: Array.isArray(src.editFields) ? src.editFields : [], legacyLocked: new Set(), tableId: src.tableId, connectionId: src.connectionId, label: `${block.title} · ${src.label ?? ''}`.trim(), where: 'record' }
   }
   // a related list changes only its linked rows (relatedRule), never the rows they sit under
-  const chosen = block.type === 'relatedlist' ? [] : where === 'popup' ? (cfg.popupEditFields ?? cfg.editFields) : cfg.editFields
+  const chosen = block.type === 'relatedlist' ? [] : chosenFields(cfg, where)
   return { editable: !!cfg.editable, roles: cfg.editRoles ?? [], chosen, legacyLocked: new Set((cfg.columns ?? []).filter((c) => c.readOnly).map((c) => c.field)), tableId: block.tableId, connectionId: block.connectionId, label: block.title, where }
 }
 
@@ -1180,14 +1288,19 @@ function listOf(block, layout, sourceId, itemId) {
   return findRelatedItem(layout, holder, itemId)
 }
 
+/** A value a button writes by itself: when the table does not take it, the person is told which setting of the button is wrong. */
+function buttonValue(col, v, label) {
+  try { return coerce(col, relativeValue(col, v)) }
+  catch (e) { throw e.status === 400 ? fail(400, `The button${label ? ` “${label}”` : ''} sets “${col.name}” to “${v}”, which that field does not take: ${/one of the choices/.test(e.message) ? 'it is not one of its choices' : e.message.replace(/\.$/, '')}. An admin can change this in the button’s settings.`) : e }
+}
 /** Values a list's button writes, checked against the table they go to. */
-function fixedValues(cols, set, where) {
+function fixedValues(cols, set, where, label) {
   const out = {}
   for (const [f, v] of Object.entries(set && typeof set === 'object' && !Array.isArray(set) ? set : {})) {
     const col = cols.find((c) => c.name === f)
     if (!col) throw fail(400, `The button changes “${f}”, which is not in ${where} any more.`)
     if (col.pk || !EDITABLE_UIDT.has(col.uidt)) throw fail(400, `“${f}” cannot be changed by a button.`)
-    out[f] = coerce(col, relativeValue(col, typeof v === 'string' ? v.trim() : v ?? ''))
+    out[f] = buttonValue(col, typeof v === 'string' ? v.trim() : v ?? '', label)
   }
   return out
 }
@@ -1230,7 +1343,7 @@ async function runListAction(who, body) {
   if (conn.type === 'postgres') throw fail(400, 'Related records lists need a NocoDB connection.')
   if (!conn.writable) throw fail(403, 'Editing is switched off for this database connection. An admin can allow it in Settings.')
   const item = listOf(block, layout, sourceId, itemId), act = body.which === 'second' ? item?.related.second : item?.related.action
-  if (!act || typeof act !== 'object') throw fail(404, 'That button was not found (it may have been changed or removed).')
+  if (!act || typeof act !== 'object') throw buttonGone(who)
 
   const parents = [...new Set(rows.map((r) => String(r.parentKey)))]
   for (const p of parents) {
@@ -1239,14 +1352,14 @@ async function runListAction(who, body) {
   }
   const cols = await tableColumns(conn, table), pk = cols.find((c) => c.pk)?.name
   if (!pk || cols.filter((c) => c.pk).length !== 1) throw fail(400, 'This table needs a single primary key column before its records can be changed.')
-  const values = fixedValues(cols, on ? act.set : act.undo, 'the table')
+  const values = fixedValues(cols, on ? act.set : act.undo, 'the table', act.label)
   if (!Object.keys(values).length) throw fail(400, on ? 'This button does not change any field yet.' : 'This button has no undo.')
   if (act.notBefore) for (const p of await manyRows(conn, rule.tableId, parents)) { const day = dayHere(p?.[act.notBefore]); if (day && day > todayLocal()) throw fail(409, 'That can only be done on the day itself, or after.') }
 
   // the second table
   const also = act.alsoUpdate && typeof act.alsoUpdate === 'object' && act.alsoUpdate.tableId ? act.alsoUpdate : undefined
   const aCols = also ? await tableColumns(conn, also.tableId) : [], aPk = aCols.find((c) => c.pk)?.name
-  const aSet = also ? fixedValues(aCols, also.set, 'the second table') : {}, aUndo = also ? fixedValues(aCols, also.undo, 'the second table') : {}
+  const aSet = also ? fixedValues(aCols, also.set, 'the second table', act.label) : {}, aUndo = also ? fixedValues(aCols, also.undo, 'the second table', act.label) : {}
   const match = also ? Object.entries(also.match && typeof also.match === 'object' ? also.match : {}) : [], first = Object.keys(aSet)[0]
   if (also && (!aPk || !match.length || !first || match.some(([f]) => !aCols.some((c) => c.name === f)))) throw fail(400, 'The second table of this button is not set up yet.')
   const mine = momentFields(on ? act.set : act.undo), setM = momentFields(also?.set), undoM = momentFields(also?.undo), has = (r) => holdsValues(r, aSet, setM)
@@ -1299,7 +1412,7 @@ async function runListAction(who, body) {
         let back = true
         if (edits.length) await nc(conn, path(table), { method: 'PATCH', body: JSON.stringify(edits.map((r) => ({ [pk]: r[pk], ...pickOf(r, values) }))) }).catch(() => { back = false })
         live.bump(conn.id, table); live.bump(conn.id, also.tableId)
-        throw fail(502, back ? `Nothing was saved: the second table did not take the change. ${e.message}` : `Only the first table was saved: the second did not take the change, and putting the first back failed too. Look at the list again. ${e.message}`)
+        throw fail(502, back ? `Nothing was saved: the second table did not take the change. ${plain(e).message}` : `Only the first table was saved: the second did not take the change, and putting the first back failed too. Look at the list again. ${plain(e).message}`)
       }
     }
     const log = (t, key, row, vals) => audit({ kind: 'record', action: 'edit', via: 'button', button: `${on ? '' : 'Undo: '}${act.label ?? ''}`, who: whoName(who), role: who.role, app: found.app, block: rule.label, connection: conn.name, connectionId: conn.id, table: t, key, changes: Object.fromEntries(Object.entries(vals).map(([f, v]) => [f, { from: brief(row[f]), to: brief(v) }])) })
@@ -1312,6 +1425,9 @@ async function runListAction(who, body) {
     return { rows: after.map((row) => ({ tableId: table, key: row[pk], row })), ...(notes.length ? { notes: [...new Set(notes)] } : {}) }
   })
 }
+
+/** A button the app does not have. An admin may be looking at changes that are not saved yet: the server only knows what was saved. */
+const buttonGone = (who) => fail(404, `That button was not found (it may have been changed or removed).${who.role === 'editor' ? ' If you have just added it, save the app first.' : ''}`)
 
 /** Values as the activity log keeps them: pictures and linked records by name, not as whole objects. */
 const brief = (v) => (Array.isArray(v) ? v.map(brief) : v && typeof v === 'object' ? (v.title ?? v.Title ?? v.name ?? v.Id ?? JSON.stringify(v).slice(0, 80)) : v ?? null)
@@ -1340,7 +1456,10 @@ async function editTarget(who, body) {
  * Which fields a block allows editing: the chosen list (popup falls back to the block's list), or for older apps every editable
  * field except columns marked read-only.
  */
-const allowedField = (rule, f) => (Array.isArray(rule.chosen) ? rule.chosen.includes(f) : !rule.legacyLocked.has(f))
+const allowedField = (rule, col) => mayEdit(col.name, col, rule.chosen, rule.legacyLocked)
+/** What a board also sets when a card is moved to another column: the saved design decides, the page only says that it was a move. */
+const moveSets = (block, body) => (block.type === 'kanban' && body?.move === true && !body.related && Object.keys(body.changes ?? {}).join() === block.config?.groupBy && Array.isArray(block.config.moveSet)
+  ? block.config.moveSet.filter((s) => s && typeof s.field === 'string' && s.field && s.field !== block.config.groupBy) : [])
 
 async function editRecord(who, body) {
   const { found, rule, conn } = await editTarget(who, body)
@@ -1355,64 +1474,93 @@ async function editRecord(who, body) {
   for (const [field, value] of Object.entries(changes)) {
     const col = cols.find((c) => c.name === field)
     if (!col) throw fail(400, `Unknown field “${field}”.`)
-    if (col.pk || !changeable(col) || !allowedField(rule, field)) throw fail(403, `“${field}” cannot be edited${rule.where === 'popup' ? ' in the popup' : rule.where === 'record' ? ' in the record panel' : ' here'}.`)
+    if (!allowedField(rule, col)) throw fail(403, `“${field}” cannot be edited${rule.where === 'popup' ? ' in the popup' : rule.where === 'record' ? ' in the record panel' : ' here'}.`)
     if (rule.where === 'related' && (isLink(col) || col.uidt === 'Attachment')) throw fail(403, `“${field}” cannot be changed in a related records list.`)
     if (isLink(col)) { if (conn.type === 'postgres') throw fail(400, 'Link fields can only be set on NocoDB connections.'); links[field] = coerce(col, value) }
     else if (col.uidt === 'Attachment') { if (conn.type === 'postgres') throw fail(400, 'Pictures and files can only be added on NocoDB connections.'); pictures[field] = readAttachmentChange(value) }
     else clean[field] = coerce(col, value)
   }
+  for (const s of moveSets(found.block, body)) { // (the same rules as a button's fixed values)
+    const col = cols.find((c) => c.name === s.field)
+    if (!col) throw fail(400, `Moving a card also sets “${s.field}”, which is not in the table any more.`)
+    if (!canChange(col) || col.uidt === 'Attachment') throw fail(400, `“${s.field}” cannot be set when a card is moved.`)
+    const v = coerce(col, relativeValue(col, typeof s.value === 'string' ? s.value.trim() : s.value ?? ''))
+    if (!isLink(col)) clean[s.field] = v
+    else if (conn.type === 'postgres') throw fail(400, 'Link fields can only be set on NocoDB connections.')
+    else links[s.field] = v
+  }
 
-  let before, after
-  if (conn.type === 'postgres') ({ before, after } = await pgdb.updateRecord(conn, table, keyCol, key, clean))
-  else {
+  // ("Try again" of a change that was not saved: `seen` is what was there when it was made, and a newer value is never written over)
+  const unmoved = (row) => {
+    const newer = movedOn(Object.keys(clean).filter((f) => !landed(clean[f], row[f])).map((f) => ({ field: f })), body.seen, row)
+    if (newer) throw fail(409, `This was changed meanwhile (${brief(row[newer]) === undefined || brief(row[newer]) === null || brief(row[newer]) === '' ? 'it is empty now' : `now “${brief(row[newer])}”`}), so it was left as it is. Enter it again if you still want to change it.`)
+  }
+  let before, after, sure = true
+  const linked = {}
+  if (conn.type === 'postgres') ({ before, after } = await pgdb.updateRecord(conn, table, keyCol, key, clean, unmoved))
+  else await oneAtATime(`${conn.id}|${table}|${key}`, async () => { // (two people adding pictures to one record: each starts from what the other left)
     const rec = `/api/v2/tables/${encodeURIComponent(table)}/records`
     before = await nc(conn, `${rec}/${encodeURIComponent(String(key))}`).catch(recordGone)
-    for (const [f, change] of Object.entries(pictures)) clean[f] = applyAttachmentChange(before[f], change, table, f)
-    if (Object.keys(clean).length) await nc(conn, rec, { method: 'PATCH', body: JSON.stringify({ [keyCol]: key, ...clean }) })
-    for (const [f, target] of Object.entries(links)) await setLink(conn, table, cols.find((c) => c.name === f), key, target)
-    after = await nc(conn, `${rec}/${encodeURIComponent(String(key))}`)
-  }
+    unmoved(before)
+    for (const [f, change] of Object.entries(pictures)) clean[f] = applyAttachmentChange(before[f], change, table, f, String(key))
+    ;({ after, sure } = await putRecord(conn, table, cols, keyCol, key, { before, clean, links, linked }))
+  })
   const diff = {}
   for (const f of [...Object.keys(clean), ...Object.keys(links)]) diff[f] = { from: brief(before?.[f]), to: brief(after?.[f]) }
   audit({ kind: 'record', action: 'edit', who: whoName(who), role: who.role, app: found.app, block: rule.label, connection: conn.name, connectionId: conn.id, table, key, changes: diff })
   live.bump(conn.id, table) // everyone looking at this table sees it now
-  const undo = Object.keys(links).length || Object.keys(pictures).length ? undefined
-    : canUndo(who, { connId: conn.id, table, keyCol, key, app: found.app, block: rule.label, sent: clean, before, after, again: async (w, fields) => { const t = await editTarget(w, body); return t.conn.id === conn.id && t.rule.tableId === table && fields.every((f) => allowedField(t.rule, f)) } })
+  const undo = !sure ? undefined : canUndo(who, { linked, connId: conn.id, table, keyCol, key, app: found.app, block: rule.label, sent: clean, files: Object.keys(pictures), before, after, again: async (w, fields) => { const t = await editTarget(w, body), also = moveSets(t.found.block, body).map((s) => s.field); return t.conn.id === conn.id && t.rule.tableId === table && fields.every((f) => also.includes(f) || allowedField(t.rule, cols.find((c) => c.name === f))) } })
   return { row: after, ...(undo ? { undo } : {}) }
 }
 
 /**
- * Undo: for two minutes, whoever made a change to ordinary values may take it back. Not for pictures and links, and not when a
- * workflow has already acted on it. `again` checks once more that they may change those fields there.
+ * Undo: for two minutes, whoever made a change to ordinary values or pictures (`files`: those fields) may take it back, but not when
+ * a workflow has already acted on it. A link only when putting it back takes nothing from another record (see setLink). `again` checks
+ * once more that they may change those fields there.
+ * (NocoDB keeps the file of a picture that was taken off, so its list can be put back as it was.)
  */
 const undos = createUndos()
-function canUndo(who, { sent, before, after, ...rest }) {
-  if (!before || !after) return undefined
-  const changed = Object.keys(sent).filter((f) => !sameValue(before[f], after[f]))
+const sameIn = (files, f, a, b) => (files?.includes(f) ? sameFiles(a, b) : sameValue(a, b))
+function canUndo(who, { sent, before, after, linked = {}, ...rest }) {
+  const moved = Object.fromEntries(Object.entries(linked).filter(([, l]) => !l.safe || l.had.join() !== l.has.join()))
+  if (!before || !after || Object.values(moved).some((l) => !l.safe)) return undefined
+  const changed = Object.keys(sent).filter((f) => !sameIn(rest.files, f, before[f], after[f]))
   // not when the record already holds something else than was sent (a colleague was quicker), or the old value is not known exactly
-  if (!changed.length || changed.some((f) => !landed(sent[f], after[f]) || tooLong(before[f]))) return undefined
-  const pick = (row) => Object.fromEntries(changed.map((f) => [f, row[f] ?? null]))
-  return undos.add({ ...rest, sid: who.sid ?? '', was: pick(before), now: pick(after) })
+  if ((!changed.length && !Object.keys(moved).length) || changed.some((f) => (rest.files?.includes(f) ? !sameFiles(sent[f], after[f]) : !landed(sent[f], after[f])) || tooLong(before[f]))) return undefined
+  const pick = (row) => Object.fromEntries(changed.map((f) => [f, rest.files?.includes(f) && Array.isArray(row[f]) ? row[f].map(bareFile) : row[f] ?? null]))
+  return undos.add({ ...rest, sid: who.sid ?? '', was: pick(before), now: pick(after), linked: moved })
 }
 async function undoRecord(who, body) {
+  const had = undos.look(body?.undo, who.sid ?? '')
+  try { return await undoNow(who, body) } catch (e) { if (had && (!e.status || e.status >= 500)) undos.giveBack(body.undo, had); throw e } // (the database was busy: it can be pressed again)
+}
+async function undoNow(who, body) {
   const late = () => fail(410, 'It is too late to undo that. Change the record by hand instead.')
   const asked = undos.look(body?.undo, who.sid ?? '')
   if (!asked) throw late()
-  if (!(await asked.again(who, Object.keys(asked.was)))) throw fail(403, 'Not undone: that can no longer be changed here.')
+  if (!(await asked.again(who, [...Object.keys(asked.was), ...Object.keys(asked.linked)]))) throw fail(403, 'Not undone: that can no longer be changed here.')
   const u = undos.take(body.undo, who.sid ?? '') // used up only now, so of two presses at once one goes on
   if (!u) throw late()
   const conn = store.saving(u.connId)
   if (!conn?.writable) throw fail(403, 'Editing is switched off for this database connection. An admin can allow it in Settings.')
-  const guard = (row) => { if (Object.keys(u.now).some((f) => !sameValue(row?.[f], u.now[f]))) throw fail(409, 'Not undone: someone has changed it again since.') }
+  const guard = (row) => { if (Object.keys(u.now).some((f) => !sameIn(u.files, f, row?.[f], u.now[f]))) throw fail(409, 'Not undone: someone has changed it again since.') }
   let after
   if (conn.type === 'postgres') ({ after } = await pgdb.updateRecord(conn, u.table, u.keyCol, u.key, u.was, guard))
-  else {
+  else await oneAtATime(`${conn.id}|${u.table}|${u.key}`, async () => {
     const rec = `/api/v2/tables/${encodeURIComponent(u.table)}/records`, one = `${rec}/${encodeURIComponent(String(u.key))}`
-    guard(await nc(conn, one).catch(recordGone))
-    await nc(conn, rec, { method: 'PATCH', body: JSON.stringify({ [u.keyCol]: u.key, ...u.was }) })
+    const before = await nc(conn, one).catch(recordGone), names = Object.keys(u.linked)
+    guard(before)
+    const cols = names.length ? await tableColumns(conn, u.table) : [], col = (f) => cols.find((c) => c.name === f)
+    for (const f of names) if (!(await linksUnchanged(conn, u.table, col(f), u.key, u.linked[f]))) throw fail(409, 'Not undone: someone has changed it again since.')
+    if (Object.keys(u.was).length) await nc(conn, rec, { method: 'PATCH', body: JSON.stringify({ [u.keyCol]: u.key, ...u.was }) })
+    for (const f of names) {
+      const { had, has } = u.linked[f], add = had.filter((k) => !has.includes(k)), remove = has.filter((k) => !had.includes(k))
+      await setLink(conn, u.table, col(f), u.key, holdsMany(col(f)) ? { add, remove } : had[0] ?? null)
+    }
     after = await nc(conn, one)
-  }
-  const diff = Object.fromEntries(Object.keys(u.was).map((f) => [f, { from: brief(u.now[f]), to: brief(after?.[f]) }]))
+    for (const f of names) u.now[f] = before?.[f]
+  })
+  const diff = Object.fromEntries([...Object.keys(u.was), ...Object.keys(u.linked)].map((f) => [f, { from: brief(u.now[f]), to: brief(after?.[f]) }]))
   audit({ kind: 'record', action: 'edit', via: 'undo', who: whoName(who), role: who.role, app: u.app, block: u.block, connection: conn.name, connectionId: conn.id, table: u.table, key: u.key, changes: diff })
   live.bump(conn.id, u.table)
   return { row: after }
@@ -1421,31 +1569,33 @@ async function undoRecord(who, body) {
 /**
  * Pictures and files. The browser never writes an attachment field itself: it uploads files through /api/records/upload (below),
  * gets an upload id, and names that id in the change ({ upload: id }); the server puts the files NocoDB gave back into the field.
- * { remove: [titles] } takes files off a record; null or '' clears the field.
+ * { remove: [{ id, path, url, at }] } takes exactly those files off a record (attachments.mjs); null or '' clears the field.
  */
 const uploads = new Map() // id -> { at, files, table, field }
 const UPLOAD_TTL_MS = 60 * 60 * 1000
 const MAX_UPLOAD_FILES = 10, MAX_UPLOAD_BYTES = 10 * 1024 * 1024
 setInterval(() => { const cut = Date.now() - UPLOAD_TTL_MS; for (const [k, u] of uploads) if (u.at < cut) uploads.delete(k) }, 60000).unref()
-function takeUpload(id, table, field) {
+/** `record`: whose they become. They stay known, so that saving once more after a failure works; another record does not get them. */
+function takeUpload(id, table, field, record) {
   const u = typeof id === 'string' ? uploads.get(id) : undefined
   if (!u || u.at < Date.now() - UPLOAD_TTL_MS) throw fail(400, 'Those files were not uploaded (or the upload is more than an hour old). Choose them again.')
   if (u.table !== table || u.field !== field) throw fail(400, 'Those files were uploaded for a different field.')
-  uploads.delete(id) // one upload, one record: a repeated request cannot add the same files twice
+  if (u.record !== undefined && u.record !== record) throw fail(409, 'Those files have been added to a record already. Choose them again to add them here too.')
+  if (record !== undefined) u.record = record
   return u.files
 }
 function readAttachmentChange(value) {
   if (value === null || value === '') return { clear: true }
   if (!value || typeof value !== 'object' || Array.isArray(value)) throw fail(400, 'Pictures and files are changed by uploading them, not by typing a value.')
-  const remove = Array.isArray(value.remove) ? value.remove.map(String) : []
+  const remove = readRemove(value.remove)
   if (value.upload === undefined && !remove.length) throw fail(400, 'Nothing to change.')
   return { upload: value.upload, remove }
 }
-const parseAttachments = (v) => { if (Array.isArray(v)) return v; if (typeof v === 'string' && v.trim().startsWith('[')) { try { return JSON.parse(v) } catch { return [] } } return [] }
-function applyAttachmentChange(existing, change, table, field) {
+function applyAttachmentChange(existing, change, table, field, key) {
   if (change.clear) return []
-  const have = parseAttachments(existing).filter((a) => a && !change.remove.includes(String(a.title)) && !change.remove.includes(String(a.path ?? '')) && !change.remove.includes(String(a.url ?? '')))
-  return change.upload !== undefined ? [...have, ...takeUpload(change.upload, table, field)] : have
+  const have = takeOff(existing, change.remove).map(bareFile) // (before the upload is used up: a refusal leaves it for another try)
+  const there = (f) => have.some((h) => (f.path ? h.path === f.path : f.url && h.url === f.url)) // (sent once more, after it was saved all the same)
+  return change.upload !== undefined ? [...have, ...takeUpload(change.upload, table, field, key).filter((f) => !there(f))] : have
 }
 /**
  * POST /api/records/upload: files for one attachment field of one block (a form, or a block whose popup / cells may edit that
@@ -1472,7 +1622,7 @@ async function uploadFiles(who, body) {
     const rule = editRuleFor(block, body, body.where === 'grid' ? 'grid' : 'popup')
     if (!rule.editable) throw fail(403, 'Editing is not turned on for this block.')
     if (who.role !== 'editor' && !listAllows(rule.roles, who)) throw fail(403, 'You are not allowed to edit here.')
-    if (!(Array.isArray(rule.chosen) ? rule.chosen.includes(field) : !rule.legacyLocked.has(field))) throw fail(403, `“${field}” cannot be edited here.`)
+    if (!allowedField(rule, { name: field, uidt: 'Attachment' })) throw fail(403, `“${field}” cannot be edited here.`)
     tableId = rule.tableId; connectionId = rule.connectionId
   }
   if (!tableId) throw fail(400, 'This element has no table yet.')
@@ -1504,23 +1654,94 @@ async function uploadFiles(who, body) {
   return { upload: id, files: list.map((a) => ({ title: a.title, mimetype: a.mimetype, size: a.size, url: a.url, path: a.path, signedUrl: a.signedUrl, signedPath: a.signedPath })) }
 }
 
-/**
- * Link fields: NocoDB's links API, not the record itself. Whatever the field was linked to is unlinked first, so a field holds
- * the one record chosen (or none). `target` is the key of the record in the other table, or null.
- */
-async function setLink(conn, table, col, key, target) {
-  if (!col?.id) throw fail(400, `“${col?.name}” cannot be set (its column id is unknown).`)
+/** The keys one record is linked to through a link field. An older one-to-one link answers with the record itself, not a list. */
+async function linkedKeys(conn, table, col, key) {
   const path = `/api/v2/tables/${encodeURIComponent(table)}/links/${encodeURIComponent(col.id)}/records/${encodeURIComponent(String(key))}`
   const pk = col.linkTo ? (await tableColumns(conn, col.linkTo)).find((c) => c.pk)?.name ?? 'Id' : 'Id'
-  const cur = await nc(conn, `${path}?limit=100`).catch(() => ({}))
-  const have = Array.isArray(cur?.list) ? cur.list : cur && cur[pk] !== undefined ? [cur] : []
-  const keep = have.filter((r) => String(r[pk]) === String(target))
-  const drop = have.filter((r) => String(r[pk]) !== String(target))
-  if (drop.length) await nc(conn, path, { method: 'DELETE', body: JSON.stringify(drop.map((r) => ({ [pk]: r[pk] }))) })
-  if (target !== null && !keep.length) {
-    try { await nc(conn, path, { method: 'POST', body: JSON.stringify([{ [pk]: target }]) }) }
-    catch (e) { throw /^NocoDB (404|400|422)\b/.test(e.message) ? fail(400, `No record “${target}” to link to.`) : e }
+  const got = await nc(conn, `${path}?limit=100`), one = got?.list && !Array.isArray(got.list) ? got.list : got
+  const list = Array.isArray(got?.list) ? got.list : one && one[pk] !== undefined && one[pk] !== null ? [one] : []
+  return { path, pk, keys: list.map((r) => String(r[pk])), all: !Array.isArray(got?.list) || got.pageInfo?.isLastPage !== false && list.length < 100 }
+}
+/** Is a record that is to be linked already linked to another one, which would then lose it? (Only links where it can have one owner.) */
+async function takenElsewhere(conn, table, col, key, targets) {
+  if (!targets.length || col.linkType === 'mm' || col.linkType === 'bt') return false
+  const v = col.linkVia ?? {}
+  const back = (await tableColumns(conn, col.linkTo)).find((c) => c.id !== col.id && c.linkTo === table && ['bt', 'oo'].includes(c.linkType) && (v.mm ? c.linkVia?.mm === v.mm : v.child && c.linkVia?.child === v.child && c.linkVia?.parent === v.parent))
+  if (!back) return true // not known: treated as if it were
+  for (const k of targets) if ((await linkedKeys(conn, col.linkTo, back, k)).keys.some((x) => x !== String(key))) return true
+  return false
+}
+const sameKeys = (a, b) => a.length === b.length && a.every((k) => b.includes(k))
+/** For Undo: does the record still have the links the change left it with, and are the ones to put back still free? */
+async function linksUnchanged(conn, table, col, key, { had, has }) {
+  if (!col) return false
+  return sameKeys((await linkedKeys(conn, table, col, key)).keys, has) && !(await takenElsewhere(conn, table, col, key, had.filter((k) => !has.includes(k))))
+}
+
+/**
+ * Link fields: NocoDB's links API, not the record itself. `target` is the key of the record in the other table, null for none, or
+ * for a field that can hold several, { add: [keys], remove: [keys] }. One key takes the place of the one record that was linked; when
+ * there are several it is added to them, so nobody loses links they could not see. Answers with the links before and after, and
+ * whether the change can be taken back without taking a record away from another one.
+ */
+/**
+ * Writes one record: its links first, so that a link that is refused leaves everything as it was, then the values (when those are refused the
+ * links are put back). { after, sure }: `sure` is false when it was saved but could not be read back (it is then as good as known).
+ */
+async function putRecord(conn, table, cols, keyCol, key, { before, clean, links, linked }) {
+  const rec = `/api/v2/tables/${encodeURIComponent(table)}/records`, of = (f) => cols.find((c) => c.name === f)
+  try {
+    for (const [f, target] of Object.entries(links)) linked[f] = await setLink(conn, table, of(f), key, target)
+    if (Object.keys(clean).length) await nc(conn, rec, { method: 'PATCH', body: JSON.stringify({ [keyCol]: key, ...clean }) })
+  } catch (e) {
+    for (const [f, { had, has }] of Object.entries(linked)) if (had.join() !== has.join()) {
+      await setLink(conn, table, of(f), key, holdsMany(of(f)) ? { add: had.filter((k) => !has.includes(k)), remove: has.filter((k) => !had.includes(k)) } : had[0] ?? null).catch(() => {})
+    }
+    throw e
   }
+  const after = await nc(conn, `${rec}/${encodeURIComponent(String(key))}`).catch(() => undefined)
+  return { after: after ?? { ...before, ...clean }, sure: !!after }
+}
+async function setLink(conn, table, col, key, target) {
+  if (!col?.id) throw fail(400, `“${col?.name}” cannot be set (its column id is unknown).`)
+  const read = await linkedKeys(conn, table, col, key).catch((e) => { if (e.noco && e.noco.status < 500) return undefined; throw e })
+  const { path, pk } = read ?? { path: `/api/v2/tables/${encodeURIComponent(table)}/links/${encodeURIComponent(col.id)}/records/${encodeURIComponent(String(key))}`, pk: col.linkTo ? (await tableColumns(conn, col.linkTo)).find((c) => c.pk)?.name ?? 'Id' : 'Id' }
+  const had = read?.keys ?? [], several = target !== null && typeof target === 'object'
+  const add = (several ? target.add : target === null ? [] : [String(target)]).filter((k) => !had.includes(k))
+  const drop = several ? target.remove.filter((k) => had.includes(k) || !read?.all) : target === null ? had : holdsMany(col) && had.length > 1 ? [] : had.filter((k) => k !== String(target))
+  const safe = !!read?.all && !(await takenElsewhere(conn, table, col, key, add).catch(() => true))
+  const plainOne = col.linkType === 'oo' && !col.linkVia?.mm // the older kind: a new record takes the place of the old by itself, and NocoDB ignores a request to unlink
+  const send = (method, keys) => nc(conn, path, { method, body: JSON.stringify(keys.map((k) => ({ [pk]: k }))) })
+  if (drop.length && !several && !(plainOne && add.length)) await send('DELETE', drop)
+  if (plainOne && drop.length && !add.length) await clearPlainOne(conn, table, col, key)
+  for (let more = target === null && read && !read.all; more;) { // more than one page of links to clear
+    const next = await linkedKeys(conn, table, col, key)
+    if (next.keys.length) await send('DELETE', next.keys)
+    more = !next.all && next.keys.length > 0
+  }
+  if (add.length) {
+    try { await send('POST', add) }
+    catch (e) {
+      if (drop.length && !several) await send('POST', drop).catch(() => {}) // the old link goes back rather than leaving none
+      throw /^NocoDB (404|400|422)\b/.test(e.message) ? fail(400, add.length > 1 ? 'One of those records no longer exists.' : `No record “${add[0]}” to link to.`) : e
+    }
+  }
+  if (several && drop.length) await send('DELETE', drop) // (only now: when one to add is refused, none has been taken off)
+  return { had, has: [...had.filter((k) => !drop.includes(k)), ...add], safe }
+}
+/**
+ * Empties an older one-to-one link. NocoDB says yes to unlinking it and keeps it, so the key it is kept in is emptied instead: in this
+ * record, or in the linked one when the link was made from there.
+ */
+async function clearPlainOne(conn, table, col, key) {
+  const now = await linkedKeys(conn, table, col, key)
+  if (!now.keys.length) return
+  const ids = [col.linkVia?.child, col.linkVia?.parent], holder = (cols) => cols.find((c) => c.uidt === 'ForeignKey' && ids.includes(c.id))
+  const own = await tableColumns(conn, table), other = await tableColumns(conn, col.linkTo), mine = holder(own), theirs = holder(other)
+  const empty = (t, cols, k, field) => nc(conn, `/api/v2/tables/${encodeURIComponent(t)}/records`, { method: 'PATCH', body: JSON.stringify({ [cols.find((c) => c.pk).name]: k, [field.name]: null }) })
+  if (mine) await empty(table, own, key, mine)
+  else if (theirs) await empty(col.linkTo, other, now.keys[0], theirs)
+  if ((await linkedKeys(conn, table, col, key)).keys.length) throw fail(502, `NocoDB did not remove the link in “${col.name}”. Remove it in NocoDB itself.`)
 }
 
 /** Is there an "update" button here that asks for this field, and that this person may press? (buttonTarget looks in the same places.) */
@@ -1548,26 +1769,27 @@ async function linkOptions(who, q) {
   if (found.block.type === 'form') { // whoever may add records with the form may choose what its link fields point at
     const form = found.block.config?.form, f = (form?.fields ?? []).find((x) => x && x.field === field)
     if (!f || f.hidden) throw fail(403, `“${field}” is not part of this form.`)
-    rule = { editable: true, roles: form.roles, chosen: [field], tableId: found.block.tableId, connectionId: found.block.connectionId }
+    rule = { editable: true, roles: form.roles, chosen: [field], legacyLocked: new Set(), tableId: found.block.tableId, connectionId: found.block.connectionId }
   }
   const inGrid = found.block.type !== 'form' && !body.sourceId ? editRuleFor(found.block, body, 'grid') : undefined   // a cell may allow fields the popup does not
-  const cell = inGrid?.editable && listAllows(inGrid.roles, who) && allowedField(inGrid, field)
+  const cell = inGrid?.editable && listAllows(inGrid.roles, who) && allowedField(inGrid, { name: field, uidt: 'Links' })
   if (who.role !== 'editor' && !cell && !(found.block.type !== 'form' && buttonAsks(found, body, field, who))) {
     if (!rule.editable || !listAllows(rule.roles, who)) throw fail(403, 'You are not allowed to edit here.')
-    if (!(Array.isArray(rule.chosen) ? rule.chosen.includes(field) : !rule.legacyLocked.has(field))) throw fail(403, `“${field}” cannot be edited here.`)
+    if (!allowedField(rule, { name: field, uidt: 'Links' })) throw fail(403, `“${field}” cannot be edited here.`)
   }
   if (!rule.tableId) throw fail(400, 'That table has not been chosen yet.')
   const conn = store.saving(rule.connectionId)
   if (!conn) throw fail(503, 'That database connection no longer exists.')
   if (conn.type !== 'nocodb') throw fail(400, 'Link fields only exist on NocoDB connections.')
-  const col = (await tableColumns(conn, rule.tableId)).find((c) => c.name === field)
+  const from = store.resolve('database', rule.connectionId) // (only a read: what is picked is saved through NocoDB)
+  const col = (await tableColumns(from, rule.tableId)).find((c) => c.name === field) ?? (from.noco && (await tableColumns(conn, rule.tableId)).find((c) => c.name === field)) // (a field made just now is not in the list of names yet)
   if (!col || !isLink(col) || !col.linkTo) throw fail(400, `“${field}” is not a link field.`)
-  const cols = await tableColumns(conn, col.linkTo)
+  const cols = await tableColumns(from, col.linkTo)
   const pk = cols.find((c) => c.pk)?.name ?? 'Id'
   const display = cols.find((c) => c.pv)?.name ?? cols.find((c) => !c.pk && TEXTY.includes(c.uidt))?.name ?? pk
   const needle = String(q.get('q') ?? '').trim().slice(0, 100)
-  const where = needle ? `&where=${encodeURIComponent(`(${display},like,${needle.replace(/[(),~%]/g, ' ')})`)}` : ''
-  const r = await nc(conn, `/api/v2/tables/${encodeURIComponent(col.linkTo)}/records?limit=50&fields=${encodeURIComponent(`${pk},${display}`)}&sort=-${encodeURIComponent(pk)}${where}`)
+  const ask = new URLSearchParams({ limit: '50', fields: `${pk},${display}`, sort: `-${pk}`, ...(needle ? { where: `(${display},like,${needle.replace(/[(),~%]/g, ' ')})` } : {}) })
+  const r = await readList(from, `api/v2/tables/${encodeURIComponent(col.linkTo)}/records`, ask)
   const options = (r.list ?? []).map((row) => ({ key: String(row[pk]), title: String(row[display] ?? row[pk] ?? '') }))
   return { options, more: !!r.pageInfo && r.pageInfo.isLastPage === false, display }
 }
@@ -1609,7 +1831,7 @@ async function buttonTarget(who, body, kind) {
   // wins over the layout's copy, as on the page (RecordView resolveRecord).
   const view = holder.recordViewId ? layout?.popupViews?.find((v) => v.id === holder.recordViewId) : undefined
   const btn = [...(holder.actions ?? []), ...(view?.actions ?? [])].find((a) => a && a.id === String(buttonId) && a.kind === kind)
-  if (!btn) throw fail(404, 'That button was not found (it may have been changed or removed).')
+  if (!btn) throw buttonGone(who)
   if (who.role !== 'editor' && !listAllows(btn.roles, who)) throw fail(403, 'You are not allowed to use this button.')
   const sets = kind === 'update' || kind === 'copy' ? (Array.isArray(btn.set) ? btn.set : []).filter((s) => s && typeof s.field === 'string' && s.field) : []
   if (kind === 'update' && !sets.length && !askedFields(btn).length) throw fail(400, 'This button does not change any field yet.')
@@ -1654,7 +1876,7 @@ async function runCopy(who, body) {
     const col = cols.find((c) => c.name === s.field)
     if (!col) throw fail(400, `The button sets “${s.field}”, which is not in the table any more.`)
     if (col.pk || !EDITABLE_UIDT.has(col.uidt)) throw fail(400, `“${s.field}” cannot be set by a button.`)
-    values[s.field] = coerce(col, relativeValue(col, typeof s.value === 'string' ? s.value.trim() : s.value ?? ''))
+    values[s.field] = buttonValue(col, typeof s.value === 'string' ? s.value.trim() : s.value ?? '', btn.label)
   }
   let row
   if (conn.type === 'postgres') row = await pgdb.insertRecord(conn, tableId, values)
@@ -1669,7 +1891,9 @@ async function runCopy(who, body) {
   return { row }
 }
 
-const recordGone = (e) => { throw /^NocoDB (404|400)\b/.test(e.message) ? fail(404, 'That record no longer exists.') : e }
+/** What NocoDB said no to while saving, in plain words. Any other error stays as it is. */
+const plain = (e) => { const p = e?.noco && !TABLE_GONE.test(e.message) /* (tableGone says that) */ && plainRefusal(e.noco.status, e.noco.said); return p ? fail(p.status, p.message) : e }
+const recordGone = (e) => { throw /^NocoDB (404|400|422)\b/.test(e.message) ? fail(404, 'That record no longer exists.') : e }
 
 /**
  * A button that changes the record itself ("Mark as paid"): no workflow, just fixed values written to fields.
@@ -1687,7 +1911,7 @@ async function runRecordAction(who, body) {
     if (col.pk || !(EDITABLE_UIDT.has(col.uidt) || isLink(col))) throw fail(400, `“${s.field}” cannot be changed by a button.`)
     let v = s.value
     if (typeof v === 'string') v = v.trim()
-    put(col, relativeValue(col, v ?? ''))
+    if (isLink(col)) put(col, v ?? ''); else clean[col.name] = buttonValue(col, v ?? '', btn.label)
   }
   // Several questions: only the fields the button asks about, each answer checked against the button's own rules (once the record
   // has been read, below) and written together with the button's fixed values.
@@ -1726,15 +1950,14 @@ async function runRecordAction(who, body) {
     if (typeof v === 'object' && v !== null && !isLink(col)) throw fail(400, 'Type a value.')
     put(col, v ?? '')
   }
-  let before, after
+  let before, after, sure = true
+  const linked = {}
   if (conn.type === 'postgres') ({ before, after } = await pgdb.updateRecord(conn, tableId, keyCol, key, clean, check))
   else await oneAtATime(`${conn.id}|${tableId}|${key}`, async () => {
     const rec = `/api/v2/tables/${encodeURIComponent(tableId)}/records`
     before = await nc(conn, `${rec}/${encodeURIComponent(String(key))}`).catch(recordGone)
     check(before)
-    if (Object.keys(clean).length) await nc(conn, rec, { method: 'PATCH', body: JSON.stringify({ [keyCol]: key, ...clean }) })
-    for (const [f, target] of Object.entries(links)) await setLink(conn, tableId, cols.find((c) => c.name === f), key, target)
-    after = await nc(conn, `${rec}/${encodeURIComponent(String(key))}`)
+    ;({ after, sure } = await putRecord(conn, tableId, cols, keyCol, key, { before, clean, links, linked }))
   })
   const diff = {}
   for (const f of [...Object.keys(clean), ...Object.keys(links)]) {
@@ -1743,8 +1966,8 @@ async function runRecordAction(who, body) {
   }
   if (Object.keys(diff).length) live.bump(conn.id, tableId)
   if (Object.keys(diff).length) audit({ kind: 'record', action: 'edit', via: 'button', button: btn.label, who: whoName(who), role: who.role, app: found.app, block: block.title, connection: conn.name, connectionId: conn.id, table: tableId, key, changes: diff })
-  const undo = Object.keys(links).length || btn.webhook ? undefined // the button's workflow has the record by then
-    : canUndo(who, { connId: conn.id, table: tableId, keyCol, key, app: found.app, block: block.title, sent: clean, before, after, again: async (w, fields) => { const t = await buttonTarget(w, body, 'update'); return t.conn.id === conn.id && t.tableId === tableId && fields.every((f) => askedFields(t.btn).includes(f) || t.sets.some((s) => s.field === f)) } })
+  const undo = btn.webhook || !sure ? undefined // the button's workflow has the record by then
+    : canUndo(who, { linked, connId: conn.id, table: tableId, keyCol, key, app: found.app, block: block.title, sent: clean, before, after, again: async (w, fields) => { const t = await buttonTarget(w, body, 'update'); return t.conn.id === conn.id && t.tableId === tableId && fields.every((f) => askedFields(t.btn).includes(f) || t.sets.some((s) => s.field === f)) } })
   return { row: after, changed: Object.keys(diff).length > 0, ...(undo ? { undo } : {}) }
 }
 
@@ -1975,6 +2198,14 @@ async function testNocoHistory(id) {
   return r.ok ? { ok: true, message: 'Works: NocoDB answered with record history.' } : { ok: false, message: r.message }
 }
 
+/** Is the first value later than the second? Only for two dates, two date-times or two times that can be compared. */
+function startsAfter(a, from, b, to) {
+  if (!a || !b || a.uidt !== b.uidt || !['Date', 'DateTime', 'Time'].includes(a.uidt) || !from || !to) return false
+  if (a.uidt !== 'DateTime') return String(to) < String(from) // (2026-11-09 and 13:00:00 sort as they are)
+  const zoned = (v) => /(Z|[+-]\d{2}:?\d{2})$/.test(String(v))
+  return zoned(from) === zoned(to) && Date.parse(to) < Date.parse(from)
+}
+
 /**
  * Add one record from a form block. The form decides everything: which table, which fields people may fill in, which are
  * required, which are fixed (hidden fields always get their set value), and who may use it. Nothing the page sends can widen that.
@@ -2002,11 +2233,14 @@ async function createRecord(who, body) {
     const f = fields.get(k)
     if (!f || f.hidden) throw fail(403, `“${k}” is not part of this form.`)
   }
-  const clean = {}, links = {}
+  const clean = {}, links = {}, used = []
   for (const f of fields.values()) {
     const col = cols.find((c) => c.name === f.field)
-    if (!col) throw fail(400, `The form uses “${f.field}”, which is not in the table any more.`)
-    if (col.pk || !changeable(col)) throw fail(400, `“${f.field}” cannot be filled in from a form.`)
+    if (!col || !canChange(col)) { // a field that cannot work here is left out, unless the form cannot do without it (form-core.ts skippedFields says so beforehand)
+      const given = values[f.field], left = given === undefined || given === null || given === ''
+      if (f.required || (f.hidden && String(f.default ?? '').trim()) || !left) throw fail(400, col ? `“${f.label || f.field}” cannot be filled in from a form.${f.required || f.hidden ? ' An admin can take it out of the form.' : ''}` : `The form uses “${f.field}”, which is not in the table any more.${f.required || f.hidden ? ' An admin can take it out of the form.' : ''}`)
+      continue
+    }
     let v = f.hidden ? relativeValue(col, f.default) : values[f.field]
     if (typeof v === 'string') { v = v.trim(); if (!f.hidden) v = relativeValue(col, v) }
     const empty = v === undefined || v === null || v === ''
@@ -2023,27 +2257,39 @@ async function createRecord(who, body) {
     if (col.uidt === 'Attachment') {
       if (conn.type === 'postgres') throw fail(400, 'Pictures and files can only be added on NocoDB connections.')
       if (!v || typeof v !== 'object' || v.upload === undefined) throw fail(400, `“${f.label || f.field}”: pictures are added by uploading them.`)
-      clean[f.field] = takeUpload(v.upload, table, f.field)
+      clean[f.field] = takeUpload(v.upload, table, f.field); used.push(uploads.get(v.upload))
     } else if (isLink(col)) {
       if (conn.type === 'postgres') throw fail(400, 'Link fields can only be set on NocoDB connections.')
       links[f.field] = coerce(col, v)
     } else clean[f.field] = coerce(col, v)
   }
 
+  for (const f of fields.values()) {
+    if (!f.notBefore || !startsAfter(cols.find((c) => c.name === f.notBefore), clean[f.notBefore], cols.find((c) => c.name === f.field), clean[f.field])) continue
+    const name = f.label || f.field, from = fields.get(f.notBefore)?.label || f.notBefore
+    // (two times of day with no date: the page has asked whether it ends the next day)
+    if (cols.find((c) => c.name === f.field).uidt !== 'Time') throw fail(400, `“${name}” must not be before “${from}”.`)
+    if (!(Array.isArray(body.nextDay) && body.nextDay.includes(f.field))) throw fail(400, `“${name}” is before “${from}”. If it ends the next day, say so when you save.`)
+  }
+
   const keyCol = cols.filter((c) => c.pk).length === 1 ? cols.find((c) => c.pk).name : 'Id'
   let row
+  const notes = []
   if (conn.type === 'postgres') row = await pgdb.insertRecord(conn, table, clean)
   else {
     const rec = `/api/v2/tables/${encodeURIComponent(table)}/records`
-    const made = await nc(conn, rec, { method: 'POST', body: JSON.stringify(clean) })
+    for (const u of used) if (u.record !== undefined) throw fail(409, 'Those files have been added to a record already. Choose them again to add them here too.')
+    for (const u of used) u.record = 'a new record'
+    const made = await nc(conn, rec, { method: 'POST', body: JSON.stringify(clean) }).catch((e) => { for (const u of used) u.record = undefined; throw e })
     const key = made?.[keyCol]
-    if (key !== undefined && key !== null) for (const [f, target] of Object.entries(links)) await setLink(conn, table, cols.find((c) => c.name === f), key, target)
+    // (the record is there now: a link that is refused is told, but is no reason to say that nothing was added)
+    if (key !== undefined && key !== null) for (const [f, target] of Object.entries(links)) await setLink(conn, table, cols.find((c) => c.name === f), key, target).catch((e) => { notes.push(`“${fields.get(f)?.label || f}” could not be linked: ${plain(e).message}`); delete links[f] })
     row = key !== undefined && key !== null ? await nc(conn, `${rec}/${encodeURIComponent(String(key))}`).catch(() => made) : made
   }
   const created = Object.fromEntries([...Object.entries(clean), ...Object.entries(links)].map(([f, v]) => [f, brief(v)]))
   audit({ kind: 'record', who: whoName(who), role: who.role, app: found.app, block: block.title, connection: conn.name, connectionId: conn.id, table, action: 'create', key: row?.[keyCol] ?? null, created })
   live.bump(conn.id, table)
-  return { row }
+  return { row, ...(notes.length ? { notes } : {}) }
 }
 
 // ---------- available times ----------
@@ -2053,13 +2299,14 @@ async function wholeTable(conn, table, fields) {
   const out = []
   for (;;) {
     const q = new URLSearchParams({ limit: '1000', offset: String(out.length), fields: fields.join(',') }), path = `api/v2/tables/${encodeURIComponent(table)}/records`
-    const page = conn.type === 'postgres' ? await withNames(conn, (c) => pgdb.handleApi(c, path, q)) : await nc(conn, `/${path}?${q}`)
+    const page = await readList(conn, path, q)
     const list = page?.list ?? []
     out.push(...list)
     if (!list.length || (page?.pageInfo?.isLastPage ?? list.length < 1000)) return out
     if (out.length >= TIMES_ROWS) throw fail(400, 'The table of blocked times is too big for this element.')
   }
 }
+const STEP_WAIT = 10000   // how long a workflow gets to answer
 /** Tells the workflow that keeps the website's own copy of the times. What was saved stays saved whatever it answers. */
 async function rebuildTimes(who, cfg, block, days) {
   if (!String(cfg.webhook ?? '').trim()) return undefined
@@ -2070,7 +2317,7 @@ async function rebuildTimes(who, cfg, block, days) {
     if (!conn) throw new Error('there is no n8n connection')
     if (!/^\/webhook(-test)?\//.test(sub)) throw new Error('its address is not an n8n webhook')
     const r = await fetch(conn.url + sub, {
-      method: 'POST', signal: AbortSignal.timeout(20000),
+      method: 'POST', signal: AbortSignal.timeout(STEP_WAIT),
       headers: { 'content-type': 'application/json', ...(conn.headerName && conn.secret ? { [conn.headerName]: conn.secret } : {}) },
       body: JSON.stringify({ source: 'nocodb-app-builder', block: { id: block.id, title: block.title, type: block.type }, tableId: cfg.blocked.tableId, days, triggeredAt: nowIso() }),
     })
@@ -2079,8 +2326,16 @@ async function rebuildTimes(who, cfg, block, days) {
     if (!r.ok) throw new Error(`it answered ${r.status}`)
     return { ok: true }
   } catch (e) {
-    return { ok: false, message: e.name === 'TimeoutError' ? 'it did not answer in time' : e instanceof TypeError ? 'it could not be reached' : e.message }
-  } finally { audit({ kind: 'n8n', who: whoName(who), role: who.role, connection: conn?.name, method: 'POST', path: sub, status }) }
+    return { ok: false, message: e.name === 'TimeoutError' ? `it did not answer within ${STEP_WAIT / 1000} seconds (it may still be running)` : e instanceof TypeError ? 'it could not be reached' : e.message }
+  } finally { audit({ kind: 'n8n', who: whoName(who), role: who.role, connection: conn?.name, method: 'POST', path: sub, status, note: `after a change of times in ${block.title || 'the times'}` }) }
+}
+// A save does not wait for that workflow: it answers with a ticket, and the page asks with it how the workflow went.
+const websites = new Map() // ticket -> { who, blockId, done }
+function laterWebsite(who, blockId, done) {
+  const ticket = randomBytes(18).toString('base64url')
+  websites.set(ticket, { who: whoName(who), blockId, done })
+  setTimeout(() => websites.delete(ticket), 120000).unref()
+  return { ticket }
 }
 /**
  * POST /api/times: blocks and opens times on some days. The element's saved settings decide the tables and the fields; the page
@@ -2095,7 +2350,20 @@ async function saveTimes(who, body) {
   if (who.role !== 'editor' && !listAllows(cfg.roles, who)) throw fail(403, 'You are not allowed to change the times.')
   if (!w.tableId || !w.dayField || !w.timeField || !b.tableId || !b.dateField || !b.timeField) throw fail(400, 'This element is not set up yet.')
   const days = body.days
-  if (body.rebuild === true && days === undefined) return { saved: 0, website: await rebuildTimes(who, cfg, block, []) }
+  if (body.ticket !== undefined) {
+    const t = websites.get(String(body.ticket))
+    if (!t || t.who !== whoName(who) || t.blockId !== block.id) throw fail(404, 'It is not known any more how that went.')
+    return { saved: 0, website: await t.done }
+  }
+  if (body.rebuild === true && days === undefined) {
+    // "Try again" after the workflow failed: nothing is saved, and what it is told about those days is read from the table as it is now
+    const dates = Array.isArray(body.dates) ? [...new Set(body.dates)].filter((d) => typeof d === 'string' && dayOf(d) === d).slice(0, 100) : [], conn = dates.length ? store.saving(b.connectionId) : undefined
+    const pk = conn && (await tableColumns(conn, b.tableId)).find((c) => c.pk)?.name
+    return { saved: 0, website: await oneAtATime(`website|${conn?.id}|${b.tableId}`, async () => {
+    const now = pk ? blockedOf(await wholeTable(conn, b.tableId, [pk, b.dateField, b.timeField, ...(b.reasonField ? [b.reasonField] : [])]), b, pk).days : new Map()
+    return rebuildTimes(who, cfg, block, dates.map((date) => ({ date, blocked: now.get(date)?.times ?? [] })))
+    }) }
+  }
   if (!Array.isArray(days) || !days.length || days.length > 100) throw fail(400, 'Save between 1 and 100 days at a time.')
   const texts = (v) => Array.isArray(v) && v.length <= 300 && v.every((t) => typeof t === 'string' && t.length <= 60)
   const from = new Date(Date.now() - 36 * 3600000).toISOString().slice(0, 10), to = new Date(Date.now() + 800 * 86400000).toISOString().slice(0, 10)
@@ -2106,7 +2374,7 @@ async function saveTimes(who, body) {
   })
   if (new Set(changes.map((c) => c.day)).size !== changes.length) throw fail(400, 'Each day can be sent once.')
 
-  const conn = store.saving(b.connectionId), weekConn = store.saving(w.connectionId)
+  const conn = store.saving(b.connectionId), weekConn = store.resolve('database', w.connectionId) // (the weekly table is only read)
   if (!conn || !weekConn) throw fail(503, 'That database connection no longer exists.')
   if (!conn.writable) throw fail(403, 'Editing is switched off for this database connection. An admin can allow it in Settings.')
   const cols = await tableColumns(conn, b.tableId), pks = cols.filter((c) => c.pk), col = (f) => cols.find((c) => c.name === f)
@@ -2163,7 +2431,9 @@ async function saveTimes(who, body) {
     } catch (e) { failed = e }
     if (!wrote.size && failed) throw failed
     live.bump(conn.id, b.tableId)
-    const website = await rebuildTimes(who, cfg, block, changes.filter((c) => wrote.has(c.day)).map((c) => ({ date: c.day, blocked: c.times })))
+    // (one after the other, so the website never ends with older times than the table; the save itself does not wait for it)
+    const told = oneAtATime(`website|${conn.id}|${b.tableId}`, () => rebuildTimes(who, cfg, block, changes.filter((c) => wrote.has(c.day)).map((c) => ({ date: c.day, blocked: c.times }))))
+    const website = body.later !== true ? await told : String(cfg.webhook ?? '').trim() ? laterWebsite(who, block.id, told) : undefined
     if (failed) { log({ action: 'edit', key: null, changes: {}, note: 'only some days were saved' }); throw fail(502, `Only some of the days were saved (${[...wrote].join(', ')}). Look at the calendar and save the rest again. ${failed.message}`) }
     return { saved: changes.length, ...(website ? { website } : {}) }
   })
@@ -2186,14 +2456,36 @@ function outsideHeaders(r) {
   else out['content-security-policy'] = "sandbox; default-src 'none'; img-src 'self' data:; media-src 'self'; style-src 'unsafe-inline'"
   return out
 }
-async function forward(res, target, init) {
+/** Hands a body on as it comes in. When either side breaks off, the other is let go too. */
+const passOn = (r, res, ...between) => pipeline(Readable.fromWeb(r.body), ...between, res, (e) => {
+  if (e && e.code !== 'ERR_STREAM_PREMATURE_CLOSE') log('error', 'an answer broke off half-way', { error: String(e.cause?.message ?? e.message) })
+})
+/** For pictures only (never documents: see outsideHeaders): what the device has already is not sent again. */
+const PICTURE = /\.(png|jpe?g|gif|webp|avif|heic)$/i
+const unchanged = (req, path) => {
+  const has = PICTURE.test(path) ? ['if-none-match', 'if-modified-since'].filter((h) => req.headers[h]).map((h) => [h, req.headers[h]]) : []
+  return has.length ? { ...Object.fromEntries(has), 'cache-control': 'max-age=0' } : {} // (or fetch says "no-cache" by itself, and all of it is sent again)
+}
+/** How many seconds a device may keep a picture: a signed link until it runs out, a plain one for an hour. */
+const keepFor = (path) => { const ends = /^dltemp\/[^/]+\/(\d{13})\//.exec(path)?.[1]; return ends ? Math.max(0, Math.min(86400, Math.floor((ends - Date.now()) / 1000))) : 3600 }
+/** `keep`: seconds a picture may stay on the device. `gone`: other words for a 404 (see tableGone), or undefined to hand it on. `squeeze`: JSON may be compressed on its way (not for n8n, which can send an answer word by word). */
+async function forward(res, target, init, squeeze, keep = 0, gone) {
   let r
   try { r = await fetch(target, { ...init, redirect: 'manual' }) } catch (e) { return json(res, 502, { error: `Upstream unreachable: ${e.message}` }) }
+  if (gone && r.status === 404) {
+    const words = gone(await r.clone().text().catch(() => ''))
+    if (words) { r.body?.cancel().catch(() => {}); return json(res, 404, { error: words, code: 'no-table' }) }
+  }
   const out = outsideHeaders(r)
+  if (r.status === 304) delete out['content-type'] // (the device keeps the type it was told with the picture itself)
+  // NocoDB says "ask again each time", but what is behind such an address never changes
+  if (keep && (r.status === 200 || r.status === 304) && /^(?!.*max-age=[1-9])/.test(out['cache-control'] ?? '')) out['cache-control'] = `private, max-age=${keep}`
+  if (r.headers.get('content-encoding')) delete out['content-length'] // it has been unpacked here: that was the packed size
   if (res.getHeader('cache-control') === 'no-store') for (const h of ['cache-control', 'etag', 'last-modified']) delete out[h] // a sensitive page's data is kept nowhere
+  const gz = squeeze && (r.body || init.method === 'HEAD') && squeezed(res, out)
   res.writeHead(r.status, out)
   if (!r.body) return res.end()
-  Readable.fromWeb(r.body).pipe(res)
+  passOn(r, res, ...(gz ? [gz] : []))
 }
 
 // ---------- portal pages (your own HTML in a sandbox; calls to n8n go through here) ----------
@@ -2207,6 +2499,15 @@ async function portalLayout(who, appId, draft) {
   if (!a) return null
   if (who.role === 'editor') return draft && a.draft ? a.draft : a.layout
   return seenBy(who, [a])[0]?.layout ?? null
+}
+
+/** Which button sent this to a workflow, and for which element, for the activity log (as the page says it). */
+function pressedOf(body) {
+  if (!body?.length || body.length > 1e6) return {}
+  try {
+    const j = JSON.parse(body.toString()), text = (v) => (typeof v === 'string' && v ? v.slice(0, 80) : undefined)
+    return { button: text(j?.button?.label), block: text(j?.block?.title) }
+  } catch { return {} }
 }
 
 const credentialHeaders = (conn) => (conn.headerName && conn.secret ? { [conn.headerName]: conn.secret } : {})
@@ -2297,7 +2598,7 @@ async function portalCall(req, res, who, url, { draft, appId, pageId, mode, rest
   delete out['content-length'] // the body is streamed
   res.writeHead(r.status, out)
   if (!r.body) return res.end()
-  Readable.fromWeb(r.body).pipe(res)
+  passOn(r, res)
 }
 
 // ---------- static ----------
@@ -2881,6 +3182,7 @@ const server = createServer(async (req, res) => {
         if (!who.visit) return json(res, 403, VISIT_OVER, { 'x-visit-over': '1' })
         res.setHeader('cache-control', 'no-store')
       }
+      who.draft = { 0: false, 1: true }[req.headers['x-app-draft']]
 
       // ---- the screen lock ----
       if (p === '/api/activity' && req.method === 'POST') { sessions.touch(who.sid); return json(res, 200, { ok: true, lockMinutes: lockMinutesOf(who) }) }
@@ -2910,7 +3212,7 @@ const server = createServer(async (req, res) => {
 
       // Names and base IDs of the connections (no addresses or secrets), for the builder's pickers.
       if (p === '/api/config') {
-        return json(res, 200, { connections: store.publicList().map((c) => ({ id: c.id, type: c.type, name: c.name, baseId: c.baseId, ...(c.bases && c.bases.length > 1 ? { bases: c.bases } : {}), isDefault: c.isDefault, writable: c.writable })) })
+        return json(res, 200, { connections: store.publicList().map((c) => ({ id: c.id, type: c.type, name: c.name, baseId: c.baseId, ...(c.bases && c.bases.length > 1 ? { bases: c.bases } : {}), isDefault: c.isDefault, writable: c.writable, ...(c.was.length ? { was: c.was } : {}) })) })
       }
 
       // ---- users (Settings): editors only ----
@@ -3039,14 +3341,14 @@ const server = createServer(async (req, res) => {
         if (ht && req.method === 'POST') return json(res, 200, await testNocoHistory(ht[1]))
         const di = p.match(/^\/api\/connections\/([\w-]+)\/direct(\/check)?$/)
         if (di) { // read a NocoDB connection's data straight from Postgres
-          const [, id, check] = di, noco = store.real('database', id)
+          const [, asked, check] = di, noco = store.real('database', asked), id = noco?.id
           if (noco?.type !== 'nocodb') return json(res, 404, { error: 'That NocoDB connection no longer exists.' })
           const known = () => names.get(id)
           const state = async (report) => {
             const d = store.direct(id), k = known()
             if (d.on) await repairDirect(id)
             const inUse = !!store.resolve('database', id)?.noco && !shutOut.has(id)
-            return { ...d, inUse, at: (k ?? known())?.at ?? null, report: report ?? k?.report ?? null }
+            return { ...d, inUse, at: (k ?? known())?.at ?? null, report: report ?? k?.report ?? null, reads: reads.report(id) }
           }
           if (!check && req.method === 'GET') return json(res, 200, await state())
           const b = await readJson(req)
@@ -3060,14 +3362,23 @@ const server = createServer(async (req, res) => {
             const d = store.direct(id); let report
             if (b.on) {
               if (d.on && d.pg !== b.pg) return json(res, 409, { error: 'This connection is already read from another Postgres connection. Switch that off first.' })
-              report = await checkDirect(id, String(b.pg ?? ''), true)
-              if (report.lost.length) return json(res, 409, { error: `Not switched: your apps use tables that were not found in Postgres (${report.lost.slice(0, 5).join(', ')}${report.lost.length > 5 ? ` and ${report.lost.length - 5} more` : ''}).`, report })
+              const last = known() // (`checked`: the check the person has just seen the result of. It takes a while with many tables, so it is not made twice)
+              report = b.checked && last?.pg === b.pg && last.report?.checked === b.checked && b.checked > Date.now() - 10 * 60000 && store.real('database', b.pg)?.type === 'postgres' ? last.report : await checkDirect(id, String(b.pg ?? ''), true)
+              if (report.wrong) return json(res, 409, { error: `Not switched on. ${report.wrong}`, report })
             }
             store.setDirect(id, { pg: b.on ? String(b.pg) : d.pg, on: b.on }); forgetTables()
             audit({ kind: 'connection', action: b.on ? 'read straight from Postgres' : 'read through NocoDB again', who: whoName(who), role, target: id, detail: { name: noco.name } })
             return json(res, 200, await state(report))
           }
           return json(res, 405, { error: 'Not allowed' })
+        }
+        if (p === '/api/connections/old') { // ids that saved apps brought from another server, and what is used for them here
+          if (req.method === 'GET') return json(res, 200, store.unknownIds(idsUsed(await allApps(true))))
+          if (req.method !== 'PUT') return json(res, 405, { error: 'Not allowed' })
+          const b = await readJson(req), from = String(b.id ?? ''), to = String(b.to ?? '')
+          store.setAlias(from, to); forgetTables()
+          audit({ kind: 'connection', action: to ? 'use for an old connection' : 'stop using for an old connection', who: whoName(who), role, target: from, detail: to ? { name: store.publicList().find((c) => c.id === to)?.name } : {} })
+          return json(res, 200, { ok: true })
         }
         const m = p.match(/^\/api\/connections\/([\w-]+)(\/default)?$/)
         if (m) {
@@ -3076,11 +3387,11 @@ const server = createServer(async (req, res) => {
           if (isDefault && req.method === 'POST') { store.setDefault(id); layoutTableIds.clear(); dropAppsCache(); audit({ kind: 'connection', action: 'make default', who: whoName(who), role, target: id, detail: { name: nameOf() } }); return json(res, 200, { ok: true }) }
           if (!isDefault && req.method === 'PUT') {
             const b = await readJson(req)
-            store.update(id, b); layoutTableIds.clear(); pgdb.dropPools(id); dropAppsCache()
+            store.update(id, b); pgdb.dropPools(id); forgetTables()
             audit({ kind: 'connection', action: 'change connection', who: whoName(who), role, target: id, detail: { name: nameOf(), writable: b.writable, credentialsChanged: Object.keys(b).some((k) => /secret|token|pass/i.test(k) && b[k]) || undefined } })
             return json(res, 200, { ok: true })
           }
-          if (!isDefault && req.method === 'DELETE') { const name = nameOf(); store.remove(id); layoutTableIds.clear(); pgdb.dropPools(id); dropAppsCache(); audit({ kind: 'connection', action: 'remove connection', who: whoName(who), role, target: id, detail: { name } }); return json(res, 200, { ok: true }) }
+          if (!isDefault && req.method === 'DELETE') { const name = nameOf(); store.remove(id); reads.forget(id); pgdb.dropPools(id); forgetTables(); audit({ kind: 'connection', action: 'remove connection', who: whoName(who), role, target: id, detail: { name } }); return json(res, 200, { ok: true }) }
         }
         return json(res, 404, { error: 'Not found' })
       }
@@ -3108,16 +3419,16 @@ const server = createServer(async (req, res) => {
           throw e
         }
       }
-      if (p === '/api/related/action' && req.method === 'POST') return json(res, 200, await runListAction(who, await readJson(req)))
-      if (p === '/api/times' && req.method === 'POST') return json(res, 200, await saveTimes(who, await readJson(req)))
-      if (p === '/api/records/undo' && req.method === 'POST') return json(res, 200, await undoRecord(who, await readJson(req)))
+      if (p === '/api/related/action' && req.method === 'POST') return json(res, 200, await runListAction(who, await readJson(req)).catch((e) => { throw plain(e) }))
+      if (p === '/api/times' && req.method === 'POST') return json(res, 200, await saveTimes(who, await readJson(req)).catch((e) => { throw plain(e) }))
+      if (p === '/api/records/undo' && req.method === 'POST') return json(res, 200, await undoRecord(who, await readJson(req)).catch((e) => { throw plain(e) }))
       const press = { '/api/records/action': runRecordAction, '/api/records/duplicate': runDuplicate, '/api/records/duplicate/plan': duplicatePlan, '/api/records/copy': runCopy }[p]
       if (press && req.method === 'POST') {
         const body = await readJson(req)
         try { return json(res, 200, await press(who, body)) }
         catch (e) {
           if (e.status === 403) audit({ kind: 'denied', action: 'button', who: whoName(who), role, app: (await findBlock(who, Number(body?.appId), String(body?.blockId)).catch(() => undefined))?.app, detail: { block: body?.blockId, button: body?.buttonId }, error: e.message })
-          throw e
+          throw plain(e)
         }
       }
       if (p === '/api/records' && (req.method === 'PATCH' || req.method === 'POST')) {
@@ -3126,7 +3437,7 @@ const server = createServer(async (req, res) => {
         catch (e) {
           // A refused attempt is worth a line too: someone tried something they are not allowed to do.
           if (e.status === 403) audit({ kind: 'denied', action, who: whoName(who), role, app: (await findBlock(who, Number(body?.appId), String(body?.blockId)).catch(() => undefined))?.app, detail: { block: body?.blockId, fields: Object.keys(body?.changes ?? body?.values ?? {}).slice(0, 20) }, error: e.message })
-          throw e
+          throw plain(e)
         }
       }
 
@@ -3161,10 +3472,16 @@ const server = createServer(async (req, res) => {
       if (p.startsWith('/nocodb/')) {
         if (req.method !== 'GET' && req.method !== 'HEAD') return json(res, 405, { error: 'Read-only' })
         const m = p.match(/^\/nocodb\/(?:@([\w-]+)\/)?(.*)$/)
+        // a page whose picture links have run out, or that never had them, asks for new ones: NocoDB answers that itself (same access rules)
+        const links = url.searchParams.get('pictures') === 'fresh'
+        if (links) url.searchParams.delete('pictures') // (anything else is handed on letter for letter)
+        const file = /^(download|dltemp)\//.test(m[2])
+        let keep = file && PICTURE.test(m[2]) // may the device keep this picture for a while? (never a document)
         let conn = store.resolve('database', m[1])
-        if (conn?.noco && (linkPath(m[2]).links || /^(download|dltemp)\//.test(m[2]))) conn = conn.noco // linked records and pictures are still NocoDB's to give
+        if (conn?.noco && file) conn = conn.noco // pictures are still NocoDB's to give
         if (!conn) return json(res, 503, { error: m[1] ? 'That database connection no longer exists.' : 'No database connection yet. An editor can add one in Settings.' })
         const apps = who.role === 'editor' ? [] : await allApps()
+        let search = url.searchParams // (what is asked: less than that below, for some)
         if (who.role !== 'editor' && heldToPages(who, apps)) {
           // Supervisors and floor staff may only read the tables used on pages they can see (plus picture downloads).
           const mt = m[2].match(/^api\/v2\/(?:meta\/)?tables\/([^/?]+)/)
@@ -3178,35 +3495,37 @@ const server = createServer(async (req, res) => {
             // and the table they are in may not be readable here, so that part of a question is left out. ([nested][Customer] is read the same way.)
             for (const k of [...url.searchParams.keys()]) if (/^[\s[\]]*nested/i.test(k)) url.searchParams.delete(k)
             if (lp.bad || (lp.mentionsLinks && !lp.links)) return json(res, 403, { error: 'Not allowed.' })
-            if (lp.links && conn.type !== 'postgres') {
+            if (lp.links && (conn.noco || conn.type !== 'postgres')) {
               if (!readable.has(`${conn.id}|${lp.links.table}`)) return json(res, 403, { error: 'You do not have access to that data.' })
-              const col = (await columnsFor(conn, lp.links.table)).find((c) => c.id === lp.links.col)
+              if (conn.noco) await upToDate(conn).catch((e) => { viaNoco(conn, e); conn = conn.noco; passed(res, who, e) }) // (who may read what is judged by the fields as they are now)
+              const find = async (c) => (await columnsFor(c, lp.links.table)).find((x) => x.id === lp.links.col), col = await find(conn) ?? (conn.noco && await find(conn.noco))
               if (!col?.linkTo) return json(res, 403, { error: 'Not a link field.' })
               if (!readable.has(`${conn.id}|${col.linkTo}`)) {
-                const q = namesOnly(url.search, await columnsFor(conn, col.linkTo))
-                const qs = q.toString()
-                return forward(res, conn.url + '/' + m[2] + (qs ? '?' + qs : ''), { method: req.method, headers: { 'xc-token': conn.secret } })
+                search = namesOnly(url.search, await columnsFor(conn, col.linkTo)) // (whoever answers is asked this and nothing else)
               }
             }
-          } else if (!/^(download|dltemp)\//.test(m[2])) return json(res, 403, { error: 'Not allowed.' })
-          else { // a picture of a table that sensitive parts show is not kept on the device
-            const parts = m[2].split('/').map((x) => { try { return decodeURIComponent(x) } catch { return x } })
-            const open = publishedOnly(apps), named = tablesOf(open.filter((a) => appAsks(a.layout))), free = tablesOf(open.map((a) => ({ ...a, layout: lockLayout(a.layout) })))
-            if (parts.some((t) => named.has(`${conn.id}|${t}`) && !free.has(`${conn.id}|${t}`))) res.setHeader('cache-control', 'no-store')
-          }
+          } else if (!file) return json(res, 403, { error: 'Not allowed.' })
         }
+        if (file) { // a picture of a table that sensitive parts show is not kept on the device, whoever looks at it
+          const parts = m[2].split('/').map((x) => { try { return decodeURIComponent(x) } catch { return x } })
+          const open = publishedOnly(who.role === 'editor' ? await allApps() : apps), named = tablesOf(open.filter((a) => appAsks(a.layout))), free = tablesOf(open.map((a) => ({ ...a, layout: lockLayout(a.layout) })))
+          keep &&= !named.size // (an address does not always say which table it is from: with locked pages about, it is asked for each time)
+          if (parts.some((t) => named.has(`${conn.id}|${t}`) && !free.has(`${conn.id}|${t}`))) res.setHeader('cache-control', 'no-store')
+        }
+        if (links && conn.noco) conn = conn.noco
         if (conn.noco) { // straight from Postgres when that gives exactly NocoDB's answer; anything else NocoDB answers itself, as it always did
           let out
-          try { await upToDate(conn); out = await pgdb.handleApi({ ...conn, sign: signPictures(conn.noco) }, m[2], url.searchParams) } catch (e) {
-            if (e.stale) renewNames(conn, true)
-            viaNoco(conn, e)
-            res.setHeader('x-read-from', 'nocodb')
-            if (who.role === 'editor') res.setHeader('x-read-why', encodeURIComponent(String(e.message).slice(0, 200).toWellFormed())) // (names fields, so for admins only)
+          try { conn = await upToDate(conn); out = await pgdb.handleApi({ ...conn, sign: signPictures(conn.noco) }, m[2], search) } catch (e) {
+            if (e.stale) askAgain(conn, e)
+            viaNoco(conn, e); passed(res, who, e)
             conn = conn.noco
           }
-          if (out) { res.setHeader('x-read-from', 'postgres'); return json(res, 200, out) }
-        } else if (conn.type === 'postgres') return json(res, 200, await pgdb.handleApi(conn, m[2], url.searchParams))
-        return forward(res, conn.url + '/' + m[2] + url.search, { method: req.method, headers: { 'xc-token': conn.secret } })
+          if (out) { reads.postgres(conn.id); res.setHeader('x-read-from', 'postgres'); return json(res, 200, out) }
+        } else if (conn.type === 'postgres') return json(res, 200, await pgdb.handleApi(conn, m[2], search))
+        if (who.role === 'editor' && Date.now() - (metaMemo.get(`${conn.id}|${conn.url}|${m[2]}`)?.at ?? 0) > 1000) metaMemo.delete(`${conn.id}|${conn.url}|${m[2]}`) // (somebody building sees a field added in NocoDB at once)
+        const told = !url.search && /^api\/v2\/meta\/tables\/[\w-]+$/.test(m[2]) && await tableMeta(conn, m[2]).catch(() => undefined) // (when that fails, NocoDB's own words are handed on below)
+        if (told) return json(res, 200, told)
+        return forward(res, conn.url + '/' + m[2] + (search === url.searchParams ? url.search : `?${search}`), { method: req.method, headers: { 'xc-token': conn.secret, ...(file && unchanged(req, m[2])) } }, true, keep ? keepFor(m[2]) : 0, (text) => tableGone(text, who.role, conn))
       }
 
       // n8n: only webhook calls and the health check, nothing else on your n8n. /n8n/@<id>/... picks an instance.
@@ -3221,11 +3540,13 @@ const server = createServer(async (req, res) => {
         if (!hook) return json(res, 403, { error: 'Only n8n webhook URLs can be called' })
         if (who.role !== 'editor' && hookClosed(who, await allApps(), sub)) return json(res, 403, VISIT_OVER)
         const hasBody = !['GET', 'HEAD'].includes(req.method)
-        if (hook) res.on('finish', () => audit({ kind: 'n8n', who: whoName(who), role, connection: conn.name, method: req.method, path: sub, status: res.statusCode }))
+        const body = hasBody ? await readBody(req) : undefined
+        // (also when nobody waited for the answer: the page was closed, say)
+        res.on('close', () => audit({ kind: 'n8n', who: whoName(who), role, connection: conn.name, method: req.method, path: sub, status: res.headersSent ? res.statusCode : 0, ...pressedOf(body) }))
         return forward(res, conn.url + sub + url.search, {
           method: req.method,
           headers: { 'content-type': req.headers['content-type'] || 'application/json', ...headers },
-          body: hasBody ? await readBody(req) : undefined,
+          body,
         })
       }
       return json(res, 404, { error: 'Not found' })
@@ -3234,6 +3555,8 @@ const server = createServer(async (req, res) => {
     if (req.method !== 'GET' && req.method !== 'HEAD') { res.writeHead(405); return res.end() }
     serveStatic(req, res, p)
   } catch (e) {
+    const gone = e.status && tableGone(e.message, identity(req)?.role)
+    if (gone) { if (!res.headersSent) json(res, 404, { error: gone, code: 'no-table' }); else res.end(); return }
     const status = e.status || 500
     if (status >= 500 && !e.status) log('error', 'unhandled', { p, error: e.message, stack: String(e.stack).split('\n').slice(0, 4).join(' | ') })
     if (!res.headersSent) json(res, status, { error: e.status ? e.message : 'Server error', ...(e.status === 409 && e.row ? { row: e.row } : {}), ...(e.status === 409 && e.code === 'moved' ? { code: e.code } : {}) }) // internal details stay in the log

@@ -80,7 +80,7 @@ export const fillTemplate = (tpl: string, row: NcRecord) => tpl.replace(/\{([^{}
 export function titleOf(cfg: Pick<TimelineConfig, 'titleField' | 'titleTemplate'> | undefined, row: NcRecord, columns: ColumnMeta[]): string {
   if (cfg?.titleTemplate?.trim()) { const t = fillTemplate(cfg.titleTemplate, row).trim(); if (t) return t }
   if (cfg?.titleField) { const t = text(row[cfg.titleField]).trim(); if (t) return t }
-  const first = columns.find((c) => !c.pk && TEXTISH.includes(c.uidt)) ?? columns.find((c) => !c.pk)
+  const first = columns.find((c) => !c.pk && TEXTISH.includes(c.uidt)) ?? columns.find((c) => !c.pk && !c.system)
   return (first && text(row[first.title]).trim()) || 'Untitled'
 }
 

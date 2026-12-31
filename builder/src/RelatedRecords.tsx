@@ -6,6 +6,8 @@ import type { ReactNode, SyntheticEvent } from 'react'
 import { createPortal } from 'react-dom'
 import { askConfirm } from './dialogs'
 import { runListAction, updateRelatedRecord } from './api'
+import { notSaved, useSaving } from './saving'
+import { cellId, heldValue, holdCell, shownValue } from './saving-core'
 import { ConnContext, Thumbs, attachments, pictureItems } from './attachments'
 import { cellText, showText } from './data'
 import { CellEditor, EditCtx, QuickSelect, TouchEditor, clickFor, editClickOf, editKind, editTip, isEditableType, isTicked } from './editing'
@@ -96,7 +98,7 @@ export function StackedRecord({ tableId, recordKey, viewId, onClose }: { tableId
   if (touch) {
     return (
       <RelatedEditCtx.Provider value={{}}>
-        <RecordSheet className="stacked" row={state.cols && state.row} cols={state.cols} layout={layout ?? { titleField: state.cols?.find((c) => !c.pk)?.title }} block={block} onClose={onClose}
+        <RecordSheet className="stacked" row={state.cols && state.row} cols={state.cols} layout={layout ?? { titleField: state.cols?.find((c) => !c.pk && !c.system && !['CreatedTime', 'LastModifiedTime'].includes(c.uidt))?.title }} block={block} onClose={onClose}
           note={state.err ? <span className="err">{state.err}</span> : state.row ? undefined : <Skeleton kind="list" say="Loading the record…" />} />
       </RelatedEditCtx.Provider>
     )
@@ -111,7 +113,7 @@ export function StackedRecord({ tableId, recordKey, viewId, onClose }: { tableId
           ) : !state.row || !state.cols ? (
             <><header><b>Record</b><button type="button" onClick={onClose} aria-label="Close">✕</button></header><Skeleton kind="list" say="Loading the record…" /></>
           ) : (
-            <RecordView row={state.row} cols={state.cols} layout={layout ?? { titleField: state.cols.find((c) => !c.pk)?.title }} block={block} onClose={onClose} />
+            <RecordView row={state.row} cols={state.cols} layout={layout ?? { titleField: state.cols.find((c) => !c.pk && !c.system && !['CreatedTime', 'LastModifiedTime'].includes(c.uidt))?.title }} block={block} onClose={onClose} />
           )}
         </RelatedEditCtx.Provider>
       </div>
@@ -147,7 +149,7 @@ export function LinkChips({ row, col, block }: { row: NcRecord; col: ColumnMeta;
     getLinked(tableId, col.id, parentKey, { limit: 50, conn }).then((l) => on && setList(l), (e: Error) => on && setErr(e.message))
     return () => { on = false }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [tableId, col.id, String(parentKey), count, conn])
+  }, [tableId, col.id, String(parentKey), count, conn, String(row.UpdatedAt ?? '')])   // (one taken off and one added: as many as before)
   if (v === WAITING) return <>{WAITING}</>   // not read yet: a dash would say nothing is linked
   const records = (given as NcRecord[] | undefined) ?? list
   if (!records) return <>{err ? <span className="hint" title={err}>{count} linked</span> : count ? <span className="hint">{count} linked…</span> : '—'}</>
@@ -224,6 +226,7 @@ export function RelatedTable({ it, state, which, parentKeyOf, onRow, block, prev
   // with a mouse the editor is in the row: gone with it (a finger's is a sheet, which keeps what is being typed)
   useEffect(() => { if (!touch) setEd((e) => (e && state.rows.some((x) => `${x.tableId}|${String(x.key)}` === e.key) ? e : undefined)) }, [state.rows, touch])
   const rowId = (x: RelatedRow) => `${x.tableId}|${String(x.key)}`
+  useSaving()
   const busyNow = useRef(new Set<string>()), [busy, setBusy] = useState<ReadonlySet<string>>(() => new Set()), [bad, setBad] = useState('')
   const [groups, setGroups] = useState<ReadonlySet<string>>(() => new Set())   // groups opened by hand
   const [ticking, setTicking] = useState<Record<string, boolean>>({})   // for a finger: ticks shown at once, while they are being saved
@@ -236,13 +239,16 @@ export function RelatedTable({ it, state, which, parentKeyOf, onRow, block, prev
   // one click or a double-click (a dropdown: always one click), the same as the popup's own values (record review and calendar keep it per table, so it
   // comes from the popup's editing; the block's setting otherwise)
   const click: EditClick = popupClick ?? (block ? editClickOf(block.config, 'popup') : 'double')
-  const save = async (x: RelatedRow, field: string, value: unknown) => {
+  const heldId = (x: RelatedRow, field: string) => cellId(conn, x.tableId, x.key, field)
+  /** The value of a field, or the new one that is being saved right now. */
+  const valueOf = (x: RelatedRow, field: string) => { const h = heldValue(heldId(x, field)); return h ? shownValue(x.cols.find((c) => c.title === field), x.row[field], h.v, x.tableId) : x.row[field] }
+  const save = async (x: RelatedRow, field: string, value: unknown): Promise<void> => {
     try {
-      const res = await updateRelatedRecord(app.appId!, { blockId: edit.blockId!, sourceId: edit.sourceId }, { itemId: it.id, parentKey: parentKeyOf(x), tableId: x.tableId }, x.key, { [field]: value })
+      const res = await holdCell(heldId(x, field), value, () => updateRelatedRecord(app.appId!, { blockId: edit.blockId!, sourceId: edit.sourceId }, { itemId: it.id, parentKey: parentKeyOf(x), tableId: x.tableId }, x.key, { [field]: value }))
       const show = (now: NcRecord) => onRow(x, now)
       show(res.row)
       if (touch) saved(savedText(field, saidValue(x.cols.find((c) => c.title === field), value)), res.undo, show)
-    } catch (e) { notify((e as Error).message, 'error') }
+    } catch (e) { notSaved(field, value, e, () => save(x, field, value)) }
   }
   const tick = async (x: RelatedRow, field: string, on: boolean) => {
     const id = `${x.tableId}|${String(x.key)}|${field}`
@@ -359,11 +365,11 @@ export function RelatedTable({ it, state, which, parentKeyOf, onRow, block, prev
                     {fields.map((f) => {
                       const col = x.cols.find((c) => c.title === f)
                       const can = canEdit && !!r.editFields?.includes(f) && relatedEditable(col)
-                      const v = x.row[f]
+                      const v = can ? valueOf(x, f) : x.row[f], wait = can && heldValue(heldId(x, f)) ? ' is-saving' : ''
                       if (can && touch) {
                         const id = `${x.tableId}|${String(x.key)}|${f}`, on = ticking[id] ?? isTicked(v)
                         return (
-                          <td key={f} data-label={f} className="rel-ed" onClick={(e) => e.stopPropagation()}>
+                          <td key={f} data-label={f} className={'rel-ed' + wait} onClick={(e) => e.stopPropagation()}>
                             {col!.uidt === 'Checkbox' ? <label className="rel-tick"><input type="checkbox" checked={on} aria-label={f} onChange={() => void tick(x, f, !on)} /></label>
                               : <button type="button" className="rel-go" data-ed={editKind(col)} aria-label={`Change ${f}`} onClick={() => setEd({ key: `${x.tableId}|${String(x.key)}`, field: f })}>{cellOf(v, col, conn) || <i>Add</i>}</button>}
                           </td>
@@ -371,15 +377,15 @@ export function RelatedTable({ it, state, which, parentKeyOf, onRow, block, prev
                       }
                       if (can && col!.uidt === 'Checkbox') {
                         const on = v === true || v === 1 || v === 'true'
-                        return <td key={f} data-label={f} className="rel-check" onClick={(e) => e.stopPropagation()}><input type="checkbox" checked={on} aria-label={f} onChange={() => { setEd(undefined); void save(x, f, !on) }} /></td>
+                        return <td key={f} data-label={f} className={'rel-check' + wait} onClick={(e) => e.stopPropagation()}><input type="checkbox" checked={on} aria-label={f} onChange={() => { setEd(undefined); void save(x, f, !on) }} /></td>
                       }
                       const me = ed && ed.key === `${x.tableId}|${String(x.key)}` && ed.field === f
-                      const pick = can && me && editKind(col) === 'select'   // a dropdown lies over its cell, so nothing in the list moves
+                      const pick = can && me && editKind(col) === 'select' && col?.uidt !== 'MultiSelect'   // a dropdown lies over its cell, so nothing in the list moves
                       if (can && me) return <td key={f} data-label={f} className={pick ? 'ed-cell one picking' : 'editing'} data-ed={pick ? 'select' : undefined} onClick={(e) => e.stopPropagation()}>{pick && cellOf(v, col, conn)}<CellEditor col={col!} value={v} onCancel={() => setEd(undefined)} onCommit={(nv) => { setEd(undefined); void save(x, f, nv) }} /></td>
                       const how = clickFor(click, col)
                       const start = (e: React.MouseEvent) => { e.stopPropagation(); setEd({ key: `${x.tableId}|${String(x.key)}`, field: f }) }
                       return (
-                        <td key={f} data-label={f} className={can ? 'ed-cell' + (how === 'single' ? ' one' : '') : undefined} data-ed={can ? editKind(col) : undefined} title={can ? editTip(how) : undefined}
+                        <td key={f} data-label={f} className={can ? 'ed-cell' + (how === 'single' ? ' one' : '') + wait : undefined} data-ed={can ? editKind(col) : undefined} title={can ? editTip(how) : undefined}
                           onClick={can && how === 'single' ? start : undefined} onDoubleClick={can ? start : undefined}>
                           {cellOf(v, col, conn)}{can && <QuickSelect col={col} value={v} onPick={(nv) => void save(x, f, nv)} />}
                         </td>
@@ -473,7 +479,7 @@ export function RelatedSetupPanel({ it, rootTable, conn, popupViews, onChange, o
   if (!rootTable) return <small className="hint">Choose the block's table first.</small>
   const shown = r.fields ?? []
   const toggle = (list: string[], f: string, on: boolean) => (on ? [...list.filter((x) => x !== f), f] : list.filter((x) => x !== f))
-  const choosable = endCols.filter((c) => !c.pk || shown.includes(c.title))
+  const choosable = endCols.filter((c) => (!c.pk && !c.system) || shown.includes(c.title))
   const missing = shown.filter((f) => endCols.length > 0 && !endCols.some((c) => c.title === f))
   return (
     <div className="stack rel-setup">

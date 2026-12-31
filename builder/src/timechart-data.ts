@@ -59,9 +59,6 @@ const dateFilters = (field: string, from?: string, to?: string): Filter[] => [
   ...(to ? [{ field, op: 'lt' as const, value: to, date: true }] : []),
 ]
 
-// the filters a source was really read with (after looking at its fields), so the live check asks about the same rows
-const usedFilters = new Map<string, Filter[]>()
-
 async function fetchSpec(spec: TcSourceSpec, signal: AbortSignal, onProgress: (loaded: number, total?: number) => void): Promise<AllRecords> {
   const cols = await getColumns(spec.tableId, spec.conn).catch(() => [] as ColumnMeta[])
   let fields = spec.fields, real = !spec.text, sort: Sort | undefined
@@ -77,7 +74,6 @@ async function fetchSpec(spec: TcSourceSpec, signal: AbortSignal, onProgress: (l
   } else if (real && !unsafeFieldName(spec.dateField)) sort = { field: spec.dateField, dir: 'desc' }
   else real = false                                          // read like a text date: no date filters, the chart filters the rows
   const filters = [...(real ? dateFilters(spec.dateField, spec.from, spec.to) : []), ...(spec.filters ?? [])]
-  usedFilters.set(spec.key, filters)
   return getAllRecords(spec.tableId, { fields, filters, sort, conn: spec.conn, cap: TC_CAP, signal, onProgress })
 }
 
@@ -89,10 +85,9 @@ async function fetchSpec(spec: TcSourceSpec, signal: AbortSignal, onProgress: (l
 export function chartSignature(sig: string, live: boolean): string {
   return live ? sig.replace(/\|bucket\d+$/, '') : sig
 }
-/** A cheap "has this table changed?" check for live updates, about the same rows the chart reads. */
+/** A cheap "has this table changed?" check for live updates. */
 export function sourceSignature(spec: TcSourceSpec): Promise<string> {
-  return getSignature(spec.tableId, { filters: usedFilters.get(spec.key) ?? [], conn: spec.conn })
-    .then((s) => chartSignature(s, liveState() === 'live'))
+  return getSignature(spec.tableId, spec.conn).then((s) => chartSignature(s, liveState() === 'live'))
 }
 
 // ---------- one read for several charts ----------
@@ -127,8 +122,7 @@ function fetchJoined(spec: TcSourceSpec, signal: AbortSignal, onProgress: (loade
     const stop = () => { leave(); reject(signal.reason ?? new DOMException('Stopped', 'AbortError')) }
     if (signal.aborted) { stop(); return }
     signal.addEventListener('abort', stop, { once: true })
-    // the live check asks about the same rows as the read did
-    g.answer.then((res) => { if (!signal.aborted) { const f = usedFilters.get(g.specs[0].key); if (f) usedFilters.set(spec.key, f); leave(); resolve(res) } }, (e) => { if (!signal.aborted) { leave(); reject(e) } })
+    g.answer.then((res) => { if (!signal.aborted) { leave(); resolve(res) } }, (e) => { if (!signal.aborted) { leave(); reject(e) } })
   })
 }
 
@@ -141,7 +135,7 @@ const remember = (key: string, res: AllRecords, at = Date.now()) => {
   cache.delete(key); cache.set(key, { res, at })
   while (cache.size > CACHE_MAX) cache.delete(cache.keys().next().value as string)
 }
-if (typeof window !== 'undefined') window.addEventListener('connections-changed', () => { cache.clear(); began.clear(); usedFilters.clear() })
+if (typeof window !== 'undefined') window.addEventListener('connections-changed', () => { cache.clear(); began.clear() })
 
 export const isAbort = (e: unknown) => (e as { name?: string })?.name === 'AbortError'
 
@@ -191,7 +185,7 @@ export function loadSource(spec: TcSourceSpec, o: { force?: boolean; signal?: Ab
 }
 
 /** Forget every cached table (tests, or after the map changed in a way the keys can't see). */
-export function clearTcCache() { cache.clear(); began.clear(); usedFilters.clear() }
+export function clearTcCache() { cache.clear(); began.clear() }
 
 // ---------- where a table begins ----------
 const began = new Map<string, Promise<number | undefined>>()

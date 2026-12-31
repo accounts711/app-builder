@@ -11,8 +11,10 @@ import type { HistoryEntry, NocoState } from './history-core'
 import type { ActionButton, AppRow, Block, LinkedRecord, NcRecord, SaveMode, RelatedAction } from './types'
 import { copyRow, dayRow, dayTargets, moneyFields, sourcesFor } from './duplicate-core'
 import type { Copy } from './duplicate-core'
+import { todayISO } from './form-core'
 import { getColumns, getRecords } from './nocodb'
 import type { PersonRole } from './people-core'
+import { noteTitles, runningNow, track } from './saving-core'
 import type { CreateOptionsJSON, GetOptionsJSON, NewPasskeyJSON, PasskeyAssertionJSON } from './webauthn'
 
 /**
@@ -80,6 +82,12 @@ async function call<T>(path: string, init?: RequestInit): Promise<T> {
   return r.json() as Promise<T>
 }
 
+let showing: boolean | undefined
+/** An admin may have the published app on screen while a draft waits, or the draft: the server looks a button or a field up in the same one. */
+export const showsDraft = (draft: boolean | undefined) => { showing = draft }
+/** A request that writes something: counted while it runs (saving-core.ts). A small one is finished by the browser even when the page is left meanwhile. */
+const write = <T>(what: string, path: string, init: RequestInit) => track(what, call<T>(path, { ...init, keepalive: typeof init.body === 'string' && init.body.length < 4000 && runningNow().length < 5 }))
+
 /**
  * Wraps the browser's fetch once (from main.tsx), so a locked screen (423) or leaving the studio network (403 'network') is
  * noticed whichever part of the app asked: data, live updates, uploads. Only this app's own addresses are looked at.
@@ -92,6 +100,7 @@ export function watchFetch() {
     try { url = new URL(typeof input === 'string' ? input : input instanceof URL ? input.href : input.url, location.href) } catch { return plain(input, init) }
     if (url.origin !== location.origin) return plain(input, init)
     const visit = visitToken()   // on a sensitive page: every request says which visit it belongs to
+    if (showing !== undefined && url.pathname.startsWith('/api/')) { const headers = new Headers(init?.headers ?? (input instanceof Request ? input.headers : undefined)); headers.set('x-app-draft', showing ? '1' : '0'); init = { ...init, headers } }
     if (visit) { const headers = new Headers(init?.headers ?? (input instanceof Request ? input.headers : undefined)); headers.set('x-visit', visit); init = { ...init, headers } }
     const r = await plain(input, init)
     if (r.status !== 423 && r.status !== 403) return r
@@ -196,7 +205,9 @@ export type ConnType = 'nocodb' | 'postgres' | 'n8n'
 export const isDb = (t: ConnType) => t !== 'n8n'
 export type SslMode = 'off' | 'require' | 'verify'
 /** `baseId` is the first (main) base; `bases` lists every base the connection holds, with their names, when it has several. */
-export interface ConnInfo { id: string; type: ConnType; name: string; baseId?: string; bases?: { id: string; title: string }[]; isDefault: boolean; writable?: boolean; pollSeconds?: number }
+export interface ConnInfo { id: string; type: ConnType; name: string; baseId?: string; bases?: { id: string; title: string }[]; isDefault: boolean; writable?: boolean; pollSeconds?: number; /** Ids of another server's connections in copied apps that this one is used for (Settings > Connections). */ was?: string[] }
+/** The connection a saved id means here. */
+export const findConn = <T extends ConnInfo>(list: T[], id?: string): T | undefined => (id ? list.find((x) => x.id === id) ?? list.find((x) => x.was?.includes(id)) : undefined)
 /** Full details for the Settings screen. Secrets are never included, only whether one is saved. */
 export interface ConnFull extends ConnInfo { url: string; headerName?: string; host?: string; port?: number | string; database?: string; user?: string; ssl?: boolean; sslMode?: SslMode; sslCa?: string; friendlyNames?: boolean; schema?: string; hasSecret: boolean; readonly: boolean; /** The Postgres connection this NocoDB connection's data is read from, when that is on. */ direct?: string }
 export interface ConnBody { type?: ConnType; name?: string; url?: string; secret?: string; baseId?: string; bases?: { id: string; title: string }[]; headerName?: string; host?: string; port?: number | string; database?: string; user?: string; ssl?: boolean; sslMode?: SslMode; sslCa?: string; friendlyNames?: boolean; schema?: string; writable?: boolean; pollSeconds?: number | string }
@@ -222,14 +233,14 @@ export function getConnections(): Promise<ConnInfo[]> {
 }
 export async function getBaseId(conn?: string): Promise<string> {
   const list = await getConnections()
-  const c = conn ? list.find((x) => x.id === conn) : list.find((x) => isDb(x.type) && x.isDefault)
+  const c = conn ? findConn(list, conn) : list.find((x) => isDb(x.type) && x.isDefault)
   if (!c?.baseId) throw new Error('No NocoDB connection with a base yet. An editor can add one in Settings.')
   return c.baseId
 }
 /** Every base of a connection (one for most connections). */
 export async function getBaseIds(conn?: string): Promise<{ id: string; title: string }[]> {
   const list = await getConnections()
-  const c = conn ? list.find((x) => x.id === conn) : list.find((x) => isDb(x.type) && x.isDefault)
+  const c = conn ? findConn(list, conn) : list.find((x) => isDb(x.type) && x.isDefault)
   if (!c?.baseId) throw new Error('No NocoDB connection with a base yet. An editor can add one in Settings.')
   return c.bases?.length ? c.bases : [{ id: c.baseId, title: c.name }]
 }
@@ -249,11 +260,18 @@ export async function makeDefaultConnection(id: string) { await call(`/api/conne
 /** Settings: does this NocoDB connection allow reading record history (needed for "also show changes made in NocoDB")? */
 export const testNocoHistory = (id: string) => call<ProbeResult>(`/api/connections/${id}/history-test`, { method: 'POST' })
 /** A NocoDB connection read straight from the Postgres database behind it (server/names.mjs). */
-export interface DirectReport { ok: boolean; tables: { matched: number; missing: string[] }; problems: { app: string; page: string; block: string; text: string }[]; counts: { table: string; nocodb: number | null; postgres: number | null }[] }
-export interface DirectState { pg: string; on: boolean; /** On, and really being used: not when the Postgres connection or the names are gone. */ inUse?: boolean; at: number | null; report: DirectReport | null }
+export interface DirectReport { ok: boolean; checked?: number; /** Why this is clearly not the database NocoDB uses: it cannot be switched on. */ wrong?: string; tables: { matched: number; missing: string[] }; problems: { app: string; page: string; block: string; text: string }[]; counts: { table: string; nocodb: number | null; postgres: number | null }[] }
+/** How many reads Postgres answered, how many NocoDB had to answer, and its most frequent reasons. */
+export interface DirectReads { postgres: number; nocodb: number; reasons: { why: string; count: number }[] }
+export interface DirectState { pg: string; on: boolean; /** On, and really being used: not when the Postgres connection or the names are gone. */ inUse?: boolean; at: number | null; report: DirectReport | null; /** Lists and records read since the server started. */ reads?: DirectReads }
 export const getDirect = (id: string) => call<DirectState>(`/api/connections/${id}/direct`)
 export const checkDirect = (id: string, pg: string) => call<DirectReport>(`/api/connections/${id}/direct/check`, { method: 'POST', body: JSON.stringify({ pg }) })
-export async function setDirect(id: string, pg: string, on: boolean) { const r = await call<DirectState>(`/api/connections/${id}/direct`, { method: 'PUT', body: JSON.stringify({ pg, on }) }); changed(); return r }
+/** `checked`: the check just made (its report), so it is not made again. */
+export async function setDirect(id: string, pg: string, on: boolean, checked?: number) { const r = await call<DirectState>(`/api/connections/${id}/direct`, { method: 'PUT', body: JSON.stringify({ pg, on, checked }) }); changed(); return r }
+/** Connection ids in saved apps that do not exist here (the apps came from another server), and the connection used for each. */
+export interface OldConnection { id: string; kind: 'database' | 'n8n'; apps: string[]; elements: number; to: string | null }
+export const oldConnections = () => call<OldConnection[]>('/api/connections/old')
+export async function setForOld(id: string, to: string) { await call('/api/connections/old', { method: 'PUT', body: JSON.stringify({ id, to }) }); changed() }
 export const testConnection = (body: ConnBody & { id?: string }) => call<ProbeResult>('/api/connections/test', { method: 'POST', body: JSON.stringify(body) })
 
 // Demo mode keeps apps in this browser only, so view/edit mode can be tried without a server.
@@ -344,7 +362,7 @@ export const setStorage = (mode: 'file' | 'database') => call('/api/storage', { 
 export const copyApps = (from: 'file' | 'database', to: 'file' | 'database') => call<{ copied: number }>('/api/storage/copy', { method: 'POST', body: JSON.stringify({ from, to }) })
 
 /** Adds a record from a form block. The server applies the form's rules (who, which fields, required, fixed values) and records it in its audit log. */
-export async function createRecord(appId: number, block: Block, values: Record<string, unknown>): Promise<{ row: NcRecord }> {
+export async function createRecord(appId: number, block: Block, values: Record<string, unknown>, nextDay: string[] = []): Promise<{ row: NcRecord; /** what could not be done, though the record was added */ notes?: string[] }> {
   if (DEMO) {
     const table = block.tableId ?? ''
     const rows = (demoRows[table] ??= [])
@@ -356,32 +374,36 @@ export async function createRecord(appId: number, block: Block, values: Record<s
     rows.push(row)
     return { row: { ...row } }
   }
-  return call<{ row: NcRecord }>('/api/records', { method: 'POST', body: JSON.stringify({ appId, blockId: block.id, values }) })
+  return write<{ row: NcRecord; notes?: string[] }>(block.title, '/api/records', { method: 'POST', body: JSON.stringify({ appId, blockId: block.id, values, ...(nextDay.length ? { nextDay } : {}) }) })
 }
 
 /**
  * Blocks and opens times on some days (an "Available times" element). The server checks them against the weekly table, writes the
- * rows and calls the workflow that rebuilds the website's times; `website` says how that went. No days: only call the workflow.
+ * rows and calls the workflow that rebuilds the website's times. A save does not wait for that workflow: it answers with a `ticket`
+ * to ask how that went (`websiteOf`). `rebuildTimes` only calls the workflow again, for the days named.
  */
-export async function saveTimes(appId: number, block: Block, days?: TimesChange[]): Promise<{ saved: number; website?: { ok: boolean; message?: string } }> {
+type Website = { ok: boolean; message?: string }
+export const websiteOf = (appId: number, block: Block, ticket: string) => call<{ website?: Website }>('/api/times', { method: 'POST', body: JSON.stringify({ appId, blockId: block.id, ticket }) })
+export const rebuildTimes = (appId: number, block: Block, dates: string[]) => write<{ website?: Website }>(block.title, '/api/times', { method: 'POST', body: JSON.stringify({ appId, blockId: block.id, rebuild: true, dates }) })
+export async function saveTimes(appId: number, block: Block, days: TimesChange[]): Promise<{ saved: number; website?: { ticket: string } }> {
   if (DEMO) {
     const b = block.config.times!.blocked, rows = (demoRows[b.tableId!] ??= []), now = blockedOf(rows, b, 'Id').days, join = joinerOf(rows.map((r) => r[b.timeField!]))
-    for (const c of days ?? []) for (const x of planDay(c, now.get(c.day), b.shape ?? 'day')) {
+    for (const c of days) for (const x of planDay(c, now.get(c.day), b.shape ?? 'day')) {
       const v = { [b.timeField!]: join(x.times), ...(b.reasonField ? { [b.reasonField]: x.reason } : {}) }, r = x.was && rows.find((y) => y.Id === x.key)
       if (r) Object.assign(r, v); else rows.push({ Id: Math.max(0, ...rows.map((y) => Number(y.Id) || 0)) + 1, [b.dateField!]: x.day, ...v })
     }
-    return { saved: days?.length ?? 0 }
+    return { saved: days.length }
   }
-  return call('/api/times', { method: 'POST', body: JSON.stringify({ appId, blockId: block.id, ...(days ? { days } : { rebuild: true }) }) })
+  return write(block.title, '/api/times', { method: 'POST', body: JSON.stringify({ appId, blockId: block.id, days, later: true }) })
 }
 
 /** Presses (or takes back) the button of a related list on some of its rows (`second`: its smaller second button). The server decides what is written; it answers with the rows as they are now. */
 export async function runListAction(appId: number, at: { blockId: string; sourceId?: string }, itemId: string, act: RelatedAction, on: boolean, rows: { tableId: string; key: unknown; parentKey: unknown }[], second = false): Promise<{ rows: { tableId: string; key: unknown; row: NcRecord }[]; notes?: string[] }> {
   if (DEMO) return { rows: rows.flatMap((x) => { const r = (demoRows[x.tableId] ?? []).find((y) => y.Id === x.key); return r ? [{ tableId: x.tableId, key: x.key, row: { ...Object.assign(r, on ? act.set : act.undo) } }] : [] }) }
-  return call('/api/related/action', { method: 'POST', body: JSON.stringify({ appId, blockId: at.blockId, ...(at.sourceId ? { sourceId: at.sourceId } : {}), itemId, on, rows, ...(second ? { which: 'second' } : {}) }) })
+  return write(act.label, '/api/related/action', { method: 'POST', body: JSON.stringify({ appId, blockId: at.blockId, ...(at.sourceId ? { sourceId: at.sourceId } : {}), itemId, on, rows, ...(second ? { which: 'second' } : {}) }) })
 }
 
-/** A changed record. `undo` is there when the change can be taken back for a short while (ordinary values; not pictures, links, or anything a workflow has already acted on). */
+/** A changed record. `undo` is there when the change can be taken back for a short while (ordinary values and pictures; not links, or anything a workflow has already acted on). */
 export interface Changed { row: NcRecord; undo?: string }
 const demoUndos = new Map<string, () => NcRecord>()
 const demoUndo = (r: NcRecord, diff: Record<string, { from: unknown }>): string | undefined => {
@@ -393,7 +415,7 @@ const demoUndo = (r: NcRecord, diff: Record<string, { from: unknown }>): string 
 /** Takes back one change (the `undo` it came with). Fails when it is too late, or when someone has changed the record again since. */
 export async function undoChange(undo: string): Promise<{ row: NcRecord }> {
   if (DEMO) { const f = demoUndos.get(undo); demoUndos.delete(undo); if (!f) throw new Error('It is too late to undo that.'); return { row: f() } }
-  return call<{ row: NcRecord }>('/api/records/undo', { method: 'POST', body: JSON.stringify({ undo }) })
+  return write<{ row: NcRecord }>('Undo', '/api/records/undo', { method: 'POST', body: JSON.stringify({ undo }) })
 }
 
 /** Saves one or more fields of a record. The server checks permissions again and records the change in its audit log. */
@@ -405,18 +427,19 @@ export async function getRecordHistory(appId: number, block: Block, key: unknown
   return call<{ entries: HistoryEntry[]; since?: string; nocodb?: NocoState; older?: boolean; windowStart?: string }>('/api/records/history?' + q)
 }
 
-export async function updateRecord(appId: number, block: Block, key: unknown, changes: Record<string, unknown>, where: 'grid' | 'popup' = 'grid', source?: { id: string; tableId?: string }): Promise<Changed> {
+export async function updateRecord(appId: number, block: Block, key: unknown, changes: Record<string, unknown>, where: 'grid' | 'popup' = 'grid', source?: { id: string; tableId?: string }, move?: boolean, /** what the fields held when this was first tried: a newer value is left alone */ seen?: Record<string, unknown>): Promise<Changed> {
   if (DEMO) {
     const rows = demoRows[source?.tableId ?? block.tableId ?? ''] ?? []
     const r = rows.find((x) => x.Id === key)
     if (!r) throw new Error('That record no longer exists.')
     const diff: Record<string, { from: unknown; to: unknown }> = {}
+    if (move) changes = { ...changes, ...Object.fromEntries((block.config.moveSet ?? []).map((s) => [s.field, s.value === 'now' ? new Date().toISOString() : s.value === 'today' ? todayISO() : s.value])) }
     for (const [f, v] of Object.entries(changes)) { const was = r[f]; r[f] = typeof r[f] === 'number' && v !== null && v !== '' ? Number(v) : v; diff[f] = { from: was ?? null, to: r[f] ?? null } }
     const hk = `${source?.tableId ?? block.tableId ?? ''}|${String(key)}`
     ;(demoHistory[hk] ??= []).push({ at: new Date().toISOString(), who: 'you', action: 'edit', changes: diff })
     return { row: { ...r }, undo: demoUndo(r, diff) }
   }
-  return call<Changed>('/api/records', { method: 'PATCH', body: JSON.stringify({ appId, blockId: block.id, key, changes, where, ...(source ? { sourceId: source.id } : {}) }) })
+  return write<Changed>(Object.keys(changes).join(', '), '/api/records', { method: 'PATCH', body: JSON.stringify({ appId, blockId: block.id, key, changes, where, ...(source ? { sourceId: source.id } : {}), ...(move ? { move: true } : {}), ...(seen ? { seen } : {}) }) })
 }
 
 /**
@@ -431,7 +454,7 @@ export async function updateRelatedRecord(appId: number, at: { blockId: string; 
     for (const [f, v] of Object.entries(changes)) r[f] = typeof r[f] === 'number' && v !== null && v !== '' ? Number(v) : v
     return { row: { ...r } }
   }
-  return call<Changed>('/api/records', { method: 'PATCH', body: JSON.stringify({ appId, blockId: at.blockId, key, changes, where: 'popup', ...(at.sourceId ? { sourceId: at.sourceId } : {}), related }) })
+  return write<Changed>(Object.keys(changes).join(', '), '/api/records', { method: 'PATCH', body: JSON.stringify({ appId, blockId: at.blockId, key, changes, where: 'popup', ...(at.sourceId ? { sourceId: at.sourceId } : {}), related }) })
 }
 
 /**
@@ -465,7 +488,7 @@ export async function runRecordAction(appId: number, blockId: string, button: Ac
     if (Object.keys(diff).length) (demoHistory[`${tableId ?? ''}|${String(key)}`] ??= []).push({ at: new Date().toISOString(), who: 'you', action: 'edit', changes: diff })
     return { row: { ...r }, changed: Object.keys(diff).length > 0, undo: demoUndo(r, diff) }
   }
-  return call<Changed & { changed: boolean }>('/api/records/action', { method: 'POST', body: JSON.stringify({ appId, blockId, buttonId: button.id, key, ...(source ? { sourceId: source.id } : {}), ...(input !== undefined ? { input } : {}), ...(seen ? { seen } : {}) }) })
+  return write<Changed & { changed: boolean }>(button.label, '/api/records/action', { method: 'POST', body: JSON.stringify({ appId, blockId, buttonId: button.id, key, ...(source ? { sourceId: source.id } : {}), ...(input !== undefined ? { input } : {}), ...(seen ? { seen } : {}) }) })
 }
 
 /** Presses a "copy" button: the server makes one new record from the chosen fields of this one, then applies the button's set values. */
@@ -480,7 +503,7 @@ export async function copyRecord(appId: number, blockId: string, button: ActionB
     rows.push(made)
     return { row: { ...made } }
   }
-  return call<{ row: NcRecord }>('/api/records/copy', { method: 'POST', body: JSON.stringify({ appId, blockId, buttonId: button.id, key, ...(source ? { sourceId: source.id } : {}) }) })
+  return write<{ row: NcRecord }>(button.label, '/api/records/copy', { method: 'POST', body: JSON.stringify({ appId, blockId, buttonId: button.id, key, ...(source ? { sourceId: source.id } : {}) }) })
 }
 
 /** One file as the server takes it: name, type and the bytes as base64. */
@@ -503,7 +526,7 @@ export async function uploadAttachments(appId: number, block: Block, field: stri
     return { upload: 'demo-' + Math.random().toString(36).slice(2), files: list }
   }
   const payload = await Promise.all(files.map(fileToJson))
-  return call<{ upload: string; files: Uploaded[] }>('/api/records/upload', { method: 'POST', body: JSON.stringify({ appId, blockId: block.id, field, files: payload, ...(source ? { sourceId: source.id } : {}), ...(where ? { where } : {}) }) })
+  return write<{ upload: string; files: Uploaded[] }>(field, '/api/records/upload', { method: 'POST', body: JSON.stringify({ appId, blockId: block.id, field, files: payload, ...(source ? { sourceId: source.id } : {}), ...(where ? { where } : {}) }) })
 }
 
 /** The records a link field may point at (for picking one in a popup or a button): their key and display name, newest first. */
@@ -518,7 +541,9 @@ export async function linkOptions(appId: number | undefined, block: Block, field
     return { options: options.slice(0, 50), more: options.length > 50 }
   }
   const qs = new URLSearchParams({ appId: String(appId), blockId: block.id, field, q, ...(source ? { sourceId: source.id } : {}) })
-  return call<{ options: { key: string; title: string }[]; more: boolean }>('/api/records/link-options?' + qs)
+  const r = await call<{ options: { key: string; title: string }[]; more: boolean }>('/api/records/link-options?' + qs)
+  noteTitles(block.tableId, field, r.options)
+  return r
 }
 
 /** What the "duplicate" window needs: the money fields to warn about and, for extra days, how the new table can be filled. */
@@ -563,7 +588,7 @@ export async function duplicateRecord(appId: number, blockId: string, button: Ac
     return { created: copies.length }
   }
   const timeZone = Intl.DateTimeFormat().resolvedOptions().timeZone
-  return call<{ created: number }>('/api/records/duplicate', { method: 'POST', body: JSON.stringify({ appId, blockId, buttonId: button.id, key, copies, timeZone, ...choices, ...(source ? { sourceId: source.id } : {}) }) })
+  return write<{ created: number }>(button.label, '/api/records/duplicate', { method: 'POST', body: JSON.stringify({ appId, blockId, buttonId: button.id, key, copies, timeZone, ...choices, ...(source ? { sourceId: source.id } : {}) }) })
 }
 
 /** The details a calendar shows from the main records its entries point to: only the fields its settings list. */

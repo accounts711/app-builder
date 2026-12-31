@@ -27,7 +27,7 @@ const TABLES = {
     ['cwrk_public', 'Shown on site', 'open', 'Checkbox'],
     ['cwrk_teacher', 'Teacher', 'teacher', 'User'],
     ['cwrk_takings', 'Total price', null, 'Rollup', { colOptions: { fk_relation_column_id: 'cwrk_links', fk_rollup_column_id: 'cbkg_id', rollup_function: 'sum' } }],
-    ['cwrk_label', 'Label', null, 'Formula', { colOptions: { formula: "CONCAT({{cwrk_title}}, '!')", formula_raw: "CONCAT({Title}, '!')", error: null } }],
+    ['cwrk_label', 'Label', null, 'Formula', { colOptions: { formula: "ARRAYCOMPACT({{cwrk_title}})", formula_raw: "ARRAYCOMPACT({Title})", error: null } }],
     ['cwrk_links', 'Bookings', null, 'Links', { colOptions: { type: 'hm', fk_related_model_id: 'mbkg00000000002', fk_child_column_id: 'cbkg_parent', fk_parent_column_id: 'cwrk_id' } }],
     ['cwrk_guests', 'Guest names', null, 'Lookup', { colOptions: { fk_relation_column_id: 'cwrk_links', fk_lookup_column_id: 'cbkg_guest' } }],
     ['cwrk_sum', 'Guests in all', null, 'Rollup', { colOptions: { fk_relation_column_id: 'cwrk_links', fk_rollup_column_id: 'cbkg_id', rollup_function: 'count' } }],

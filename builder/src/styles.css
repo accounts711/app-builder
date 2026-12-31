@@ -669,6 +669,8 @@ button.linkish:hover code { color: var(--accent); }
 .imp-app { border: 1px solid var(--line); border-radius: 8px; padding: 8px 10px; display: flex; flex-direction: column; gap: 4px; }
 .imp-app .check { display: flex; gap: 8px; align-items: center; }
 .dialog.wide .sect label { display: flex; flex-direction: column; gap: 3px; color: var(--mute); font-size: 12px; }
+.dialog.wide .sect label.imp-miss { color: #c92a2a; font-weight: 600; }
+.imp-miss select { border: 2px solid #c92a2a; background: #fee2e2; color: #7f1d1d; }
 .dialog.wide input[type=file] { width: 100%; }
 .banner ul { margin: 6px 0 0; padding-left: 18px; }
 .banner summary { cursor: pointer; }

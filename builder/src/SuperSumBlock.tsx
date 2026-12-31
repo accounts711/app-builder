@@ -10,6 +10,7 @@ import { drillReady } from './drill-core'
 import type { DrillAt } from './drill-core'
 import { DrillPanel } from './DrillPanel'
 import { before, figureRead, rowsOf, useFigureRows } from './figure-rows'
+import { figureWants } from './read-fields'
 import { Sparkline, StatusDot, StatusText } from './Spark'
 import { sparkPlan, sparkProblem, sparkText, sparkValues, statusOf } from './spark-core'
 import { currencyWarning, datedFigure, figureDays, deltaPlan, deltaProblem, deltaResult, deltaText, figureDateField, tileCurrency, tileDates, withCompare } from './supersum-dates-core'
@@ -49,7 +50,7 @@ export function SuperSumBlock({ block, hints }: { block: Block; hints?: boolean 
   const cfg = useMemo(() => withCompare(block.config.supersum ?? EMPTY, compare), [block.config.supersum, compare])
   const figs = cfg.figures.filter(usable)
   const plan = deltaPlan(cfg, scope, sel, today)
-  const read = (id: string, fig: SSFigure, days?: ScopeDays) => figureRead(id, fig, days)
+  const read = (id: string, fig: SSFigure, days?: ScopeDays) => figureRead(id, fig, days, undefined, hints ? undefined : figureWants(fig, scope, cfg))   // (the settings beside the editor look through every field)
   const mainReads = figs.map((f) => read(f.id, datedFigure(f, scope, sel, compare, today), figureDays(f, scope, sel, compare, today)))
   const oldReads = (plan?.reads ?? []).map((f) => read(before(f.id), f, { field: figureDateField(f, scope)!, ...plan!.windows!.prev }))
   // the small line's own rows: the same figures over its last finished days, weeks or months (up to the end of the dates shown)

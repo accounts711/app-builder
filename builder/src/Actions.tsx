@@ -1,18 +1,20 @@
 import { Loading } from './Loading'
 import { useContext, useEffect, useLayoutEffect, useRef, useState } from 'react'
 import type { MouseEvent as Press } from 'react'
-import { copyRecord, duplicatePlan, duplicateRecord, getConnections, linkOptions, runRecordAction } from './api'
+import { copyRecord, duplicatePlan, duplicateRecord, findConn, getConnections, linkOptions, runRecordAction } from './api'
 import type { ConnInfo } from './api'
-import { bulkOnly, canPress, conditionText, holdsAll, inBulkBar, isCopy, isUpdate, OPS, rulesOf, summary, writes } from './action-core'
+import { bulkOnly, buttonProblems, canPress, conditionText, holdsAll, inBulkBar, isCopy, isUpdate, OPS, rulesOf, summary, writes } from './action-core'
 import { uid } from './data'
 import { askChoice, askConfirm, askText } from './dialogs'
 import { askDuplicate } from './Duplicate'
 import { autoConnect, dateColumns, dayTargets, defaultSetup, guessDays, isDuplicate, linkColumns, moneyFields, nameColumns, setupProblem, sourcesFor, whenOf } from './duplicate-core'
 import { ActionCtx, EditCtx, isEditableType } from './editing'
-import { checkN8n, notify, runAction, webhookPath } from './n8n'
+import { checkN8n, nextStep, notify, runAction, webhookPath } from './n8n'
 import type { ToastAction } from './n8n'
 import { getColumns, listTables } from './nocodb'
-import { oneTap } from './one-tap'
+import { oneTap, pressDone, recordId, STRAY, strayPress } from './one-tap'
+import { notSaved, useSaving } from './saving'
+import { runningNow, waitText } from './saving-core'
 import { toTimeInput } from './form-core'
 import { promptAnswer, promptBox, promptStart } from './prompt-core'
 import { usePromptForm } from './PromptForm'
@@ -26,6 +28,7 @@ import type { ActionButton, Block, BlockConfig, ButtonCondition, ColumnMeta, Day
 import { saved } from './undo'
 import { WhoPicker } from './Who'
 import './css/record.css'
+import './css/saving.css'
 import './css/touch-kanban.css'
 
 const blankButton = (): ActionButton => ({ id: uid(), label: 'Run automation', webhook: '' })
@@ -46,18 +49,21 @@ const titleFor = (button: ActionButton, fits: boolean, appId: number | undefined
  * Pressing a button, once. The lock is a ref: a double tap is quicker than the screen, so `disabled` alone lets the second one
  * through. With a finger the button also says what it is doing ("Saving"), then shows a tick; a mouse keeps the plain "…".
  * `work` may switch the busy look on and off itself (not while it waits for an answer) and returns true when there is something to tick.
+ * `who`: the record it is on, so the second half of a double press never counts for the record that took its place (one-tap.ts).
  */
-function usePress(word: string) {
+function usePress(word: string, who?: string) {
   const touch = useTouch()
   const lock = useRef(false)
   const [look, setLook] = useState<'busy' | 'done'>()
   const press = async (e: Press, work: (busy: (on: boolean) => void) => Promise<boolean | void>) => {
     e.stopPropagation()
     if (lock.current) return
+    if (who && strayPress(who, e.detail ? { x: e.clientX, y: e.clientY } : undefined)) { notify(STRAY); return }
     lock.current = true
     const at = oneTap()
     let ok: boolean | void = false
     try { ok = await work((on) => setLook(on ? 'busy' : undefined)) } catch (err) { notify(String((err as Error).message), 'error') }
+    if (who) pressDone(who)
     oneTap(at) // the record may have left its place, with the next one's button now under the finger
     if (ok && touch) { setLook('done'); await new Promise((r) => setTimeout(r, 1200)) }
     setLook(undefined)
@@ -72,6 +78,9 @@ function usePress(word: string) {
   )
   return { touch, press, face, busy: !!look, cls: touch && look ? ` is-${look}` : '' }
 }
+
+/** The record a button is on, once its list has said what the key is. */
+const whoOf = (scope: { keyField?: string }, block: Block, row: NcRecord) => (scope.keyField ? recordId(block.tableId, row[scope.keyField]) : undefined)
 
 type LinkOption = { key: string; title: string }
 
@@ -121,7 +130,7 @@ export function LinkPickDialog({ appId, block, field, sourceId, onPick, onCancel
 function DuplicateBtn({ button, block, row, disabled }: { button: ActionButton; block: Block; row: NcRecord; disabled?: boolean }) {
   const ctx = useContext(EditCtx)
   const scope = useContext(ActionCtx)
-  const b = usePress('Opening')
+  const b = usePress('Opening', whoOf(scope, block, row))
   if (!canPress(button, ctx.role, ctx.user)) return null // the server refuses anyone else; there is no point showing it
   const fits = holdsAll(button, row)
   const title = titleFor(button, fits, ctx.appId, button.copy?.days ? 'Add extra days for this record' : 'Copy this record to other days')
@@ -166,7 +175,7 @@ function DuplicateBtn({ button, block, row, disabled }: { button: ActionButton; 
 function CopyBtn({ button, block, row, disabled }: { button: ActionButton; block: Block; row: NcRecord; disabled?: boolean }) {
   const ctx = useContext(EditCtx)
   const scope = useContext(ActionCtx)
-  const b = usePress('Saving')
+  const b = usePress('Saving', whoOf(scope, block, row))
   if (!canPress(button, ctx.role, ctx.user)) return null
   const fits = holdsAll(button, row)
   const title = titleFor(button, fits, ctx.appId, summary(button))
@@ -221,7 +230,9 @@ export async function askForValue(col: ColumnMeta | undefined, label: string, ti
 function UpdateBtn({ button, block, row, disabled }: { button: ActionButton; block: Block; row: NcRecord; disabled?: boolean }) {
   const ctx = useContext(EditCtx)
   const scope = useContext(ActionCtx)
-  const b = usePress('Saving')
+  const b = usePress('Saving', whoOf(scope, block, row))
+  // What it just did to this record: shown in the button's place, with its Undo, for as long as the button cannot be pressed again.
+  const [did, setDid] = useState<{ pk: string; key: unknown; at: number; undo?: () => Promise<void> }>(), width = useRef(0)
   // A link field prompt opens a picker window; this holds the promise waiting for its answer.
   const [linkAsk, setLinkAsk] = useState<{ field: string; resolve: (v?: string) => void }>()
   const form = usePromptForm({ appId: ctx.appId, block: { ...block, id: scope.blockId ?? block.id }, sourceId: scope.sourceId })
@@ -236,6 +247,35 @@ function UpdateBtn({ button, block, row, disabled }: { button: ActionButton; blo
     return askForValue(col, p.label || `${p.field}?`, button.label, row[p.field], b.touch)
   }
 
+  /** Saves the change, shows it, then starts the workflow. True when all of that went well. */
+  const send = async (pk: string, input: string | Record<string, string> | undefined): Promise<boolean> => {
+    const key = row[pk]
+    let res
+    try { res = await runRecordAction(ctx.appId!, scope.blockId!, button, key, block.tableId, scope.sourceId ? { id: scope.sourceId } : undefined, input, seenOf(button, row)) } catch (e) {
+      const now = (e as { row?: NcRecord }).row
+      if (now) { scope.applyRow?.(key, now, 'Changed by someone else'); throw e }   // somebody else was quicker: nothing was saved, and the record is shown as it is now
+      const status = (e as { status?: number }).status
+      notSaved(button.label || 'The change', typeof input === 'string' ? input : undefined, e, status === undefined || status >= 500 ? () => send(pk, input) : undefined)
+      return false
+    }
+    const name = button.label || 'Updated'
+    scope.applyRow?.(key, res.row, `✓ ${name}`)
+    if (res.changed) {
+      const undo = saved(`${name}: saved.`, res.undo, (r) => { setDid(undefined); scope.applyRow?.(key, r, 'Undone') })
+      if (button.then !== 'next') { setDid({ pk, key, undo, at: Date.now() }); if (undo) window.setTimeout(() => setDid((d) => (d?.undo === undo ? { ...d, undo: undefined } : d)), 110000) }   // (the server keeps an Undo for two minutes)
+    } else notify('Nothing to change: the record already has these values.')
+    if (button.then === 'next') scope.next?.()   // (not held up by the workflow)
+    const ran = !button.webhook || !(res.changed || !several.length) || await nextStep(button, block, res.row, true)
+    return res.changed && ran && button.then !== 'next' // (the next record must not show this one's tick)
+  }
+
+  if (did && !fits && !b.busy && row[did.pk] === did.key) return (
+    // (as wide as the button was, so nothing beside it moves; its Undo is no target for the second half of a double press)
+    <span className="act-done" role="status" title={`✓ ${button.label || 'Done'}`} style={{ ['--w' as string]: `${width.current}px` }} onClick={(e) => e.stopPropagation()} onDoubleClick={(e) => e.stopPropagation()}>
+      <span>✓ {button.label || 'Done'}</span>{did.undo && <button type="button" onClick={() => { if (Date.now() - did.at > 800) void did.undo!() }}>Undo</button>}
+    </span>
+  )
+
   return (
     <>
       <button
@@ -243,7 +283,7 @@ function UpdateBtn({ button, block, row, disabled }: { button: ActionButton; blo
         disabled={b.busy || disabled || !fits}
         title={title}
         style={btnStyle(button)}
-        onClick={(e) => void b.press(e, async (setBusy) => {
+        onClick={(e) => { width.current = e.currentTarget.offsetWidth; void b.press(e, async (setBusy) => {
           if (ctx.appId == null || !scope.blockId) { notify('This button changes the record. Use it in the finished app or in Preview.', 'error'); return }
           if (button.confirm && !(await askConfirm(button.confirm, { ok: button.label || 'Update' }))) return
           setBusy(true)
@@ -263,22 +303,8 @@ function UpdateBtn({ button, block, row, disabled }: { button: ActionButton; blo
             if (input === undefined) return
             setBusy(true)
           }
-          const key = row[pk]
-          const res = await runRecordAction(ctx.appId, scope.blockId, button, key, block.tableId, scope.sourceId ? { id: scope.sourceId } : undefined, input, seenOf(button, row))
-            // somebody else was quicker: nothing was saved, and the record is shown as it is now
-            .catch((e: Error & { row?: NcRecord }) => { if (e.row) scope.applyRow?.(key, e.row); throw e })
-          scope.applyRow?.(key, res.row)
-          const said = `${button.label || 'Updated'}: saved.`
-          if (res.changed && b.touch) saved(said, res.undo, (r) => scope.applyRow?.(key, r))
-          else notify(res.changed ? said : 'Nothing to change: the record already has these values.')
-          let ran = true
-          if (button.webhook && (res.changed || !several.length)) {
-            // the record is saved either way; a failed workflow is reported, not rolled back
-            try { notify(await runAction(button, block, res.row)) } catch (err) { ran = false; notify(`Saved, but the workflow did not run: ${String((err as Error).message)}`, 'error') }
-          }
-          if (button.then === 'next') scope.next?.()
-          return res.changed && ran && button.then !== 'next' // (the next record must not show this one's tick)
-        })}
+          return send(pk, input)
+        }) }}
       >{b.face(button.label)}</button>
       {form.window}
       {linkAsk && (
@@ -291,7 +317,7 @@ function UpdateBtn({ button, block, row, disabled }: { button: ActionButton; blo
 
 /** Runtime n8n button: asks to confirm if needed, POSTs the row to n8n, shows a toast. */
 function N8nBtn({ button, block, row, disabled }: { button: ActionButton; block: Block; row: NcRecord; disabled?: boolean }) {
-  const b = usePress('Sending')
+  const b = usePress('Sending', whoOf(useContext(ActionCtx), block, row))
   return (
     <button
       className={'action-btn' + shapeCls(button) + b.cls}
@@ -300,7 +326,7 @@ function N8nBtn({ button, block, row, disabled }: { button: ActionButton; block:
       onClick={(e) => void b.press(e, async (setBusy) => {
         if (button.confirm && !(await askConfirm(button.confirm, { ok: button.label || 'Send' }))) return
         setBusy(true)
-        notify(await runAction(button, block, row))
+        if (!(await nextStep(button, block, row, false))) return
         buzz()
         return true
       })}
@@ -308,7 +334,7 @@ function N8nBtn({ button, block, row, disabled }: { button: ActionButton; block:
   )
 }
 
-interface Toast { message: string; kind: string; id: number; action?: ToastAction }
+interface Toast { message: string; kind: string; id: number; action?: ToastAction; about?: string }
 export function Toasts() {
   const [t, setT] = useState<Toast[]>([])
   useEffect(() => {
@@ -316,17 +342,25 @@ export function Toasts() {
       const d = (e as CustomEvent).detail as Omit<Toast, 'id'>
       const id = Date.now() + Math.random()
       // only the newest change can be undone from here: an older Undo beside it would be easy to press by mistake
-      setT((x) => [...x.filter((y) => !(d.action && y.action)), { ...d, id }])
-      setTimeout(() => setT((x) => x.filter((y) => y.id !== id)), d.action ? 6000 : 4500)
+      // (something that was not saved, with its "Try again", stays until it is pressed or closed)
+      const stays = (y: Omit<Toast, 'id'>) => y.kind === 'error' && !!y.action
+      setT((x) => [...x.filter((y) => !(d.action && y.action && !stays(y)) && !(d.about && y.about === d.about)), { ...d, id }])
+      if (!stays(d)) setTimeout(() => setT((x) => x.filter((y) => y.id !== id)), d.action ? 6000 : 4500)
     }
-    const over = () => setT((x) => x.filter((y) => y.kind === 'error'))   // a sensitive page was closed: “Pay is now 33” goes with it
-    window.addEventListener('app-toast', on); window.addEventListener('app-visit-ended', over)
-    return () => { window.removeEventListener('app-toast', on); window.removeEventListener('app-visit-ended', over) }
+    const over = () => setT((x) => x.filter((y) => y.kind === 'error' && !y.action))   // a sensitive page was closed: “Pay is now 33” goes with it
+    const newer = (e: Event) => setT((x) => x.filter((y) => !(y.kind === 'error' && y.about === (e as CustomEvent).detail)))   // that value is being saved again: its old "Try again" would write over it
+    window.addEventListener('app-toast', on); window.addEventListener('app-visit-ended', over); window.addEventListener('cell-saving', newer)
+    return () => { window.removeEventListener('cell-saving', newer); window.removeEventListener('app-toast', on); window.removeEventListener('app-visit-ended', over) }
   }, [])
+  // a save that takes long is said in words, with how long it has been going on
+  useSaving()
+  const [, tick] = useState(0), saving = runningNow(), wait = waitText(saving, Date.now()), busy = saving.length > 0
+  useEffect(() => { if (!busy) return; const t = window.setInterval(() => tick((n) => n + 1), 1000); return () => window.clearInterval(t) }, [busy])
   const press = (x: Toast) => { setT((a) => a.filter((y) => y.id !== x.id)); void x.action!.run() } // gone at once, so it is pressed once
   return (
     <div className="toasts" role="status" aria-live="polite">
-      {t.map((x) => <div key={x.id} className={'toast ' + x.kind + (x.action ? ' has-do' : '')}><span>{x.message}</span>{x.action && <button type="button" className="toast-do" onClick={() => press(x)}>{x.action.label}</button>}</div>)}
+      {wait && <div className="toast wait"><i className="tg-spin" aria-hidden="true" /><span>{wait}</span></div>}
+      {t.map((x) => <div key={x.id} className={'toast ' + x.kind + (x.action ? ' has-do' : '')}><span>{x.message}</span>{x.action && <button type="button" className="toast-do" onClick={() => press(x)}>{x.action.label}</button>}{x.action && x.kind === 'error' && <button type="button" className="toast-x" aria-label="Close this message" onClick={() => setT((a) => a.filter((y) => y.id !== x.id))}>✕</button>}</div>)}
     </div>
   )
 }
@@ -339,7 +373,7 @@ export function N8nPicker({ value, onChange }: { value?: string; onChange: (v?: 
   const def = list.find((x) => x.isDefault)
   return (
     <label>n8n instance
-      <select value={value ?? ''} onChange={(e) => onChange(e.target.value || undefined)}>
+      <select value={findConn(list, value)?.id ?? value ?? ''} onChange={(e) => onChange(e.target.value || undefined)}>
         <option value="">Default{def ? ` (${def.name})` : ''}</option>
         {list.filter((x) => !x.isDefault).map((x) => <option key={x.id} value={x.id}>{x.name}</option>)}
       </select>
@@ -365,7 +399,11 @@ function LinkValue({ block, field, value, onChange }: { block: Block; field: str
 function ValueBox({ col, value, onChange, block }: { col?: ColumnMeta; value: string; onChange: (v: string) => void; block?: Block }) {
   const t = col?.uidt
   if (t === 'Checkbox') return <select value={value === 'true' ? 'true' : 'false'} onChange={(e) => onChange(e.target.value)} aria-label="New value"><option value="true">Ticked</option><option value="false">Not ticked</option></select>
-  if (t === 'SingleSelect') return <select value={value} onChange={(e) => onChange(e.target.value)} aria-label="New value"><option value="">— empty —</option>{(col?.options ?? []).map((o) => <option key={o}>{o}</option>)}</select>
+  if (t === 'SingleSelect') return <select value={value} onChange={(e) => onChange(e.target.value)} aria-label="New value"><option value="">— empty —</option>{value && !col?.options?.includes(value) && <option value={value}>{value} (not one of its choices)</option>}{(col?.options ?? []).map((o) => <option key={o}>{o}</option>)}</select>
+  if (t === 'MultiSelect') {
+    const on = value.split(',').map((x) => x.trim()).filter(Boolean), all = [...(col?.options ?? []), ...on.filter((x) => !col?.options?.includes(x))]
+    return <span className="stack">{all.map((o) => <label key={o} className="check"><input type="checkbox" checked={on.includes(o)} onChange={(e) => onChange(all.filter((x) => (x === o ? e.target.checked : on.includes(x))).join(','))} />{o}</label>)}</span>
+  }
   if (t === 'Date') {
     const today = value.toLowerCase() === 'today'
     return (
@@ -408,10 +446,10 @@ function ValueBox({ col, value, onChange, block }: { col?: ColumnMeta; value: st
 const settable = (c: ColumnMeta) => isEditableType(c) || (!c.pk && isLinkType(c.uidt))
 /** Fields a copy button can carry over: not the key, not links, pictures or anything the database works out itself. */
 const COMPUTED = new Set(['Formula', 'Rollup', 'Lookup', 'CreatedTime', 'LastModifiedTime', 'CreatedBy', 'LastModifiedBy', 'AutoNumber', 'ID', 'QrCode', 'Barcode', 'Button', 'Count', 'Attachment'])
-export const copyable = (c: ColumnMeta) => !c.pk && !COMPUTED.has(c.uidt) && !isLinkType(c.uidt) && !/^((created|updated)[ _]?(at|by)|nc[ _]?order)$/i.test(c.title)
+export const copyable = (c: ColumnMeta) => !c.pk && !c.system && !COMPUTED.has(c.uidt) && !isLinkType(c.uidt) && !/^((created|updated)[ _]?(at|by)|nc[ _]?order)$/i.test(c.title)
 
 /** The list of fields a button sets and their values (shared by update and copy buttons). */
-function SetValues({ a, cols, upd, block, intro }: { a: ActionButton; cols: ColumnMeta[]; upd: (p: Partial<ActionButton>) => void; block?: Block; intro: string }) {
+export function SetValues({ a, cols, upd, block, intro }: { a: ActionButton; cols: ColumnMeta[]; upd: (p: Partial<ActionButton>) => void; block?: Block; intro: string }) {
   const set = a.set ?? []
   const usable = cols.filter(settable)
   const used = new Set([...set.map((x) => x.field), ...askedFields(a)])
@@ -446,7 +484,7 @@ const ShapePick = ({ value, onChange }: { value: ActionButton['shape']; onChange
 function UpdateCfg({ a, cols, upd, block }: { a: ActionButton; cols: ColumnMeta[]; upd: (p: Partial<ActionButton>) => void; block: Block }) {
   const usable = cols.filter(settable)
   const setFields = new Set((a.set ?? []).map((x) => x.field))
-  const promptable = usable.filter((c) => !setFields.has(c.title) || c.title === a.prompt?.field)
+  const promptable = usable.filter((c) => c.uidt !== 'MultiSelect').filter((c) => !setFields.has(c.title) || c.title === a.prompt?.field)
   return (
     <div className="stack">
       <SetValues a={a} cols={cols} upd={upd} block={block} intro="Pressing this button sets these fields on that record. Nothing else is needed." />
@@ -768,6 +806,7 @@ export function ActionsInspector({ block, sample, onChange, noBulk }: { block: B
         {list.map((a, i) => (
           <div className="actioncfg" key={a.id}>
             <input placeholder={labelHint(a)} value={a.label} onChange={(e) => upd(i, { label: e.target.value })} />
+            {buttonProblems(a, cols).map((p) => <div key={p} className="probe bad">{p}</div>)}
             {isUpdate(a) ? (
               <UpdateCfg a={a} cols={cols} upd={(p) => upd(i, p)} block={block} />
             ) : isDuplicate(a) ? (
@@ -849,7 +888,7 @@ export function PageButton({ block, getRows, pageName }: { block: Block; getRows
           setBusy(true)
           const rows = from ? getRows(from) : undefined
           if (rows === null) throw new Error('Nothing was sent: the list this button sends has not loaded the chosen dates yet. Try again when it has.')
-          notify(await runAction(b, block, {}, false, { page: pageName, ...(rows ? { rows } : {}) }))
+          if (!(await nextStep(b, block, {}, false, { page: pageName, ...(rows ? { rows } : {}) }))) return
           buzz()
           return true
         })}

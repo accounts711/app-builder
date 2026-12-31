@@ -39,8 +39,8 @@ function effective(b: BarFilter, columns: ColumnMeta[], st: BarState): [Cond, Fi
 }
 /** Fields a person may switch this filter to. */
 const fieldOptions = (b: BarFilter, columns: ColumnMeta[]) => {
-  const all = columns.filter((x) => !x.pk).map((x) => x.title)
-  const pick = b.fieldChoices?.length ? b.fieldChoices.filter((f) => all.includes(f)) : all
+  const all = columns.filter((x) => !x.pk)
+  const pick = b.fieldChoices?.length ? b.fieldChoices.filter((f) => all.some((x) => x.title === f)) : all.filter((x) => !x.system).map((x) => x.title)
   return pick.includes(b.field) ? pick : [b.field, ...pick]
 }
 
@@ -152,7 +152,7 @@ export function FilterBar(p: BarProps) { return useTouch() ? <TouchFilters {...p
 
 function SmallBar({ block, columns, rows, state, onChange, fixed }: BarProps) {
   const c = block.config
-  const allowed = (c.allowFilterFields?.length ? c.allowFilterFields : columns.filter((x) => !x.pk).map((x) => x.title))
+  const allowed = (c.allowFilterFields?.length ? c.allowFilterFields : columns.filter((x) => !x.pk && !x.system).map((x) => x.title))
   const dirty = state.adhoc.length > 0 || Object.keys(state.preset).length > 0 || state.match !== undefined
   // All / any: offered once there can be two filters. The designer picks the default and may lock it.
   const shown = (c.filterBar ?? []).filter((b) => b.field).length + state.adhoc.length
@@ -266,7 +266,7 @@ function BigValue({ item: i, rows, fixed }: { item: Item; rows: NcRecord[]; fixe
 function TouchFilters(props: BarProps) {
   const { block, columns, rows, state, onChange } = props, c = block.config
   const [open, setOpen] = useState(false)
-  const allowed = c.allowFilterFields?.length ? c.allowFilterFields : columns.filter((x) => !x.pk).map((x) => x.title)
+  const allowed = c.allowFilterFields?.length ? c.allowFilterFields : columns.filter((x) => !x.pk && !x.system).map((x) => x.title)
   const items = itemsOf(props, allowed), on = items.filter((i) => i.on)
   const any = (c.filterMatchLocked ? c.filterMatch : state.match ?? c.filterMatch) === 'any'
   if (!columns.length) return <div className="flt-bar" />   // the filters depend on the kind of each field, known in a moment

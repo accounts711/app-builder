@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react'
-import { getConnections, isDb } from './api'
+import { findConn, getConnections, isDb } from './api'
 import type { ConnInfo } from './api'
 import { N8nPicker } from './Actions'
 import { FiltersEditor } from './FilterEditor'
@@ -14,7 +14,7 @@ function Table({ value, conns, onChange }: { value: { connectionId?: string; tab
   useEffect(() => { let on = true; listTables(value.connectionId).then((t) => on && setTables(t)).catch(() => on && setTables([])); return () => { on = false } }, [value.connectionId])
   return (
     <>
-      {dbs.length > 1 && <label>Database connection<select value={value.connectionId ?? ''} onChange={(e) => onChange({ connectionId: e.target.value || undefined })}><option value="">Default{def ? ` (${def.name})` : ''}</option>{dbs.filter((x) => !x.isDefault).map((x) => <option key={x.id} value={x.id}>{x.name}</option>)}</select></label>}
+      {dbs.length > 1 && <label>Database connection<select value={findConn(conns, value.connectionId)?.id ?? value.connectionId ?? ''} onChange={(e) => onChange({ connectionId: e.target.value || undefined })}><option value="">Default{def ? ` (${def.name})` : ''}</option>{dbs.filter((x) => !x.isDefault).map((x) => <option key={x.id} value={x.id}>{x.name}</option>)}</select></label>}
       <label>Table<select value={value.tableId ?? ''} onChange={(e) => onChange({ connectionId: value.connectionId, tableId: e.target.value || undefined })}><option value="">— choose —</option>{value.tableId && !tables.some((t) => t.id === value.tableId) && <option value={value.tableId}>{value.tableId}</option>}{tables.map((t) => <option key={t.id} value={t.id}>{t.title}</option>)}</select></label>
     </>
   )
@@ -36,7 +36,7 @@ export function TimesInspector({ block, onChange }: { block: Block; onChange: (b
   const c: TimesConfig = block.config.times ?? { weekly: {}, blocked: {} }, w = c.weekly ?? {}, b = c.blocked ?? {}
   const set = (p: Partial<TimesConfig>) => onChange({ ...block, config: { ...block.config, times: { ...c, ...p } } })
   const wCols = useCols(w.tableId, w.connectionId), bCols = useCols(b.tableId, b.connectionId), shape = b.shape ?? 'day'
-  const conn = conns.find((x) => (b.connectionId ? x.id === b.connectionId : isDb(x.type) && x.isDefault))
+  const conn = b.connectionId ? findConn(conns, b.connectionId) : conns.find((x) => isDb(x.type) && x.isDefault)
   return (
     <>
       <details className="sect" open><summary>1 · The weekly times</summary>
@@ -59,7 +59,7 @@ export function TimesInspector({ block, onChange }: { block: Block; onChange: (b
             <Pick label="Date field" value={b.dateField} cols={bCols} kinds={['Date', 'SingleLineText']} onChange={(dateField) => set({ blocked: { ...b, dateField } })} />
             <Pick label="Blocked time field" value={b.timeField} cols={bCols} kinds={[...TEXT, ...(shape === 'time' ? ['SingleSelect', 'Time'] : ['MultiSelect'])]} onChange={(timeField) => set({ blocked: { ...b, timeField } })} />
             <Pick label="Reason field (only staff see it)" value={b.reasonField} cols={bCols} kinds={TEXT} none="— no reasons —" onChange={(reasonField) => set({ blocked: { ...b, reasonField } })} />
-            <small className="hint">Times are written the way the weekly table writes them. Opening a day empties its times and never deletes the row.</small>
+            <small className="hint">Times are written the way the weekly table writes them. Opening a day empties its times and never deletes the row: a row with no times counts as open, here and in what the webhook below is sent (that day with an empty list). If the website reads this table itself, it must read such a row as open too.</small>
             {conn && conn.writable === false && <small className="ss-err">Editing is switched off for this database connection, so nothing can be saved. Allow it in Settings.</small>}
           </>}
         </div>

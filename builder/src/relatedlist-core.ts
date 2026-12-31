@@ -1,6 +1,7 @@
 // A related list on a page: parent rows (sessions, say) in order, which are over, which one opens by itself, and parents with the
 // same heading taken together. Pure: tests load this file directly.
 import { parseDateTime } from './format-core.ts'
+import { pairsOf } from './pair-core.ts'
 import { headingText } from './heading-core.ts'
 import { filterMatches } from './filter-core.ts'
 import type { BlockConfig, ColumnMeta, NcRecord, RelatedAction } from './types'
@@ -23,11 +24,25 @@ export function momentOf(v: unknown, end = false): number | undefined {
   return m ? +new Date(+m[1], +m[2] - 1, +m[3] + (end ? 1 : 0)) : undefined
 }
 export const startFieldOf = (c: Cfg) => c.startField ?? c.dateScope?.field
-/** When a parent is over; undefined when nothing says. */
-export function overAt(row: NcRecord, c: Cfg): number | undefined {
-  const end = c.endField ? momentOf(row[c.endField], true) : undefined
-  if (end !== undefined) return end
-  const f = startFieldOf(c), v = f ? row[f] : undefined, start = momentOf(v)
+/** The one value of a looked-up field; anything else as it is. */
+const single = (v: unknown) => (Array.isArray(v) && v.length === 1 ? v[0] : v)
+/** The end field: the chosen one, or (unless a length was set) the one whose name goes with the start's: "Start" and "End". */
+export function endFieldOf(c: Cfg, cols: ColumnMeta[] = []): string | undefined {
+  return c.endField ?? (c.lasts ? undefined : pairsOf(cols).find((p) => p.start === startFieldOf(c))?.end)
+}
+/**
+ * When a parent is over; undefined when nothing says. An end that is only a time of day is on the day of the start, or on the next
+ * one when it is earlier than the start (22:00 to 01:00).
+ */
+export function overAt(row: NcRecord, c: Cfg, cols?: ColumnMeta[]): number | undefined {
+  const f = startFieldOf(c), v = f ? single(row[f]) : undefined, start = momentOf(v), e = endFieldOf(c, cols), last = e ? single(row[e]) : undefined
+  const end = momentOf(last, true)
+  if (end !== undefined && (c.endField || start === undefined || end >= start)) return end
+  const at = /^(\d{2}):(\d{2})(:\d{2}(\.\d+)?)?$/.exec(String(last ?? '').trim())
+  if (at && start !== undefined) {
+    const d = new Date(start), dayOnly = /^\d{4}-\d{2}-\d{2}$/.test(String(v).trim()), on = (n: number) => +new Date(d.getFullYear(), d.getMonth(), d.getDate() + n, +at[1], +at[2])
+    return on(dayOnly ? (+at[1] < 6 ? 1 : 0) : on(0) <= start ? 1 : 0)   // (no time to compare with: one in the small hours is the night after)
+  }
   if (start === undefined) return undefined
   return /^\d{4}-\d{2}-\d{2}$/.test(String(v).trim()) ? momentOf(v, true) : start + (c.lasts && c.lasts > 0 ? c.lasts : LASTS_MIN) * 60000
 }
@@ -56,13 +71,13 @@ export interface Parent { id: string; title: string; rows: NcRecord[]; keys: unk
  * of their own). With `finishedLast`, what is over moves to the end; the order is otherwise that of the rows.
  */
 export function parentsOf(rows: NcRecord[], cols: ColumnMeta[], c: Cfg, now: number): Parent[] {
-  const pk = cols.find((x) => x.pk)?.title, first = cols.find((x) => !x.pk)?.title
+  const pk = cols.find((x) => x.pk)?.title, first = cols.find((x) => !x.pk && !x.system)?.title
   const by = new Map<string, Parent>()
   rows.forEach((r, i) => {
     const key = pk ? r[pk] : undefined
     const title = (c.titleTemplate?.trim() ? headingText(c.titleTemplate, '', [r], cols) : headingText(first ? `{first:${first}}` : '', '', [r], cols)) || 'Untitled'
     const id = c.sameHeading ? 't:' + title.toLowerCase() : 'k:' + String(key ?? i)
-    const t = overAt(r, c), over = t !== undefined && t <= now, f = startFieldOf(c), began = f ? momentOf(r[f]) : undefined, on = !over && t !== undefined && began !== undefined && began - Math.max(0, c.soonMin ?? 0) * 60000 <= now, p = by.get(id)
+    const t = overAt(r, c, cols), over = t !== undefined && t <= now, f = startFieldOf(c), began = f ? momentOf(single(r[f])) : undefined, on = !over && t !== undefined && began !== undefined && began - Math.max(0, c.soonMin ?? 0) * 60000 <= now, p = by.get(id)
     if (p) { p.rows.push(r); p.keys.push(key); p.over &&= over; p.now ||= on } else by.set(id, { id, title, rows: [r], keys: [key], over, now: on, start: began })
   })
   const all = [...by.values()]

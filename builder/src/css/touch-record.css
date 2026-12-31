@@ -35,7 +35,7 @@
 .touch .frame .rec-canvas.one > .rec-item.grp { align-self: stretch; }
 .touch .frame .rec-canvas.one > .rec-item.btn { min-height: 56px; }
 .touch .frame .grp-title { font-size: 17px; }
-.touch .frame .rec-canvas.one .grp-title { height: 48px; }
+.touch .frame .rec-canvas.one .rec-item.grp:not(.grp-room) .grp-title { min-height: 48px; }
 .touch .frame .rec-item.rel { overflow: visible; }
 .touch .frame .rec-grid { gap: 12px; }
 .touch .frame .rec-grid.two { grid-template-columns: repeat(auto-fit, minmax(min(230px, 100%), 1fr)) !important; }

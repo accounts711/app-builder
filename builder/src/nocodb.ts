@@ -1,11 +1,14 @@
-import { errorText, getBaseIds, getConnections } from './api'
+import { errorText, findConn, getBaseIds, getConnections } from './api'
 import { firstImage } from './attachments'
 import { DEMO, demoColumns, demoLinked, demoRows, demoTables, demoViewFilter } from './demo'
 import { FilterCodeError, filterMatches, filtersWhere, markDateFilters } from './filter-core'
+import { INTERNAL_NAME } from './layout-core'
 import type { ColumnMeta, Filter, NcRecord, Sort, TableMeta, ViewMeta } from './types'
 import { parseWhere, whereFields, whereMatches } from './where'
 import type { WhereNode } from './where'
-import { pokeLive } from './live'
+import { noteClock, pokeLive } from './live'
+import { inTurn, type ReadKind } from './read-queue'
+import { filesIn, pictureLinks } from './picture-core'
 import { dropSaved, putSaved, savedSlot, takeSaved } from './saved'
 
 export const LAYOUT_TABLE = 'app_builder_layouts'
@@ -21,7 +24,7 @@ const withCode = (msg: string, code?: string) => (code && inEditor() ? `${msg} F
 async function ncError(r: Response, path: string): Promise<Error> {
   const msg = await errorText(r, 'NocoDB')
   const m = /[?&]where=([^&]*)/.exec(path)
-  const plain = () => Object.assign(new Error(msg), { status: r.status })
+  const plain = () => Object.assign(new Error(msg), { status: r.status, ...(r.status === 404 && /not set up here yet/.test(msg) ? { noTable: true } : {}) })   // (the server says that, tableGone)
   if (!m || (r.status !== 400 && r.status !== 422)) return plain()
   let code = m[1]
   try { code = decodeURIComponent(code) } catch { /* keep as sent */ }
@@ -30,11 +33,31 @@ async function ncError(r: Response, path: string): Promise<Error> {
   return Object.assign(new Error(withCode(`NocoDB could not use this element’s filters (${why}).`, code)), { filter: true, status: r.status })
 }
 
-async function req<T>(path: string, conn?: string): Promise<T> {
-  const r = await fetch(nocoPrefix(conn) + path)
-  if (r.status === 401) { window.dispatchEvent(new Event('app-signed-out')); throw new Error('Not allowed (401). You may be signed out, or the token saved for this connection has run out.') }
-  if (!r.ok) throw await ncError(r, path)
-  return r.json() as Promise<T>
+const kindOf = (path: string): ReadKind => (path.startsWith('/api/v2/meta/') ? 'fields' : 'data')
+/** One read, when it is its turn (see read-queue.ts). */
+function req<T>(path: string, conn?: string, kind = kindOf(path)): Promise<T> {
+  return inTurn(conn, kind, async () => {
+    const r = await fetch(nocoPrefix(conn) + path)
+    if (r.status === 401) { window.dispatchEvent(new Event('app-signed-out')); throw new Error('Not allowed (401). You may be signed out, or the token saved for this connection has run out.') }
+    if (!r.ok) throw await ncError(r, path)
+    if (kind === 'check') noteClock(r.headers.get('date'))
+    return r.json() as Promise<T>
+  })
+}
+
+/** Remembers which records these pictures belong to, so new links can be asked for when theirs run out (picture-core.ts). */
+function notePictures(conn: string | undefined, table: string | (() => Promise<string | undefined>), rows: NcRecord[]) {
+  if (!rows.some((r) => Object.values(r).some((v) => typeof v === 'object' ? Array.isArray(v) && filesIn(v).length : filesIn(v).length))) return
+  pictureLinks.noting((async () => {
+    const t = typeof table === 'string' ? table : await table(), pk = t && (await getColumns(t, conn)).find((c) => c.pk)?.title
+    if (t && pk) pictureLinks.note(conn, t, pk, rows)
+  })())
+}
+// (asked like any other list, so with the same rules; "pictures=fresh" has NocoDB itself answer, as only it can sign links)
+pictureLinks.ask = async (conn, table, pk, keys, fields) => {
+  keys = keys.filter((k) => /^[\w-]+$/.test(k))   // (others can't be carried in a filter)
+  if (!keys.length) return []
+  return (await req<{ list?: NcRecord[] }>(`/api/v2/tables/${encodeURIComponent(table)}/records?limit=${keys.length}${fieldsPart([pk, ...fields])}&where=${encodeURIComponent(`(${pk},in,${keys.join(',')})`)}&pictures=fresh`, conn, 'now')).list ?? []
 }
 
 const asked = new Map<string, number>()   // the newest request per address: an older one that lands later is not kept
@@ -44,7 +67,7 @@ const asked = new Map<string, number>()   // the newest request per address: an 
  */
 async function reqSaved<T>(path: string, conn: string | undefined, table: string, signal?: AbortSignal, fresh?: (now: T) => void): Promise<T> {
   const url = nocoPrefix(conn) + path
-  const ask = async () => {
+  const ask = () => inTurn(conn, kindOf(path), async () => {
     const mine = savedSlot(), n = (asked.get(url) ?? 0) + 1
     asked.set(url, n)
     const r = await fetch(url, { signal })
@@ -54,7 +77,7 @@ async function reqSaved<T>(path: string, conn: string | undefined, table: string
     if (asked.get(url) === n) putSaved(url, text, mine)
     fresh?.(now)
     return text
-  }
+  }, signal)
   const old = await takeSaved(url)
   if (old === undefined) return JSON.parse(await ask()) as T
   // (told to read again rather than handed this answer: someone may have changed a record while it was on its way)
@@ -63,12 +86,14 @@ async function reqSaved<T>(path: string, conn: string | undefined, table: string
 }
 
 /** Like req, but an empty answer (or null) is undefined instead of an error. */
-async function reqMaybe<T>(path: string, conn?: string): Promise<T | undefined> {
-  const r = await fetch(nocoPrefix(conn) + path)
-  if (r.status === 401) { window.dispatchEvent(new Event('app-signed-out')); throw new Error('Not allowed (401). You may be signed out, or the token saved for this connection has run out.') }
-  if (!r.ok) throw await ncError(r, path)
-  const t = (await r.text()).trim()
-  return t && t !== 'null' ? (JSON.parse(t) as T) : undefined
+function reqMaybe<T>(path: string, conn?: string): Promise<T | undefined> {
+  return inTurn(conn, kindOf(path), async () => {
+    const r = await fetch(nocoPrefix(conn) + path)
+    if (r.status === 401) { window.dispatchEvent(new Event('app-signed-out')); throw new Error('Not allowed (401). You may be signed out, or the token saved for this connection has run out.') }
+    if (!r.ok) throw await ncError(r, path)
+    const t = (await r.text()).trim()
+    return t && t !== 'null' ? (JSON.parse(t) as T) : undefined
+  })
 }
 
 /**
@@ -128,10 +153,16 @@ export function getTableTitle(tableId: string, conn?: string): Promise<string> {
   return p
 }
 
-interface NcColumn { id?: string; title: string; uidt: string; pk?: boolean; colOptions?: { options?: { title: string; color?: string }[]; fk_related_model_id?: string; type?: string } }
+interface NcColumn { id?: string; title: string; uidt: string; pk?: boolean; system?: boolean; colOptions?: { options?: { title: string; color?: string }[]; fk_related_model_id?: string; type?: string } }
+/**
+ * NocoDB's own bookkeeping, which nobody made: what it marks as `system`, and the keys behind links. Not when a record was created
+ * and last changed, which people do look at. (By name too: an older NocoDB, or its tables read as plain Postgres, marks nothing.)
+ */
+const isInternal = (c: NcColumn) => !c.pk && !['CreatedTime', 'LastModifiedTime'].includes(c.uidt) && (!!c.system || c.uidt === 'ForeignKey' || INTERNAL_NAME.test(c.title))
 /** Columns as the builder sees them: title, type, key, the choices (and their NocoDB colours) of select fields, and where link fields point. */
 export function toColumnMeta(c: NcColumn): ColumnMeta {
   const out: ColumnMeta = { title: c.title, uidt: c.uidt, pk: c.pk }
+  if (isInternal(c)) out.system = true
   if (c.id) out.id = c.id
   const opts = c.colOptions?.options
   if (opts) {
@@ -181,7 +212,7 @@ export function buildWhere(filters: Filter[] = [], code?: string, postgres = fal
 async function withDates(tableId: string, opts: QueryOpts): Promise<QueryOpts> {
   // A Postgres connection reads filter code with a real grammar (server/where.mjs), so NocoDB's limits don't apply there.
   const postgres = !DEMO && (opts.filters?.length || opts.where?.trim() || opts.extra)
-    ? await getConnections().then((cs) => cs.find((c) => (opts.conn ? c.id === opts.conn : c.isDefault && c.type !== 'n8n'))?.type === 'postgres', () => false)
+    ? await getConnections().then((cs) => (opts.conn ? findConn(cs, opts.conn) : cs.find((c) => c.isDefault && c.type !== 'n8n'))?.type === 'postgres', () => false)
     : false
   if (!opts.filters?.length) return { ...opts, postgres }
   const cols = await getColumns(tableId, opts.conn, opts.saved).catch(() => [] as ColumnMeta[])
@@ -195,7 +226,7 @@ export async function countRecords(tableId: string, opts: QueryOpts = {}): Promi
   const where = buildWhere(opts.filters, opts.where, opts.postgres, opts.extra)
   const path = `/api/v2/tables/${tableId}/records/count?` +
     (opts.viewId ? `viewId=${encodeURIComponent(opts.viewId)}&` : '') + (where ? `where=${encodeURIComponent(where)}` : '')
-  const r = await together(['count', opts.conn, path, !!opts.saved], () => (opts.saved ? reqSaved<{ count?: number }>(path, opts.conn, tableId) : req<{ count?: number }>(path, opts.conn)))
+  const r = await together(['count', opts.conn, path, !!opts.saved], () => (opts.saved ? reqSaved<{ count?: number }>(path, opts.conn, tableId) : req<{ count?: number }>(path, opts.conn, opts.check ? 'check' : undefined)))
   if (typeof r.count !== 'number') throw new Error('No count')
   return r.count
 }
@@ -217,37 +248,61 @@ export interface QueryOpts {
   extra?: WhereNode
   /** May be answered with this person's last copy first (see reqSaved). Only for elements kept up to date by startLive. */
   saved?: boolean
+  /** For something a person has just clicked: it does not wait for what else the page is reading. */
+  now?: boolean
+  /** Part of a "has anything changed?" check: it waits for the records themselves. */
+  check?: boolean
   /** set by withDates */
   postgres?: boolean
 }
 
 const noUpdatedAt = new Set<string>()  // tables (by connection|id) that have no UpdatedAt column
+const checking = new Map<string, Promise<string>>()   // the check of a table that is on its way: everything showing the table waits for the same one
 /**
- * Cheap change detector for live updates: ONE request with limit=1 returning the row count and the newest
- * UpdatedAt. If it differs from last time, the caller refetches. Tables without UpdatedAt fall back to
- * count + a coarse 2-minute bucket (so edits are still picked up, just later).
+ * Cheap change detector for live updates: ONE request with limit=1 returning the row count and the newest UpdatedAt of the whole
+ * table (no filters: every element showing the table shares it, and any change to a record of theirs changes it). If it differs
+ * from last time, the caller refetches. Only those two fields are asked for, or the database works out every formula and link
+ * of a row for nothing. Tables without UpdatedAt fall back to count + a coarse 2-minute bucket (so edits are still picked up,
+ * just later).
  */
-export async function getSignature(tableId: string, opts: QueryOpts = {}): Promise<string> {
-  if (DEMO) return 'demo'
-  opts = await withDates(tableId, opts)
-  const where = buildWhere(opts.filters, opts.where, opts.postgres, opts.extra)
-  const base = `/api/v2/tables/${tableId}/records?limit=1` +
-    (opts.viewId ? `&viewId=${encodeURIComponent(opts.viewId)}` : '') +
-    (where ? `&where=${encodeURIComponent(where)}` : '')
-  return together(['signature', opts.conn, base], () => readSignature(tableId, base, opts.conn))
-}
-async function readSignature(tableId: string, base: string, conn?: string): Promise<string> {
-  type R = { list: NcRecord[]; pageInfo?: { totalRows?: number } }
+export function getSignature(tableId: string, conn?: string): Promise<string> {
+  if (DEMO) return Promise.resolve('demo')
   const nk = (conn ?? '') + '|' + tableId
-  if (!noUpdatedAt.has(nk)) {
+  let p = checking.get(nk)
+  if (!p) {
+    // (the day is part of it: what "today" means in a filter changes at midnight, without any record changing)
+    p = readSignature(tableId, nk, conn).then((s) => `${new Date().toDateString()} ${s}`).finally(() => { checking.delete(nk) })
+    checking.set(nk, p)
+  }
+  return p
+}
+const ELSEWHERE = ['Lookup', 'Rollup', 'Links', 'LinkToAnotherRecord', 'Formula']
+/**
+ * The same for an element that shows a view, or filters on something worked out from other tables: a record can start or stop matching
+ * without a change in the table itself, so how many match is part of it too.
+ */
+export async function questionSignature(tableId: string, opts: QueryOpts): Promise<string> {
+  const sig = await getSignature(tableId, opts.conn)
+  if (DEMO) return sig
+  const used = opts.viewId || opts.filters?.length || opts.where?.trim() ? await getColumns(tableId, opts.conn).catch(() => [] as ColumnMeta[]) : []
+  const apart = used.some((c) => ELSEWHERE.includes(c.uidt) && (opts.filters?.some((f) => f.field === c.title) || opts.where?.includes(`(${c.title},`)))
+  return opts.viewId || apart ? `${await countRecords(tableId, { ...opts, check: true })} matching, ${sig}` : sig
+}
+async function readSignature(tableId: string, nk: string, conn?: string): Promise<string> {
+  type R = { list: NcRecord[]; pageInfo?: { totalRows?: number } }
+  const base = `/api/v2/tables/${tableId}/records?limit=1`
+  // (a table can have the one and not the other, and is then refused when asked for both)
+  if (!noUpdatedAt.has(nk)) for (const fields of ['UpdatedAt,CreatedAt', 'UpdatedAt']) {
     try {
-      const r = await req<R>(base + '&sort=-UpdatedAt', conn)
+      const r = await req<R>(`${base}&fields=${encodeURIComponent(fields)}&sort=-UpdatedAt`, conn, 'check')
       const u = r.list[0]?.UpdatedAt ?? r.list[0]?.CreatedAt
       if (u !== undefined || r.list.length === 0) return `${r.pageInfo?.totalRows ?? r.list.length}|${u ?? ''}`
-    } catch { /* the table has no UpdatedAt column (a filter problem shows up in the request below too) */ }
-    noUpdatedAt.add(nk)
+      break
+    } catch (e) { if (![400, 404, 422].includes((e as { status?: number }).status ?? 0)) throw e }   // the database is busy or away: that says nothing about its fields
   }
-  const r = await req<R>(base, conn)
+  noUpdatedAt.add(nk)
+  const pk = (columnCache.get(nk) ?? columnCopies.get(nk))?.find((c) => c.pk)?.title   // (only the count is needed)
+  const r = await req<R>(base + fieldsPart(pk ? [pk] : []), conn, 'check')
   return `${r.pageInfo?.totalRows ?? r.list.length}|bucket${Math.floor(Date.now() / 120000)}`
 }
 
@@ -290,12 +345,13 @@ export async function getPage(tableId: string, limit = 200, opts: QueryOpts = {}
     (where ? `&where=${encodeURIComponent(where)}` : '') +
     (opts.sort?.field ? `&sort=${encodeURIComponent((opts.sort.dir === 'desc' ? '-' : '') + opts.sort.field)}` : '')
   const fields = fieldsPart(opts.fields)
-  const got = await together(['rows', opts.conn, tableId, limit, fields, extra, !!opts.saved], () => readRows(tableId, limit, fields, extra, opts.conn, opts.saved))
+  const got = await together(['rows', opts.conn, tableId, limit, fields, extra, !!opts.saved, !!opts.now], () => readRows(tableId, limit, fields, extra, opts.conn, opts.saved, opts.now))
+  notePictures(opts.conn, tableId, got.rows)
   // a list of its own for every caller (the rows in it are shared: nothing changes a loaded row in place)
   return { rows: [...got.rows], total: got.total }
 }
-async function readRows(tableId: string, limit: number, fields: string, extra: string, conn?: string, saved?: boolean): Promise<RowsPage> {
-  const read = (f: string) => readPages((offset, n) => { const path = `/api/v2/tables/${tableId}/records?limit=${n}&offset=${offset}${f}${extra}`; return saved ? reqSaved<Page>(path, conn, tableId) : req<Page>(path, conn) }, limit)
+async function readRows(tableId: string, limit: number, fields: string, extra: string, conn?: string, saved?: boolean, now?: boolean): Promise<RowsPage> {
+  const read = (f: string) => readPages((offset, n) => { const path = `/api/v2/tables/${tableId}/records?limit=${n}&offset=${offset}${f}${extra}`; return saved ? reqSaved<Page>(path, conn, tableId) : req<Page>(path, conn, now ? 'now' : undefined) }, limit)
   try { return await read(fields) } catch (e) {
     // A field renamed or removed since the table's fields were read is refused by name. Read everything, as without a list,
     // rather than lose the whole element, and look the fields up again next time.
@@ -384,6 +440,7 @@ export async function getLinked(tableId: string, linkColId: string, key: unknown
     if (!Array.isArray((res as { list?: unknown }).list) || (res as { pageInfo?: { isLastPage?: boolean } }).pageInfo?.isLastPage || list.length < page) break
     offset += page
   }
+  notePictures(opts.conn, async () => (await getColumns(tableId, opts.conn)).find((c) => c.id === linkColId)?.linkTo, out)
   return out
 }
 
@@ -394,7 +451,9 @@ export async function getRecord(tableId: string, key: unknown, conn?: string): P
     if (!r) throw new Error('That record no longer exists.')
     return { ...r }
   }
-  return req<NcRecord>(`/api/v2/tables/${encodeURIComponent(tableId)}/records/${encodeURIComponent(String(key))}`, conn)
+  const row = await req<NcRecord>(`/api/v2/tables/${encodeURIComponent(tableId)}/records/${encodeURIComponent(String(key))}`, conn, 'now')
+  notePictures(conn, tableId, [row])
+  return row
 }
 
 /**
@@ -404,7 +463,7 @@ export async function getRecord(tableId: string, key: unknown, conn?: string): P
  */
 export async function fullRow(tableId: string, keyField: string, key: unknown, opts: { viewId?: string; conn?: string } = {}): Promise<NcRecord> {
   const filters: Filter[] = [{ field: keyField, op: 'eq', value: String(key) }]
-  const ask = async (viewId?: string) => (await getRecords(tableId, 1, { filters, viewId, conn: opts.conn }))[0]
+  const ask = async (viewId?: string) => (await getRecords(tableId, 1, { filters, viewId, conn: opts.conn, now: true }))[0]
   try {
     const row = await ask(opts.viewId) ?? (opts.viewId ? await ask() : undefined)
     if (row) return row
@@ -441,11 +500,13 @@ export interface AllRecordsOpts {
 }
 export interface AllRecords { rows: NcRecord[]; total?: number; truncated: boolean }
 
-async function reqAbortable<T>(path: string, conn: string | undefined, signal?: AbortSignal): Promise<T> {
-  const r = await fetch(nocoPrefix(conn) + path, { signal })
-  if (r.status === 401) { window.dispatchEvent(new Event('app-signed-out')); throw new Error('Not allowed (401). You may be signed out, or the token saved for this connection has run out.') }
-  if (!r.ok) throw await ncError(r, path)
-  return r.json() as Promise<T>
+function reqAbortable<T>(path: string, conn: string | undefined, signal?: AbortSignal): Promise<T> {
+  return inTurn(conn, kindOf(path), async () => {
+    const r = await fetch(nocoPrefix(conn) + path, { signal })
+    if (r.status === 401) { window.dispatchEvent(new Event('app-signed-out')); throw new Error('Not allowed (401). You may be signed out, or the token saved for this connection has run out.') }
+    if (!r.ok) throw await ncError(r, path)
+    return r.json() as Promise<T>
+  }, signal)
 }
 
 /**
@@ -486,7 +547,9 @@ export async function getAllRecords(tableId: string, o: AllRecordsOpts = {}): Pr
     catch (e) { inner.abort(e); throw e }
   }
   try {
-    return await readPages(page, cap, { pageSize: o.pageSize, stopped: () => inner.signal.aborted, onProgress: o.onProgress })
+    const got = await readPages(page, cap, { pageSize: o.pageSize, stopped: () => inner.signal.aborted, onProgress: o.onProgress })
+    notePictures(o.conn, tableId, got.rows)
+    return got
   } finally {
     o.signal?.removeEventListener('abort', onOuter)
   }

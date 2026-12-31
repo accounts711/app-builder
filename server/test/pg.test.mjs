@@ -339,3 +339,40 @@ for (const m of modes) {
     } finally { await db.query(`DROP TABLE IF EXISTS ${dt}`); await db.query(`DROP TABLE IF EXISTS ${mt}`) }
   })
 }
+
+test('postgres: narrowing the moments down before their day is worked out never changes which records are found', opts, async () => {
+  const { buildWhere } = await import('../pgdb.mjs'), was = process.env.STUDIO_TZ
+  try {
+    // (clocks going back across midnight, a day that was skipped, and the zones furthest from UTC)
+    for (const [zone, day] of [['Europe/Dublin', '2026-10-25'], ['America/St_Johns', '2010-11-07'], ['America/Havana', '2026-11-01'], ['Pacific/Apia', '2011-12-30'], ['Pacific/Kiritimati', '2026-03-01'], ['Etc/GMT+12', '2026-03-01']]) for (const time of ['timestamp', 'timestamptz']) {
+      process.env.STUDIO_TZ = zone
+      const from = `(SELECT m::${time} AS at FROM generate_series('${day}'::timestamp - interval '6 days', '${day}'::timestamp + interval '6 days', '10 minutes') m UNION ALL VALUES (NULL::${time}), ('infinity'), ('-infinity')) x`
+      const its = `(at ${time === 'timestamp' ? "AT TIME ZONE 'UTC' " : ''}AT TIME ZONE '${zone}')::date`
+      for (const [op, value, plain] of [['eq', day, '= $1'], ['gt', day, '> $1'], ['gte', day, '>= $1'], ['lt', day, '< $1'], ['lte', day, '<= $1'], ['btw', `${day},${day}`, 'BETWEEN $1 AND $1'], ['nbtw', `${day},${day}`, 'NOT BETWEEN $1 AND $1']]) {
+        const params = [], where = buildWhere(`(at,${op},${value})`, [{ name: 'at', title: 'at', uidt: 'DateTime', base: 'DateTime', time }], params)
+        const found = async (w, v) => (await db.query(`SELECT count(*)::int AS n, md5(string_agg(at::text, ',' ORDER BY at)) AS all FROM ${from} ${w}`, v)).rows[0]
+        assert.deepEqual(await found(where, params), await found(`WHERE ${its} ${plain}`, [day]), `${zone} ${time} ${op}`)
+      }
+    }
+  } finally { if (was === undefined) delete process.env.STUDIO_TZ; else process.env.STUDIO_TZ = was }
+})
+
+test('postgres: a page of a list, its order and its total are the same however the table is made', opts, async () => {
+  const S = `${SCHEMA}_pages`
+  await db.query(`DROP SCHEMA IF EXISTS ${S} CASCADE; CREATE SCHEMA ${S}; CREATE TABLE ${S}.plain (id serial PRIMARY KEY, day date, note text); INSERT INTO ${S}.plain (day, note) SELECT date '2026-01-01' + g % 5, 'n' || g FROM generate_series(1, 53) g;
+    CREATE TABLE ${S}.keyless AS SELECT * FROM ${S}.plain; CREATE VIEW ${S}.seen AS SELECT * FROM ${S}.plain;
+    CREATE TABLE ${S}.parent (LIKE ${S}.plain); CREATE TABLE ${S}.child () INHERITS (${S}.parent); INSERT INTO ${S}.parent SELECT * FROM ${S}.plain WHERE id <= 20; INSERT INTO ${S}.child SELECT * FROM ${S}.plain WHERE id > 20;
+    CREATE TABLE ${S}.parts (id int, day date, note text, PRIMARY KEY (id)) PARTITION BY RANGE (id); CREATE TABLE ${S}.p1 PARTITION OF ${S}.parts FOR VALUES FROM (0) TO (30); CREATE TABLE ${S}.p2 PARTITION OF ${S}.parts FOR VALUES FROM (30) TO (99); INSERT INTO ${S}.parts SELECT * FROM ${S}.plain`)
+  const { handleApi, dropPools } = await import('../pgdb.mjs'), conn = { id: 'pages', host: HOST, port: Number(PGPORT), user: USER, secret: PASS, database: DB, schema: S }
+  try {
+    for (const t of ['plain', 'keyless', 'seen', 'parent', 'parts']) for (const [size, where, total] of [[10, '', 53], [53, '', 53], [4, '(day,eq,2026-01-02)', 11], [11, '(day,eq,2026-01-02)', 11], [10, '(note,eq,none)', 0]]) {
+      const ids = [], days = []
+      for (let offset = 0; offset === 0 || offset < total; offset += size) {
+        const r = await handleApi(conn, `api/v2/tables/${t}/records`, new URLSearchParams({ sort: '-day', limit: size, offset, where }))
+        assert.equal(r.pageInfo.totalRows, total, `${t} ${where} from ${offset}`); assert.equal(r.pageInfo.isLastPage, offset + size >= total)
+        ids.push(...r.list.map((x) => x.id)); days.push(...r.list.map((x) => x.day))
+      }
+      assert.equal(new Set(ids).size, total, `${t} ${where}: every record once`); assert.deepEqual(days, [...days].sort().reverse())
+    }
+  } finally { dropPools(); await db.query(`DROP SCHEMA IF EXISTS ${S} CASCADE`) }
+})
