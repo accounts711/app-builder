@@ -198,7 +198,7 @@ export type SslMode = 'off' | 'require' | 'verify'
 /** `baseId` is the first (main) base; `bases` lists every base the connection holds, with their names, when it has several. */
 export interface ConnInfo { id: string; type: ConnType; name: string; baseId?: string; bases?: { id: string; title: string }[]; isDefault: boolean; writable?: boolean; pollSeconds?: number }
 /** Full details for the Settings screen. Secrets are never included, only whether one is saved. */
-export interface ConnFull extends ConnInfo { url: string; headerName?: string; host?: string; port?: number | string; database?: string; user?: string; ssl?: boolean; sslMode?: SslMode; sslCa?: string; friendlyNames?: boolean; schema?: string; hasSecret: boolean; readonly: boolean }
+export interface ConnFull extends ConnInfo { url: string; headerName?: string; host?: string; port?: number | string; database?: string; user?: string; ssl?: boolean; sslMode?: SslMode; sslCa?: string; friendlyNames?: boolean; schema?: string; hasSecret: boolean; readonly: boolean; /** The Postgres connection this NocoDB connection's data is read from, when that is on. */ direct?: string }
 export interface ConnBody { type?: ConnType; name?: string; url?: string; secret?: string; baseId?: string; bases?: { id: string; title: string }[]; headerName?: string; host?: string; port?: number | string; database?: string; user?: string; ssl?: boolean; sslMode?: SslMode; sslCa?: string; friendlyNames?: boolean; schema?: string; writable?: boolean; pollSeconds?: number | string }
 export interface ProbeResult { ok: boolean; message: string; bases?: { id: string; title: string }[] }
 
@@ -248,6 +248,12 @@ export async function deleteConnection(id: string) { await call(`/api/connection
 export async function makeDefaultConnection(id: string) { await call(`/api/connections/${id}/default`, { method: 'POST' }); changed() }
 /** Settings: does this NocoDB connection allow reading record history (needed for "also show changes made in NocoDB")? */
 export const testNocoHistory = (id: string) => call<ProbeResult>(`/api/connections/${id}/history-test`, { method: 'POST' })
+/** A NocoDB connection read straight from the Postgres database behind it (server/names.mjs). */
+export interface DirectReport { ok: boolean; tables: { matched: number; missing: string[] }; problems: { app: string; page: string; block: string; text: string }[]; counts: { table: string; nocodb: number | null; postgres: number | null }[] }
+export interface DirectState { pg: string; on: boolean; /** On, and really being used: not when the Postgres connection or the names are gone. */ inUse?: boolean; at: number | null; report: DirectReport | null }
+export const getDirect = (id: string) => call<DirectState>(`/api/connections/${id}/direct`)
+export const checkDirect = (id: string, pg: string) => call<DirectReport>(`/api/connections/${id}/direct/check`, { method: 'POST', body: JSON.stringify({ pg }) })
+export async function setDirect(id: string, pg: string, on: boolean) { const r = await call<DirectState>(`/api/connections/${id}/direct`, { method: 'PUT', body: JSON.stringify({ pg, on }) }); changed(); return r }
 export const testConnection = (body: ConnBody & { id?: string }) => call<ProbeResult>('/api/connections/test', { method: 'POST', body: JSON.stringify(body) })
 
 // Demo mode keeps apps in this browser only, so view/edit mode can be tried without a server.
@@ -449,7 +455,8 @@ export async function runRecordAction(appId: number, blockId: string, button: Ac
       if (!s.field) continue
       const was = r[s.field]
       let v: unknown = s.value
-      if (types[s.field] === 'Date' && String(v).toLowerCase() === 'today') v = new Date().toISOString().slice(0, 10)
+      if (types[s.field] === 'Date' && /^(today|now)$/i.test(String(v))) v = new Date().toISOString().slice(0, 10)
+      else if (types[s.field] === 'Time' && /^now$/i.test(String(v))) v = new Date().toTimeString().slice(0, 8)
       else if (types[s.field] === 'DateTime' && String(v).toLowerCase() === 'now') v = new Date().toISOString()
       else if (types[s.field] === 'Checkbox') v = v === 'true'
       else if (['Number', 'Decimal', 'Currency', 'Percent', 'Rating', 'Year'].includes(types[s.field]) && v !== '') v = Number(v)

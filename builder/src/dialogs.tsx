@@ -67,7 +67,7 @@ export function DialogHost() {
         {cur.title && <h3>{cur.title}</h3>}
         <p>{cur.message}</p>
         {cur.input && <input autoFocus {...cur.input.box} value={text} placeholder={cur.input.placeholder} aria-label={cur.message} onInput={read} onKeyUp={read} onBlur={read} onChange={(e) => setText(e.target.value)} />}
-        {bad && <p className="fm-err" role="alert">{cur.input?.box?.type === 'number' ? 'That is not a number.' : 'That is not a full date.'}</p>}
+        {bad && <p className="fm-err" role="alert">{cur.input?.box?.type === 'number' ? 'That is not a number.' : cur.input?.box?.type === 'time' ? 'That is not a full time.' : 'That is not a full date.'}</p>}
         {cur.tiles && (
           <div className="dialog-tiles">
             {cur.choices.filter((c) => !c.cancel).map((c) => (

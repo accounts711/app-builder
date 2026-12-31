@@ -441,6 +441,10 @@ button.danger:hover { background: #c92a2a; }
 .connname { font-weight: 600; display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
 .tag { font-size: 11px; font-weight: 600; padding: 1px 8px; border-radius: 999px; background: color-mix(in srgb, var(--accent) 14%, transparent); color: var(--accent); }
 .tag.mute { background: var(--bg); color: var(--mute); }
+.directdata { flex: 1 1 100%; display: grid; gap: 8px; border-top: 1px solid var(--line); padding-top: 12px; }
+.directdata .hint, .directdata ul { margin: 0; }
+.directdata summary { cursor: pointer; }
+.directdata ul { padding: 6px 0 0 18px; display: grid; gap: 4px; }
 .probe { font-size: 13px; padding: 6px 10px; border-radius: 6px; }
 .probe.ok { background: #d3f9d8; color: #14532d; }
 .probe.bad { background: #ffe3e3; color: #7f1d1d; }

@@ -13,6 +13,7 @@ import { checkN8n, notify, runAction, webhookPath } from './n8n'
 import type { ToastAction } from './n8n'
 import { getColumns, listTables } from './nocodb'
 import { oneTap } from './one-tap'
+import { toTimeInput } from './form-core'
 import { promptAnswer, promptBox, promptStart } from './prompt-core'
 import { usePromptForm } from './PromptForm'
 import { InlineButton, PickButton } from './PickButton'
@@ -208,7 +209,7 @@ export async function askForValue(col: ColumnMeta | undefined, label: string, ti
     return v === undefined ? undefined : promptAnswer(col, v)
   }
   const start = now == null || typeof now === 'object' ? '' : String(now)
-  const placeholder = t === 'Date' ? 'YYYY-MM-DD' : t === 'DateTime' ? 'YYYY-MM-DD HH:MM' : undefined
+  const placeholder = t === 'Date' ? 'YYYY-MM-DD' : t === 'DateTime' ? 'YYYY-MM-DD HH:MM' : t === 'Time' ? '13:00' : undefined
   return askText(label, start, { title, ok: title || 'OK', placeholder })
 }
 
@@ -387,6 +388,17 @@ function ValueBox({ col, value, onChange, block }: { col?: ColumnMeta; value: st
       </span>
     )
   }
+  if (t === 'Time') {
+    const now = value.toLowerCase() === 'now'
+    return (
+      <span className="frow">
+        <select value={now ? 'now' : 'fixed'} onChange={(e) => onChange(e.target.value === 'now' ? 'now' : '')} aria-label="Time">
+          <option value="now">Now (when pressed)</option><option value="fixed">A fixed time</option>
+        </select>
+        {!now && <input type="time" value={toTimeInput(value)} onChange={(e) => onChange(e.target.value)} aria-label="New value" />}
+      </span>
+    )
+  }
   if (isLinkType(t) && col && block) return <LinkValue block={block} field={col.title} value={value} onChange={onChange} />
   const num = ['Number', 'Decimal', 'Currency', 'Percent', 'Rating', 'Year'].includes(t ?? '')
   return <input type={num ? 'number' : 'text'} value={value} placeholder="New value (empty clears it)" onChange={(e) => onChange(e.target.value)} aria-label="New value" />
@@ -404,7 +416,7 @@ function SetValues({ a, cols, upd, block, intro }: { a: ActionButton; cols: Colu
   const usable = cols.filter(settable)
   const used = new Set([...set.map((x) => x.field), ...askedFields(a)])
   const left = usable.filter((c) => !used.has(c.title))
-  const initial = (c: ColumnMeta) => (c.uidt === 'Checkbox' ? 'true' : c.uidt === 'Date' ? 'today' : c.uidt === 'DateTime' ? 'now' : '')
+  const initial = (c: ColumnMeta) => (c.uidt === 'Checkbox' ? 'true' : c.uidt === 'Date' ? 'today' : c.uidt === 'DateTime' || c.uidt === 'Time' ? 'now' : '')
   return (
     <>
       <small>{intro}</small>

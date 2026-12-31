@@ -8,7 +8,7 @@ interface Col { title: string; uidt: string; pk?: boolean; options?: string[]; l
 const isLink = (uidt: string) => uidt === 'LinkToAnotherRecord' || uidt === 'Links'
 
 /** Column types a form can fill in. The server accepts exactly the same ones. */
-export const FORM_TYPES = new Set(['SingleLineText', 'LongText', 'Email', 'URL', 'PhoneNumber', 'Number', 'Decimal', 'Currency', 'Percent', 'Rating', 'Year', 'Checkbox', 'Date', 'DateTime', 'SingleSelect', 'Attachment', 'LinkToAnotherRecord', 'Links'])
+export const FORM_TYPES = new Set(['SingleLineText', 'LongText', 'Email', 'URL', 'PhoneNumber', 'Number', 'Decimal', 'Currency', 'Percent', 'Rating', 'Year', 'Checkbox', 'Date', 'DateTime', 'Time', 'SingleSelect', 'Attachment', 'LinkToAnotherRecord', 'Links'])
 const NUMBERS = new Set(['Number', 'Decimal', 'Currency', 'Percent', 'Rating', 'Year'])
 const INTEGERS = new Set(['Number', 'Rating', 'Year'])
 
@@ -25,7 +25,7 @@ export interface FormFile { name: string; size?: number; type?: string }
 export interface UploadRef { upload: string }
 export type SentValue = string | boolean | UploadRef
 
-export type Widget = 'text' | 'email' | 'url' | 'tel' | 'longtext' | 'number' | 'checkbox' | 'date' | 'datetime' | 'select' | 'files' | 'link'
+export type Widget = 'text' | 'email' | 'url' | 'tel' | 'longtext' | 'number' | 'checkbox' | 'date' | 'datetime' | 'time' | 'select' | 'files' | 'link'
 export function widgetOf(c: Col): Widget {
   switch (c.uidt) {
     case 'LongText': return 'longtext'
@@ -35,6 +35,7 @@ export function widgetOf(c: Col): Widget {
     case 'Checkbox': return 'checkbox'
     case 'Date': return 'date'
     case 'DateTime': return 'datetime'
+    case 'Time': return 'time'
     case 'SingleSelect': return 'select'
     case 'Attachment': return 'files'
     default: return isLink(c.uidt) ? 'link' : NUMBERS.has(c.uidt) ? 'number' : 'text'
@@ -71,6 +72,17 @@ export function fromDateTimeLocal(s: string): string | null {
   const ms = Date.parse(t)
   return Number.isNaN(ms) ? null : new Date(ms).toISOString()
 }
+/** A stored time of day ("13:00:00") as a time input shows it ("13:00"). A default like "1pm" or "now" is read too. */
+export function toTimeInput(v: unknown, now: Date = new Date()): string {
+  if (v === null || v === undefined || v === '') return ''
+  const s = String(v).trim().toLowerCase().replace(/\s+/g, '')
+  if (s === 'now') return `${pad(now.getHours())}:${pad(now.getMinutes())}`
+  const m = /^(\d{1,2})(?:[:.](\d{2}))?(?::\d{2}(?:\.\d+)?)?(am|pm|a|p)?$/.exec(s) || /^(\d{2})(\d{2})(am|pm|a|p)?$/.exec(s)
+  if (!m || (!m[2] && !m[3])) return ''
+  let h = Number(m[1]); const min = Number(m[2] || 0), ap = m[3]
+  if (ap) { if (h < 1 || h > 12) return ''; if (ap[0] === 'p' && h < 12) h += 12; if (ap[0] === 'a' && h === 12) h = 0 }
+  return h > 23 || min > 59 ? '' : `${pad(h)}:${pad(min)}`
+}
 const isLocalDateTime = (s: string) => /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(:\d{2}(\.\d+)?)?$/.test(s) && !Number.isNaN(Date.parse(s))
 
 /** The key a link field value points at: NocoDB gives an object ({ Id, Title }), a list of them, or just the key. */
@@ -101,8 +113,9 @@ export function initialValues(form: FormConfig | undefined, cols: Col[], now: Da
     if (!col) continue
     const d = (f.default ?? '').trim()
     if (col.uidt === 'Checkbox') out[f.field] = /^(true|1|yes|y|checked|on)$/i.test(d)
-    else if (col.uidt === 'Date') out[f.field] = /^today$/i.test(d) ? todayISO(now) : d
+    else if (col.uidt === 'Date') out[f.field] = /^(today|now)$/i.test(d) ? todayISO(now) : d
     else if (col.uidt === 'DateTime') out[f.field] = /^(now|today)$/i.test(d) ? localDateTime(now) : d ? toDateTimeLocal(d) : ''
+    else if (col.uidt === 'Time') out[f.field] = toTimeInput(d, now)
     else if (col.uidt === 'Attachment') out[f.field] = []
     else out[f.field] = d
   }
@@ -131,6 +144,8 @@ export function validate(form: FormConfig | undefined, cols: Col[], values: Reco
       if (!/^\d{4}-\d{2}-\d{2}$/.test(s)) errs[f.field] = `${name} must be a date.`
     } else if (col.uidt === 'DateTime') {
       if (!isLocalDateTime(s)) errs[f.field] = `${name} must be a date and time.`
+    } else if (col.uidt === 'Time') {
+      if (!toTimeInput(s)) errs[f.field] = `${name} must be a time.`
     } else if (col.uidt === 'Email') {
       if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(s)) errs[f.field] = `${name} must be an email address.`
     } else if (col.uidt === 'SingleSelect' && col.options?.length && !col.options.includes(s)) {

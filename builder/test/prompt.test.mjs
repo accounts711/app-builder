@@ -10,6 +10,7 @@ test('a number gets the number keyboard, a date the date box, text plain text', 
   assert.equal(promptBox(col('Number')).inputMode, 'numeric')
   assert.equal(promptBox(col('Date')).type, 'date')
   assert.equal(promptBox(col('DateTime')).type, 'datetime-local')
+  assert.equal(promptBox(col('Time')).type, 'time')
   assert.deepEqual(promptBox(col('PhoneNumber')), { type: 'text', inputMode: 'tel' })
   assert.deepEqual(promptBox(col('SingleLineText')), { type: 'text' })
   assert.deepEqual(promptBox(undefined), { type: 'text' })
@@ -18,6 +19,8 @@ test('a number gets the number keyboard, a date the date box, text plain text', 
 test('the box starts with what the record has, or empty when it cannot show it', () => {
   assert.equal(promptStart(col('Date'), '2026-12-24T00:00:00Z'), '2026-12-24')
   assert.equal(promptStart(col('Date'), 'soon'), '')
+  assert.equal(promptStart(col('Time'), '13:00:00'), '13:00')
+  assert.equal(promptAnswer(col('Time'), '13:00'), '13:00')
   assert.equal(promptStart(col('Decimal'), 18.5), '18.5')
   assert.equal(promptStart(col('Decimal'), 'n/a'), '')
   assert.equal(promptStart(col('SingleLineText'), 'Mug'), 'Mug')

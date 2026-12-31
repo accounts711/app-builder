@@ -18,6 +18,7 @@ import { remember } from './memo.mjs'
 import { createPcs, REMEMBER_DAYS } from './pcs.mjs'
 import { belongsTo, findRelatedItem, membersOf, pageList, linkPath, namesOnly, relatedTables } from './related.mjs'
 import * as pgdb from './pgdb.mjs'
+import { createNames, locate, readiness, readNames } from './names.mjs'
 import { callAllowed, identityHeaders, injectShim, messagePage, normPath, portalCsp, scanHtml } from './portal.mjs'
 import { createUsers, pinProblem } from './users.mjs'
 import { createSecurity } from './security.mjs'
@@ -27,7 +28,7 @@ import { createSessions } from './sessions.mjs'
 import { createChallenges, originOf, verifyAssertion, verifyRegistration } from './webauthn.mjs'
 import { appOpens, forget, listAllows, pageAllows, scrubFor, tidyAccess } from './access.mjs'
 import { createAudit, KIND_GROUPS, toCsv } from './audit.mjs'
-import { dayTargets, fits, moneyFields, nocoCopies, nocoDays, readConnect, readCopies, readDays, readKeep, readSetup, safeZone } from './duplicate.mjs'
+import { columnFits, dayTargets, moneyFields, nocoCopies, nocoDays, readConnect, readCopies, readDays, readKeep, readSetup, safeZone } from './duplicate.mjs'
 import { fetchNocoHistory, mergeHistory } from './nocoaudit.mjs'
 
 const here = dirname(fileURLToPath(import.meta.url))
@@ -65,7 +66,9 @@ const SECRET = loadSecret()
 const log = (level, msg, extra = {}) => console[level === 'error' ? 'error' : 'log'](JSON.stringify({ t: new Date().toISOString(), level, msg, ...extra }))
 
 // Connections (NocoDB databases, n8n instances) are managed in the Settings screen; .env values appear as built-in ones.
-const store = createStore({ dataDir: DATA_DIR, keyMaterial: env.SETTINGS_KEY || env.SESSION_SECRET || '', env })
+// (names: what NocoDB calls everything, for a NocoDB connection whose data is read straight from Postgres)
+const names = createNames({ dataDir: DATA_DIR })
+const store = createStore({ dataDir: DATA_DIR, keyMaterial: env.SETTINGS_KEY || env.SESSION_SECRET || '', env, names })
 // People (supervisors, floor staff) with usernames and passwords set by an admin in Settings.
 // Sign-in with Google, then a PIN (see google.mjs). Off (null) until its settings are in .env.local.
 let googleSettings
@@ -483,7 +486,7 @@ async function nc(conn, path, init = {}) {
   const r = await fetch(conn.url + path, {
     ...init,
     headers: { 'content-type': 'application/json', 'xc-token': conn.secret, ...(init.headers || {}) },
-  })
+  }).catch(() => { throw fail(502, init.method && init.method !== 'GET' ? 'NocoDB did not answer. Check whether your change was saved before trying again.' : 'NocoDB did not answer. Try again in a moment.') })
   if (!r.ok) throw fail(502, `NocoDB ${r.status}: ${(await r.text()).slice(0, 300)}`)
   const t = await r.text()
   return t ? JSON.parse(t) : {}
@@ -495,9 +498,9 @@ async function nc(conn, path, init = {}) {
  */
 const storageMode = () => store.getSetting('storage') || 'file'
 
-/** The default database connection (NocoDB or Postgres). */
+/** The default database connection (NocoDB or Postgres), for saving apps: NocoDB itself even when its data is read straight from Postgres. */
 function primary() {
-  const conn = store.resolve('database')
+  const conn = store.real('database')
   if (!conn) throw fail(503, 'No database connection yet. An editor can add one in Settings.')
   if (conn.type === 'nocodb' && !conn.baseId) throw fail(503, 'The NocoDB connection has no base (project) ID. Edit it in Settings.')
   return conn
@@ -761,6 +764,123 @@ function watchableBy(apps) {
   return set
 }
 
+// ---------- a NocoDB connection read straight from Postgres (names.mjs) ----------
+/** Asks NocoDB what everything is called and finds it in the Postgres connection `pgId`. Reads only. */
+async function learnNames(id, pgId) {
+  const noco = store.real('database', id), pg = store.real('database', pgId)
+  if (noco?.type !== 'nocodb') throw fail(400, 'Choose a NocoDB connection.')
+  if (!pgId || pg?.type !== 'postgres') throw fail(400, 'Choose the Postgres connection that holds this NocoDB’s data.')
+  const ask = (path) => nc(noco, path, { signal: AbortSignal.timeout(20000) }).catch((e) => { throw e.status ? e : fail(502, 'NocoDB did not answer, so its names could not be read. Try again in a moment.') })
+  const print = await pgdb.namesPrint(pg) // (taken first: a change made while the names are read is noticed the next time)
+  const bases = [...new Set([noco.baseId, ...(noco.bases ?? []).map((b) => b.id)].filter(Boolean))]
+  const [tables, found] = await Promise.all([readNames(ask, bases), pgdb.everyTable(pg)])
+  if (!tables.length) throw fail(502, 'NocoDB listed no tables for this connection.')
+  return { noco, pg, print, list: locate(tables, found, pg.schema) }
+}
+/** What the saved apps need, and what would not work. */
+async function directReport(id, { noco, pg, list }) {
+  const byId = new Map(list.map((t) => [t.id, t])), counts = [], can = new Set()
+  const seen = { ...pg, names: { at: Date.now(), byId } }
+  for (const t of list) if (t.at && !t.between) for (const c of t.columns) if (!c.column && !c.system && await pgdb.canWorkOut(seen, t.id, c.id)) can.add(c.id)
+  const { used, problems } = readiness(await allApps(true), id, store.defaultId('database'), list, pgdb.viewProblem, (t, c) => can.has(c.id))
+  for (const t of used.map((x) => byId.get(x)).filter((t) => t?.at)) {
+    const [a, b] = await Promise.all([nc(noco, `/api/v2/tables/${encodeURIComponent(t.id)}/records/count`).then((r) => r.count, () => undefined), pgdb.howMany(seen, t.id).catch(() => undefined)])
+    if (a !== b) counts.push({ table: t.title, nocodb: a ?? null, postgres: b ?? null })
+  }
+  const missing = list.filter((t) => !t.at && !t.between && t.title !== LAYOUT_TABLE)
+  return { ok: !counts.length && used.every((x) => byId.get(x)?.at), tables: { matched: list.filter((t) => t.at && !t.between).length, missing: missing.map((t) => t.title) }, problems, counts, lost: used.filter((x) => !byId.get(x)?.at).map((x) => byId.get(x)?.title ?? x) }
+}
+/** `keep`: names that lack a table the apps use are not taken. */
+async function checkDirect(id, pgId, keep) {
+  const known = await learnNames(id, pgId), report = await directReport(id, known)
+  if (!keep || !report.lost.length) names.set(id, pgId, known.list, report, known.print)
+  return report
+}
+const forgetTables = () => { columnMemo.clear(); layoutTableIds.clear(); dropAppsCache() }
+/** Keeps the names up to date while they are in use: now and then, or (`hurry`) because something was not in them. */
+const renewNames = (conn, hurry) => names.renew(conn.id, async () => {
+  const k = await learnNames(conn.id, conn.poolId).catch((e) => { if (/^NocoDB 40[13]/.test(e.message)) shutOut.add(conn.id); throw e }), d = store.direct(conn.id)
+  shutOut.delete(conn.id)
+  if (d.on && d.pg === conn.poolId) { names.set(conn.id, conn.poolId, k.list, undefined, k.print); columnMemo.clear() } // (not when it was switched meanwhile)
+}, hurry)
+const shutOut = new Set() // connections whose NocoDB token is no longer accepted: nothing is read behind NocoDB's back
+/** Throws (so that NocoDB answers) when names or views were changed in NocoDB since they were read here; they are then read again behind the scenes. */
+async function upToDate(conn) {
+  renewNames(conn)
+  if (shutOut.has(conn.id)) throw fail(400, 'NocoDB does not accept its token any more.')
+  const now = await pgdb.namesPrint(conn)
+  if (now ? now === conn.names.print : Date.now() - conn.names.at < 6 * 60000 || !(await nocoAwake(conn.noco))) return
+  renewNames(conn, true)
+  throw fail(400, now ? 'Names or views have just been changed in NocoDB.' : 'The list of names is old.')
+}
+/** Does NocoDB answer? (Asked at most every 10 seconds.) */
+const awake = new Map()
+function nocoAwake(noco) {
+  const hit = awake.get(noco.id)
+  if (hit && Date.now() - hit.at < 10000) return hit.yes
+  const yes = fetch(noco.url + '/api/v1/health', { signal: AbortSignal.timeout(2000) }).then((r) => r.ok, () => false)
+  awake.set(noco.id, { at: Date.now(), yes }); return yes
+}
+/**
+ * Pictures: only NocoDB can give the links to their small versions, which work for a few hours. They are asked for once for
+ * the pictures on the screen and kept until they run out. Without NocoDB the pictures themselves still have their plain path.
+ */
+const signed = new Map() // connection + the field as stored -> { until, value }
+const signPictures = (noco) => async (table, list, keys, titles) => {
+  const id = (v) => `${noco.id}|${JSON.stringify(v)}`, now = Date.now(), pk = table.columns.filter((c) => c.pk), todo = new Map()
+  for (const [i, r] of list.entries()) for (const f of titles) if (Array.isArray(r[f]) && r[f].length) {
+    const hit = signed.get(id(r[f]))
+    if (hit && hit.until > now) r[f] = hit.value
+    else if (/^[\w-]{1,64}$/.test(String(keys[i]))) todo.set(String(keys[i]), r)
+  }
+  if (!todo.size || pk.length !== 1) return
+  const all = [...todo.keys()], parts = Array.from({ length: Math.ceil(all.length / 100) }, (_, i) => all.slice(i * 100, i * 100 + 100))
+  await Promise.all(parts.map(async (some) => {
+    const got = await nc(noco, `/api/v2/tables/${encodeURIComponent(table.id)}/records?limit=${some.length}&fields=${encodeURIComponent([pk[0].title, ...titles].join(','))}&where=${encodeURIComponent(`(${pk[0].title},in,${some.join(',')})`)}`, { signal: AbortSignal.timeout(8000) }).catch(() => undefined)
+    for (const x of got?.list ?? []) for (const f of titles) {
+      const r = todo.get(String(x[pk[0].title])), mine = r?.[f], theirs = x[f]
+      if (!Array.isArray(mine) || !Array.isArray(theirs) || mine.length !== theirs.length || mine.some((a, i) => (a.path ?? a.url) !== (theirs[i].path ?? theirs[i].url))) continue
+      const ends = [...JSON.stringify(theirs).matchAll(/dltemp\/[^/"]+\/(\d{13})\//g)].map((m) => Number(m[1]))
+      if (signed.size > 5000) signed.clear()
+      signed.set(id(mine), { until: ends.length ? Math.min(...ends) - 10 * 60000 : now + 5 * 60000, value: theirs }); r[f] = theirs
+    }
+  }))
+}
+/** `read(conn)` with the names there are; when something is not in them, once more with new ones. */
+async function withNames(conn, read) {
+  if (!conn.names) return read(conn)
+  renewNames(conn)
+  try { return await read(conn) } catch (e) {
+    const k = `${conn.id}|${e.message}`
+    if (!e.stale || Date.now() - (stillMissing.get(k) ?? 0) < 300000) throw e
+    const renewed = await Promise.race([renewNames(conn, true), new Promise((r) => setTimeout(r, 6000, false).unref())]) // (nobody waits long for a slow NocoDB)
+    if (!renewed) throw e
+    return Promise.resolve(read(store.resolve('database', conn.id))).catch((again) => {
+      if (again.stale) { if (stillMissing.size > 500) stillMissing.clear(); stillMissing.set(k, Date.now()) } // really gone: not worth asking for again straight away
+      throw again
+    })
+  }
+}
+const stillMissing = new Map()
+/** Notes (once an hour for each reason) that NocoDB answered something itself on a connection read from Postgres. */
+const passedOn = new Map()
+function viaNoco(conn, e) {
+  const k = `${conn.id}|${e.message}`
+  if (Date.now() - (passedOn.get(k) ?? 0) < 3600000) return
+  if (passedOn.size > 500) passedOn.clear()
+  passedOn.set(k, Date.now()); log(e.status ? 'info' : 'error', 'asked NocoDB instead of Postgres', { connection: conn.id, reason: String(e.message).slice(0, 200) })
+}
+/** `read(conn)` from Postgres, or `other(noco)` from NocoDB when that does not work. */
+const eitherWay = (conn, read, other) => (conn.noco ? withNames(conn, read).catch((e) => { viaNoco(conn, e); return other(conn.noco) }) : read(conn))
+/** Switched on but not in use (the list of names is gone, or was damaged): read it again. */
+async function repairDirect(id) {
+  const d = store.direct(id), conn = store.resolve('database', id)
+  if (!d.on || !conn || conn.noco) return
+  if (!store.real('database', d.pg)) return log('error', 'a NocoDB connection should be read from Postgres, but that connection is gone; using NocoDB', { connection: id })
+  await renewNames({ id, poolId: d.pg }, true)
+}
+for (const c of store.all()) if (c.type === 'nocodb' && store.direct(c.id).on) repairDirect(c.id).catch(() => {})
+
 /** Settings > "Test connection": checks the address and credentials, and lists NocoDB bases to choose from. */
 async function probe(body) {
   const saved = body.id ? store.all().find((c) => c.id === body.id) : undefined
@@ -815,7 +935,7 @@ async function probe(body) {
 // block, the database connection has "Allow editing" on, and the field is an ordinary editable field.
 const TEXTY = ['SingleLineText', 'LongText', 'Email', 'URL', 'PhoneNumber']
 const NUMERIC = ['Number', 'Decimal', 'Currency', 'Percent', 'Rating', 'Year']
-const EDITABLE_UIDT = new Set([...TEXTY, ...NUMERIC, 'Checkbox', 'Date', 'DateTime', 'SingleSelect'])
+const EDITABLE_UIDT = new Set([...TEXTY, ...NUMERIC, 'Checkbox', 'Date', 'DateTime', 'Time', 'SingleSelect'])
 /** Link fields (NocoDB calls them LinkToAnotherRecord or Links): set through NocoDB's links API, one linked record at a time. */
 const isLink = (col) => col.uidt === 'LinkToAnotherRecord' || col.uidt === 'Links'
 /** Fields a person may change through a block, a popup, a form or a button: ordinary values, pictures / files, and links. */
@@ -823,10 +943,10 @@ const changeable = (col) => EDITABLE_UIDT.has(col.uidt) || col.uidt === 'Attachm
 
 /** A table's columns, remembered for a minute (the proxy looks them up for link fields). */
 const columnMemo = new Map()
-const columnsFor = (conn, table) => remember(columnMemo, `${conn.id}|${table}`, 60000, () => tableColumns(conn, table))
+const columnsFor = (conn, table) => remember(columnMemo, `${conn.id}|${conn.noco ? 'pg' : ''}|${table}`, 60000, () => tableColumns(conn, table))
 
 async function tableColumns(conn, table) {
-  if (conn.type === 'postgres') return pgdb.columns(conn, table)
+  if (conn.type === 'postgres') return eitherWay(conn, (c) => pgdb.columns(c, table), (c) => tableColumns(c, table))
   const res = await nc(conn, `/api/v2/meta/tables/${encodeURIComponent(table)}`)
   return (res.columns ?? []).map((c) => ({
     name: c.title, uidt: c.uidt, pk: !!c.pk, id: c.id, options: c.colOptions?.options?.map((o) => o.title),
@@ -844,11 +964,32 @@ const dayText = (() => {
 /** "today" for a date field and "now" for a date-time field, as the studio's clock has them. */
 const todayLocal = () => dayText(new Date())
 const nowIso = () => new Date().toISOString()
+/** The time of day on the studio's clock (13:05:00), for "now" on a field that holds only a time. */
+const timeLocal = () => {
+  const o = { hour: '2-digit', minute: '2-digit', second: '2-digit', hourCycle: 'h23' }
+  try { return new Intl.DateTimeFormat('en-GB', { ...o, timeZone: process.env.STUDIO_TZ?.trim() || undefined }).format(new Date()) } catch { return new Intl.DateTimeFormat('en-GB', o).format(new Date()) }
+}
 const relativeValue = (col, v) => {
   const s = String(v ?? '').trim().toLowerCase()
-  if (col.uidt === 'Date' && s === 'today') return todayLocal()
+  // ("now" on a field that holds only a day is today: a button made for a date-time field must still work on a table where that
+  //  field is a plain date)
+  if (col.uidt === 'Date' && (s === 'today' || s === 'now')) return todayLocal()
   if (col.uidt === 'DateTime' && (s === 'now' || s === 'today')) return nowIso()
+  if (col.uidt === 'Time' && s === 'now') return timeLocal()
   return v
+}
+
+/** A typed time of day as NocoDB stores it ("13:00:00"), or null when it is not one. */
+function timeOfDay(v) {
+  const s = String(v).trim().toLowerCase().replace(/\s+/g, '')
+  const m = /^(\d{1,2})(?:[:.](\d{2}))?(?::(\d{2})(?:\.\d+)?)?(am|pm|a|p)?$/.exec(s) || /^(\d{2})(\d{2})()(am|pm|a|p)?$/.exec(s)
+  if (!m) return null
+  let h = Number(m[1]); const min = Number(m[2] || 0), sec = Number(m[3] || 0), ap = m[4]
+  if (ap) { if (h < 1 || h > 12) return null; if (ap[0] === 'p' && h < 12) h += 12; if (ap[0] === 'a' && h === 12) h = 0 }
+  else if (!m[2] && !m[3]) return null // a bare number like "13" is too unclear to guess
+  if (h > 23 || min > 59 || sec > 59) return null
+  const p2 = (n) => String(n).padStart(2, '0')
+  return `${p2(h)}:${p2(min)}:${p2(sec)}`
 }
 
 function coerce(col, v) {
@@ -856,7 +997,9 @@ function coerce(col, v) {
   if (NUMERIC.includes(col.uidt)) {
     if (v === null || v === '') return null
     const n = Number(v)
-    if (!Number.isFinite(n)) throw fail(400, `“${v}” is not a number.`)
+    if (!Number.isFinite(n) || typeof v === 'object') throw fail(400, `“${v}” is not a number.`)
+    // Postgres takes the digits as typed, so a number too long for JavaScript is not rounded on its way
+    if (col.column !== undefined && typeof v === 'string' && /^\s*[+-]?(\d+\.?\d*|\.\d+)\s*$/.test(v) && v.replace(/\D/g, '').length > 15) return v.trim()
     return n
   }
   if (col.uidt === 'Checkbox') return v === true || v === 'true' || v === 1
@@ -871,7 +1014,14 @@ function coerce(col, v) {
     if (!/^\d{4}-\d{2}-\d{2}([T ]\d{2}:\d{2}(:\d{2}(\.\d+)?)?(Z|[+-]\d{2}:?\d{2})?)?$/.test(s) || Number.isNaN(Date.parse(s))) throw fail(400, 'Use a date and time like 2026-11-09 14:30.')
     // With a time zone (what the browser sends): the exact moment, as ISO. Without one: wall-clock time, as typed.
     if (/(Z|[+-]\d{2}:?\d{2})$/.test(s)) return new Date(s).toISOString()
-    return s.length === 10 ? `${s} 00:00:00` : s.replace('T', ' ') + (s.length === 16 ? ':00' : '')
+    const utc = col.time === 'timestamp' ? 'Z' : '' // (a Postgres column without a zone holds UTC: said here, so what comes back compares equal)
+    return (s.length === 10 ? `${s} 00:00:00` : s.replace('T', ' ') + (s.length === 16 ? ':00' : '')) + utc
+  }
+  if (col.uidt === 'Time') { // a time of day, stored by NocoDB as 13:00:00. Takes 13:00, 13:00:00, 1pm, 1:30 pm, 1300, 13.00
+    if (v === null || v === '') return null
+    const t = timeOfDay(v)
+    if (!t) throw fail(400, `“${v}” is not a time. Use a time like 13:00 or 1pm.`)
+    return t
   }
   if (isLink(col)) { // the key of the one record to link (or nothing): checked and applied by setLink
     if (v === null || v === '') return null
@@ -884,6 +1034,7 @@ function coerce(col, v) {
     if (col.options?.length && !col.options.includes(String(v))) throw fail(400, `“${v}” is not one of the choices.`)
     return String(v)
   }
+  if (v !== null && typeof v === 'object') throw fail(400, `“${col.name}” takes text, not a list or a file.`)
   return v === null ? '' : String(v)
 }
 
@@ -918,7 +1069,7 @@ const live = createLive({
   signature: (connId, table) => {
     const conn = store.resolve('database', connId)
     if (!conn) throw fail(503, 'That database connection no longer exists.')
-    return conn.type === 'postgres' ? pgdb.signature(conn, table) : nocoSignature(conn, table)
+    return conn.type === 'postgres' ? eitherWay(conn, (c) => pgdb.signature(c, table), (c) => nocoSignature(c, table)) : nocoSignature(conn, table)
   },
   rateOf: (connId) => pollSecondsOf(store.resolve('database', connId)),
   onError: (w, e) => { if (w.errors === 1) log('warn', 'live check failed', { connection: w.conn, table: w.table, error: String(e?.message ?? e).slice(0, 200) }) },
@@ -1074,7 +1225,7 @@ async function runListAction(who, body) {
   const { block, layout } = found, rule = editRuleFor(block, body, 'popup')
   if (!rule.editable) throw fail(403, 'Editing is not turned on for this block.')
   if (who.role !== 'editor' && !listAllows(rule.roles, who)) throw fail(403, 'You are not allowed to use this button.')
-  const conn = store.resolve('database', rule.connectionId)
+  const conn = store.saving(rule.connectionId)
   if (!conn) throw fail(503, 'That database connection no longer exists.')
   if (conn.type === 'postgres') throw fail(400, 'Related records lists need a NocoDB connection.')
   if (!conn.writable) throw fail(403, 'Editing is switched off for this database connection. An admin can allow it in Settings.')
@@ -1178,7 +1329,7 @@ async function editTarget(who, body) {
   let rule = editRuleFor(block, body, where)
   if (!rule.editable) throw fail(403, 'Editing is not turned on for this block.')
   if (who.role !== 'editor' && !listAllows(rule.roles, who)) throw fail(403, 'You are not allowed to edit here.')
-  const conn = store.resolve('database', rule.connectionId)
+  const conn = store.saving(rule.connectionId)
   if (!conn) throw fail(503, 'That database connection no longer exists.')
   if (!conn.writable) throw fail(403, 'Editing is switched off for this database connection. An admin can allow it in Settings.')
   if (body.related) rule = await relatedRule(found, body, rule, conn, key)
@@ -1250,7 +1401,7 @@ async function undoRecord(who, body) {
   if (!(await asked.again(who, Object.keys(asked.was)))) throw fail(403, 'Not undone: that can no longer be changed here.')
   const u = undos.take(body.undo, who.sid ?? '') // used up only now, so of two presses at once one goes on
   if (!u) throw late()
-  const conn = store.resolve('database', u.connId)
+  const conn = store.saving(u.connId)
   if (!conn?.writable) throw fail(403, 'Editing is switched off for this database connection. An admin can allow it in Settings.')
   const guard = (row) => { if (Object.keys(u.now).some((f) => !sameValue(row?.[f], u.now[f]))) throw fail(409, 'Not undone: someone has changed it again since.') }
   let after
@@ -1325,7 +1476,7 @@ async function uploadFiles(who, body) {
     tableId = rule.tableId; connectionId = rule.connectionId
   }
   if (!tableId) throw fail(400, 'This element has no table yet.')
-  const conn = store.resolve('database', connectionId)
+  const conn = store.saving(connectionId)
   if (!conn) throw fail(503, 'That database connection no longer exists.')
   if (!conn.writable) throw fail(403, 'Editing is switched off for this database connection. An admin can allow it in Settings.')
   if (conn.type !== 'nocodb') throw fail(400, 'Pictures and files can only be added on NocoDB connections.')
@@ -1406,7 +1557,7 @@ async function linkOptions(who, q) {
     if (!(Array.isArray(rule.chosen) ? rule.chosen.includes(field) : !rule.legacyLocked.has(field))) throw fail(403, `“${field}” cannot be edited here.`)
   }
   if (!rule.tableId) throw fail(400, 'That table has not been chosen yet.')
-  const conn = store.resolve('database', rule.connectionId)
+  const conn = store.saving(rule.connectionId)
   if (!conn) throw fail(503, 'That database connection no longer exists.')
   if (conn.type !== 'nocodb') throw fail(400, 'Link fields only exist on NocoDB connections.')
   const col = (await tableColumns(conn, rule.tableId)).find((c) => c.name === field)
@@ -1463,7 +1614,7 @@ async function buttonTarget(who, body, kind) {
   const sets = kind === 'update' || kind === 'copy' ? (Array.isArray(btn.set) ? btn.set : []).filter((s) => s && typeof s.field === 'string' && s.field) : []
   if (kind === 'update' && !sets.length && !askedFields(btn).length) throw fail(400, 'This button does not change any field yet.')
   if (!tableId) throw fail(400, 'That table has not been chosen yet.')
-  const conn = store.resolve('database', connectionId)
+  const conn = store.saving(connectionId)
   if (!conn) throw fail(503, 'That database connection no longer exists.')
   if (!conn.writable) throw fail(403, 'Editing is switched off for this database connection. An admin can allow it in Settings.')
 
@@ -1497,8 +1648,7 @@ async function runCopy(who, body) {
   for (const f of fields) {
     const col = cols.find((c) => c.name === f)
     if (!col || !copyable(col) || original[f] === undefined || original[f] === null) continue
-    if (col.uidt === 'Attachment' && conn.type === 'postgres') continue
-    values[f] = original[f]
+    values[f] = col.uidt === 'Attachment' && conn.type === 'postgres' && typeof original[f] === 'object' ? JSON.stringify(original[f]) : original[f]
   }
   for (const s of sets) {
     const col = cols.find((c) => c.name === s.field)
@@ -1602,10 +1752,10 @@ async function runRecordAction(who, body) {
 async function daysTable(btn, conn, tableId) {
   const d = btn.copy.days
   if (!d.tableId) throw fail(400, 'Choose the new table for the extra days in the builder.')
-  if (d.connectionId && store.resolve('database', d.connectionId)?.id !== conn.id) throw fail(400, 'The new table must be in the same database as this one.')
+  if (d.connectionId && store.saving(d.connectionId)?.id !== conn.id) throw fail(400, 'The new table must be in the same database as this one.')
   if (d.tableId === tableId) throw fail(400, 'The extra days need a table of their own.')
-  let cols, title = d.tableId
-  if (conn.type === 'postgres') cols = await pgdb.columns(conn, d.tableId)
+  let cols, title = conn.names?.byId.get(d.tableId)?.title ?? d.tableId
+  if (conn.type === 'postgres') cols = await tableColumns(conn, d.tableId)
   else {
     const meta = await nc(conn, `/api/v2/meta/tables/${encodeURIComponent(d.tableId)}`)
     cols = (meta.columns ?? []).map((c) => ({ name: c.title, uidt: c.uidt, pk: !!c.pk }))
@@ -1626,7 +1776,7 @@ async function duplicatePlan(who, body) {
   if (!btn.copy.days) return { money }
   const days = await daysTable(btn, conn, tableId)
   const targets = dayTargets(days.config, days.cols).map((t) => {
-    const options = cols.filter((f) => !f.pk && !money.includes(f.name) && fits(f.uidt, t.uidt)).map((f) => f.name)
+    const options = cols.filter((f) => !f.pk && !money.includes(f.name) && columnFits(f, t)).map((f) => f.name)
     const from = days.config.connect?.[t.name]
     return { field: t.name, from: options.includes(from) ? from : '', options }
   })
@@ -1709,12 +1859,12 @@ async function linkedRecords(who, body) {
   const wanted = [...new Set(keys.map(String))].filter((k) => /^[\w-]{1,64}$/.test(k))
   let rows = []
   if (wanted.length && fields.length) {
-    if (conn.type === 'postgres') rows = await pgdb.byKeys(conn, l.tableId, pk, wanted)
-    else for (let i = 0; i < wanted.length; i += 50) {
+    const ask = async (conn) => { const rows = []; for (let i = 0; i < wanted.length; i += 50) {
       const some = wanted.slice(i, i + 50)
       const r = await nc(conn, `/api/v2/tables/${encodeURIComponent(l.tableId)}/records?where=${encodeURIComponent(`(${pk},in,${some.join(',')})`)}&limit=${some.length}`)
       rows.push(...(r.list ?? []))
-    }
+    } return rows }
+    rows = conn.type === 'postgres' ? await eitherWay(conn, (c) => pgdb.byKeys(c, l.tableId, pk, wanted, fields), ask) : await ask(conn)
   }
   const asked = new Set(wanted)
   return { fields, records: Object.fromEntries(rows.filter((r) => asked.has(String(r[pk]))).map((r) => [String(r[pk]), Object.fromEntries(fields.map((f) => [f, r[f] ?? null]))])) }
@@ -1788,9 +1938,9 @@ function historyPage({ conn, tableId, key, wantNoco, before }) {
     // NocoDB's own history for the record, only where the element's option asks for it (it shows NocoDB users' email addresses).
     let nocodb = { state: 'off' }
     if (wantNoco) {
-      if (conn.type !== 'nocodb') nocodb = { state: 'unsupported', message: 'This table is not in NocoDB, so there is no NocoDB history.' }
+      if (!conn.noco && conn.type !== 'nocodb') nocodb = { state: 'unsupported', message: 'This table is not in NocoDB, so there is no NocoDB history.' }
       else {
-        const r = await remember(nocoHistoryCache, `${conn.id}|${tableId}|${key}`, NOCO_TTL_MS, () => fetchNocoHistory(conn, tableId, key))
+        const r = await remember(nocoHistoryCache, `${conn.id}|${tableId}|${key}`, NOCO_TTL_MS, () => fetchNocoHistory(conn.noco ?? conn, tableId, key))
         if (r.ok) {
           const theirs = r.entries.filter((e) => (before ? e.at < before : true)).sort((a, b) => (a.at < b.at ? 1 : -1)) // newest first
           if (!before) {
@@ -1813,7 +1963,7 @@ function historyPage({ conn, tableId, key, wantNoco, before }) {
  * whether that works for this connection (version and token permission). Reads only.
  */
 async function testNocoHistory(id) {
-  const conn = store.resolve('database', id)
+  const conn = store.real('database', id)
   if (!conn || conn.type !== 'nocodb') return { ok: false, message: 'Only NocoDB connections have record history.' }
   let tableId
   try {
@@ -1840,7 +1990,7 @@ async function createRecord(who, body) {
   const form = block.type === 'form' ? block.config?.form : undefined
   if (!form || !Array.isArray(form.fields)) throw fail(403, 'This element is not a form.')
   if (who.role !== 'editor' && !listAllows(form.roles, who)) throw fail(403, 'You are not allowed to add records here.')
-  const conn = store.resolve('database', block.connectionId)
+  const conn = store.saving(block.connectionId)
   if (!conn) throw fail(503, 'That database connection no longer exists.')
   if (!conn.writable) throw fail(403, 'Adding records is switched off for this database connection. An admin can allow it in Settings.')
   const table = block.tableId
@@ -1903,7 +2053,7 @@ async function wholeTable(conn, table, fields) {
   const out = []
   for (;;) {
     const q = new URLSearchParams({ limit: '1000', offset: String(out.length), fields: fields.join(',') }), path = `api/v2/tables/${encodeURIComponent(table)}/records`
-    const page = conn.type === 'postgres' ? await pgdb.handleApi(conn, path, q) : await nc(conn, `/${path}?${q}`)
+    const page = conn.type === 'postgres' ? await withNames(conn, (c) => pgdb.handleApi(c, path, q)) : await nc(conn, `/${path}?${q}`)
     const list = page?.list ?? []
     out.push(...list)
     if (!list.length || (page?.pageInfo?.isLastPage ?? list.length < 1000)) return out
@@ -1956,7 +2106,7 @@ async function saveTimes(who, body) {
   })
   if (new Set(changes.map((c) => c.day)).size !== changes.length) throw fail(400, 'Each day can be sent once.')
 
-  const conn = store.resolve('database', b.connectionId), weekConn = store.resolve('database', w.connectionId)
+  const conn = store.saving(b.connectionId), weekConn = store.saving(w.connectionId)
   if (!conn || !weekConn) throw fail(503, 'That database connection no longer exists.')
   if (!conn.writable) throw fail(403, 'Editing is switched off for this database connection. An admin can allow it in Settings.')
   const cols = await tableColumns(conn, b.tableId), pks = cols.filter((c) => c.pk), col = (f) => cols.find((c) => c.name === f)
@@ -2830,7 +2980,7 @@ const server = createServer(async (req, res) => {
         if (role !== 'editor') return json(res, 403, { error: 'Editors only' })
         const count = async (mode) => { try { return (await (await backend(mode)).list()).length } catch { return null } }
         if (p === '/api/storage' && req.method === 'GET') {
-          const db = store.resolve('database')
+          const db = store.real('database')
           return json(res, 200, { mode: storageMode(), database: db ? { id: db.id, name: db.name, type: db.type } : null, counts: { file: await count('file'), database: db ? await count('database') : null } })
         }
         if (p === '/api/storage' && req.method === 'PUT') {
@@ -2887,6 +3037,38 @@ const server = createServer(async (req, res) => {
         if (p === '/api/connections/test' && req.method === 'POST') return json(res, 200, await probe(await readJson(req)))
         const ht = p.match(/^\/api\/connections\/([\w-]+)\/history-test$/)
         if (ht && req.method === 'POST') return json(res, 200, await testNocoHistory(ht[1]))
+        const di = p.match(/^\/api\/connections\/([\w-]+)\/direct(\/check)?$/)
+        if (di) { // read a NocoDB connection's data straight from Postgres
+          const [, id, check] = di, noco = store.real('database', id)
+          if (noco?.type !== 'nocodb') return json(res, 404, { error: 'That NocoDB connection no longer exists.' })
+          const known = () => names.get(id)
+          const state = async (report) => {
+            const d = store.direct(id), k = known()
+            if (d.on) await repairDirect(id)
+            const inUse = !!store.resolve('database', id)?.noco && !shutOut.has(id)
+            return { ...d, inUse, at: (k ?? known())?.at ?? null, report: report ?? k?.report ?? null }
+          }
+          if (!check && req.method === 'GET') return json(res, 200, await state())
+          const b = await readJson(req)
+          if (check && req.method === 'POST') {
+            const d = store.direct(id)
+            if (d.on && d.pg !== b.pg) return json(res, 409, { error: 'This connection is already read from another Postgres connection. Switch that off first.' })
+            return json(res, 200, await checkDirect(id, String(b.pg ?? '')))
+          }
+          if (!check && req.method === 'PUT') {
+            if (typeof b.on !== 'boolean') return json(res, 400, { error: 'Say whether to switch it on or off.' })
+            const d = store.direct(id); let report
+            if (b.on) {
+              if (d.on && d.pg !== b.pg) return json(res, 409, { error: 'This connection is already read from another Postgres connection. Switch that off first.' })
+              report = await checkDirect(id, String(b.pg ?? ''), true)
+              if (report.lost.length) return json(res, 409, { error: `Not switched: your apps use tables that were not found in Postgres (${report.lost.slice(0, 5).join(', ')}${report.lost.length > 5 ? ` and ${report.lost.length - 5} more` : ''}).`, report })
+            }
+            store.setDirect(id, { pg: b.on ? String(b.pg) : d.pg, on: b.on }); forgetTables()
+            audit({ kind: 'connection', action: b.on ? 'read straight from Postgres' : 'read through NocoDB again', who: whoName(who), role, target: id, detail: { name: noco.name } })
+            return json(res, 200, await state(report))
+          }
+          return json(res, 405, { error: 'Not allowed' })
+        }
         const m = p.match(/^\/api\/connections\/([\w-]+)(\/default)?$/)
         if (m) {
           const [, id, isDefault] = m
@@ -2979,7 +3161,8 @@ const server = createServer(async (req, res) => {
       if (p.startsWith('/nocodb/')) {
         if (req.method !== 'GET' && req.method !== 'HEAD') return json(res, 405, { error: 'Read-only' })
         const m = p.match(/^\/nocodb\/(?:@([\w-]+)\/)?(.*)$/)
-        const conn = store.resolve('database', m[1])
+        let conn = store.resolve('database', m[1])
+        if (conn?.noco && (linkPath(m[2]).links || /^(download|dltemp)\//.test(m[2]))) conn = conn.noco // linked records and pictures are still NocoDB's to give
         if (!conn) return json(res, 503, { error: m[1] ? 'That database connection no longer exists.' : 'No database connection yet. An editor can add one in Settings.' })
         const apps = who.role === 'editor' ? [] : await allApps()
         if (who.role !== 'editor' && heldToPages(who, apps)) {
@@ -3012,7 +3195,17 @@ const server = createServer(async (req, res) => {
             if (parts.some((t) => named.has(`${conn.id}|${t}`) && !free.has(`${conn.id}|${t}`))) res.setHeader('cache-control', 'no-store')
           }
         }
-        if (conn.type === 'postgres') return json(res, 200, await pgdb.handleApi(conn, m[2], url.searchParams))
+        if (conn.noco) { // straight from Postgres when that gives exactly NocoDB's answer; anything else NocoDB answers itself, as it always did
+          let out
+          try { await upToDate(conn); out = await pgdb.handleApi({ ...conn, sign: signPictures(conn.noco) }, m[2], url.searchParams) } catch (e) {
+            if (e.stale) renewNames(conn, true)
+            viaNoco(conn, e)
+            res.setHeader('x-read-from', 'nocodb')
+            if (who.role === 'editor') res.setHeader('x-read-why', encodeURIComponent(String(e.message).slice(0, 200).toWellFormed())) // (names fields, so for admins only)
+            conn = conn.noco
+          }
+          if (out) { res.setHeader('x-read-from', 'postgres'); return json(res, 200, out) }
+        } else if (conn.type === 'postgres') return json(res, 200, await pgdb.handleApi(conn, m[2], url.searchParams))
         return forward(res, conn.url + '/' + m[2] + url.search, { method: req.method, headers: { 'xc-token': conn.secret } })
       }
 

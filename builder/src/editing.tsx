@@ -6,7 +6,7 @@ import { allows } from './access-core'
 import { attachments } from './attachments'
 import { askConfirm } from './dialogs'
 import { notify } from './n8n'
-import { fromDateTimeLocal, linkKey, stepOf, toDateTimeLocal } from './form-core'
+import { fromDateTimeLocal, linkKey, stepOf, toDateTimeLocal, toTimeInput } from './form-core'
 import { httpUrl } from './link-core'
 import { LinkPicker } from './LinkPicker'
 import { solid } from './select-colors'
@@ -35,7 +35,7 @@ export const ActionCtx = createContext<{
 }>({})
 
 /** Field types a person can change inline (link fields too, see isEditableType). Everything else (ids, formulas, created / updated times) is read only. */
-const EDITABLE = new Set(['SingleLineText', 'LongText', 'Email', 'URL', 'PhoneNumber', 'Number', 'Decimal', 'Currency', 'Percent', 'Rating', 'Year', 'Checkbox', 'Date', 'DateTime', 'SingleSelect', 'Attachment'])
+const EDITABLE = new Set(['SingleLineText', 'LongText', 'Email', 'URL', 'PhoneNumber', 'Number', 'Decimal', 'Currency', 'Percent', 'Rating', 'Year', 'Checkbox', 'Date', 'DateTime', 'Time', 'SingleSelect', 'Attachment'])
 const NUMBERS = new Set(['Number', 'Decimal', 'Currency', 'Percent', 'Rating', 'Year'])
 
 /** Does the block allow this person to edit? (The server checks again; this only decides what to show.) */
@@ -108,7 +108,7 @@ export function makeEditApi(block: Block, cols: ColumnMeta[], save: EditApi['sav
 
 const toText = (v: unknown) => (v == null ? '' : String(v))
 /** The text a field starts the editor with: dates as the input wants them, everything else as it is. */
-const draftOf = (col: ColumnMeta, value: unknown) => (col.uidt === 'Date' ? toText(value).slice(0, 10) : col.uidt === 'DateTime' ? toDateTimeLocal(value) : toText(value))
+const draftOf = (col: ColumnMeta, value: unknown) => (col.uidt === 'Date' ? toText(value).slice(0, 10) : col.uidt === 'DateTime' ? toDateTimeLocal(value) : col.uidt === 'Time' ? toTimeInput(value) : toText(value))
 
 /**
  * Pictures and files inside a cell or popup value: the ones on the record (cross to take one off), new ones chosen here, and a
@@ -205,7 +205,7 @@ export function CellEditor({ col, value, onCommit, onCancel, block, sourceId }: 
     if (col.uidt === 'SingleSelect') {
       // the click that brought the dropdown here also opens its list (a browser that cannot do that: see QuickSelect)
       try { if (ref.current?.showPicker) { ref.current.showPicker(); opened.current = Date.now() } } catch { /* not after a click or key: it stays closed */ }
-    } else if (!['Date', 'DateTime'].includes(col.uidt)) ref.current?.select?.()
+    } else if (!['Date', 'DateTime', 'Time'].includes(col.uidt)) ref.current?.select?.()
   }, [col.uidt])
 
   const finish = (v: unknown, changed: boolean) => {
@@ -215,7 +215,7 @@ export function CellEditor({ col, value, onCommit, onCancel, block, sourceId }: 
   }
   const commitDraft = () => {
     // a half-filled date or "12-" reads as empty: that must not empty the field
-    if (!done.current && ref.current?.validity?.badInput) { notify(`Nothing was changed: that is not a ${NUMBERS.has(col.uidt) ? 'number' : 'full date'}.`, 'error'); finish(null, false); return }
+    if (!done.current && ref.current?.validity?.badInput) { notify(`Nothing was changed: that is not a ${NUMBERS.has(col.uidt) ? 'number' : col.uidt === 'Time' ? 'full time' : 'full date'}.`, 'error'); finish(null, false); return }
     const v = NUMBERS.has(col.uidt) ? (draft.trim() === '' ? null : draft) : col.uidt === 'DateTime' ? fromDateTimeLocal(draft) : draft
     finish(v, draft !== start)
   }
@@ -284,7 +284,7 @@ export function CellEditor({ col, value, onCommit, onCancel, block, sourceId }: 
       onChange={(k) => finish(k, k !== linkKey(value))} onCancel={() => finish(null, false)} />
   }
   return (
-    <input ref={ref} className="celled" type={NUMBERS.has(col.uidt) ? 'number' : col.uidt === 'Date' ? 'date' : col.uidt === 'DateTime' ? 'datetime-local' : 'text'} step="any"
+    <input ref={ref} className="celled" type={NUMBERS.has(col.uidt) ? 'number' : col.uidt === 'Date' ? 'date' : col.uidt === 'DateTime' ? 'datetime-local' : col.uidt === 'Time' ? 'time' : 'text'} step={col.uidt === 'Time' ? undefined : 'any'}
       value={draft} onClick={stop} onDoubleClick={stop} onChange={(e) => setDraft(e.target.value)} onKeyDown={key(false)} onBlur={commitDraft} />
   )
 }
@@ -336,8 +336,8 @@ function TouchBox({ col, value, title, onDone }: { col: ColumnMeta; value: unkno
           </div>
         </>
       ) : long ? <textarea ref={box} rows={7} aria-label={title} value={draft} onChange={(e) => setDraft(e.target.value)} />
-        : <input ref={box} type="text" inputMode={KEYBOARDS[col.uidt]} enterKeyHint="done" autoCapitalize={KEYBOARDS[col.uidt] ? 'off' : undefined} {...typed} onChange={(e) => setDraft(e.target.value)} />}
-      {bad && <p className="fm-err" role="alert">{number ? 'That is not a number.' : 'That is not a full date.'}</p>}
+        : <input ref={box} type={col.uidt === 'Time' ? 'time' : 'text'} inputMode={KEYBOARDS[col.uidt]} enterKeyHint="done" autoCapitalize={KEYBOARDS[col.uidt] ? 'off' : undefined} {...typed} onInput={col.uidt === 'Time' ? read : undefined} onKeyUp={col.uidt === 'Time' ? read : undefined} onChange={(e) => setDraft(e.target.value)} />}
+      {bad && <p className="fm-err" role="alert">{number ? 'That is not a number.' : col.uidt === 'Time' ? 'That is not a full time.' : 'That is not a full date.'}</p>}
       {link && <a className="te-link" href={link} target="_blank" rel="noopener noreferrer">Open this link</a>}
     </Sheet>
   )
@@ -453,7 +453,7 @@ function FieldPicker({ title, hint, fields, value, onChange }: {
 }
 const TYPE_LABEL: Record<string, string> = {
   SingleLineText: 'text', LongText: 'long text', Email: 'email', URL: 'link', PhoneNumber: 'phone', Number: 'number', Decimal: 'number', Currency: 'money',
-  Percent: 'percent', Rating: 'rating', Year: 'year', Checkbox: 'checkbox', Date: 'date', DateTime: 'date & time', SingleSelect: 'dropdown',
+  Percent: 'percent', Rating: 'rating', Year: 'year', Checkbox: 'checkbox', Date: 'date', DateTime: 'date & time', Time: 'time', SingleSelect: 'dropdown',
   Attachment: 'pictures / files', LinkToAnotherRecord: 'link', Links: 'link',
 }
 

@@ -160,6 +160,13 @@ export function fits(from, to) {
   return to === 'DateTime' && from === 'Date'
 }
 
+/** The same for two columns. Postgres keeps pictures as text, and an empty column of them still looks like text (`base` is what it really holds). */
+export function columnFits(from, to) {
+  if (to.uidt === 'Attachment' && from.uidt !== 'Attachment') return false
+  const kind = (c) => (c.uidt === 'Attachment' && c.base) || c.uidt
+  return fits(kind(from), kind(to))
+}
+
 /** The link, name and date columns of the new table, as the button names them. */
 export function readDays(days, dayCols) {
   if (!days?.linkField || !days.nameField || !days.dateField) throw bad('Choose the link, name and date columns of the new table in the builder.')
@@ -196,7 +203,7 @@ export function readConnect(days, mainCols, dayCols, money, asked) {
     const f = mainCols.find((c) => c.name === from)
     if (!f || f.pk) throw bad(`“${from}” is not a field of this record that can be connected.`)
     if (money.includes(f.name)) throw bad(`“${from}” is financial information, which stays on the main record.`)
-    if (!fits(f.uidt, t.uidt)) throw bad(`“${from}” cannot go into “${to}”: they hold different kinds of value.`)
+    if (!columnFits(f, t)) throw bad(`“${from}” cannot go into “${to}”: they hold different kinds of value.`)
     out.push({ to: t, from: f })
   }
   return out

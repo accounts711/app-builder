@@ -21,6 +21,7 @@ const rows = [{ Id: 1, Item: 'Mug', Qty: 2, Status: 'New' }, { Id: 2, Item: 'Bow
 const hits = { patch: 0, audit: 0 }
 let dateColumn = false // the duplicate-button test gives the table a date column for a while
 let moneyColumn = false // and the money tests a price column
+let timeColumn = false // the time-of-day test adds a Time column (NocoDB keeps it as 13:00:00)
 let richColumns = false // the handover tests add a date-time, a picture and a link column
 const dayRows = []       // a table of extra days that point back at orders
 const linksOf = {}       // orders key -> [day keys] (the fake's links API)
@@ -76,6 +77,7 @@ const nocodb = createServer((req, res) => {
   }
   if (u.pathname === '/api/v2/meta/tables/orders') return send({ title: 'Orders', columns: [
     { title: 'Id', uidt: 'ID', pk: true }, { title: 'Item', uidt: 'SingleLineText', pv: true }, { title: 'Qty', uidt: 'Number' }, ...(dateColumn ? [{ title: 'Due', uidt: 'Date' }] : []), ...(moneyColumn ? [{ title: 'Price', uidt: 'Currency' }] : []),
+    ...(timeColumn ? [{ title: 'At', uidt: 'Time' }] : []),
     ...(richColumns ? [{ title: 'When', uidt: 'DateTime' }, { title: 'Photo', uidt: 'Attachment', id: 'c_photo' }, { title: 'Days', uidt: 'Links', id: 'c_days', colOptions: { type: 'hm', fk_related_model_id: 'days' } }] : []),
     { title: 'Status', uidt: 'SingleSelect', colOptions: { options: [{ title: 'New', color: '#cfdffe' }, { title: 'Ready', color: '#d1f7c4' }] } }] })
   if (u.pathname === '/api/v2/tables/orders/records' && req.method === 'GET') return send({ list: rows, pageInfo: { totalRows: rows.length, isLastPage: true } })
@@ -577,6 +579,50 @@ test('forms: people add records under the form\'s own rules', async () => {
   await admin('PUT', `/api/connections/${connId}`, { writable: false })
   assert.equal((await add(sup, { Item: 'y' })).status, 403)
   await admin('PUT', `/api/connections/${connId}`, { writable: true })
+})
+
+test('forms: a time-of-day field can be filled in, typed in any usual way, and is stored as NocoDB keeps it', async () => {
+  timeColumn = true
+  const fld = (field, extra = {}) => ({ id: field, field, ...extra })
+  const form = { id: 'fmt', type: 'form', title: 'New booking', span: 6, connectionId: connId, tableId: 'orders',
+    config: { form: { roles: ['supervisor'], fields: [fld('Item', { required: true }), fld('At', { required: true })] } } }
+  const pub = await admin('PUT', '/api/apps', { mode: 'publish', layout: { version: 2, name: 'Time form', pages: [{ id: 'p', name: 'P', blocks: [form] }], popupViews: [] } })
+  assert.equal(pub.status, 200, pub.text)
+  const id = pub.json.Id ?? pub.json.rowId ?? pub.json.id
+  const add = (values) => sup('POST', '/api/records', { appId: id, blockId: 'fmt', values })
+  for (const [typed, stored] of [['13:00', '13:00:00'], ['09:30:00', '09:30:00'], ['1pm', '13:00:00'], ['3:15 PM', '15:15:00'], ['12am', '00:00:00'], ['1300', '13:00:00'], ['13.45', '13:45:00']]) {
+    const r = await add({ Item: 'Time ' + typed, At: typed })
+    assert.equal(r.status, 200, typed + ': ' + r.text)
+    assert.equal(rows[rows.length - 1].At, stored, typed)
+  }
+  for (const bad of ['13', '25:00', '13:61', 'soon', '13pm']) assert.equal((await add({ Item: 'x', At: bad })).status, 400, bad)
+  assert.equal((await add({ Item: 'x' })).status, 400) // required
+  rows.splice(rows.findIndex((r) => r.Item === 'Time 13:00'))
+  timeColumn = false
+})
+
+test('record buttons: "now" on a field that holds only a day writes today, and on a time field the time', async () => {
+  dateColumn = true; timeColumn = true
+  const block = { id: 'dn1', type: 'grid', title: 'Pieces', span: 12, connectionId: connId, tableId: 'orders', config: { actions: [
+    { id: 'home', kind: 'update', label: 'Collected', webhook: '', set: [{ field: 'Item', value: 'Gone' }, { field: 'Due', value: 'now' }, { field: 'At', value: 'now' }], roles: ['supervisor'] },
+    { id: 'day', kind: 'update', label: 'Today', webhook: '', set: [{ field: 'Due', value: 'today' }], roles: ['supervisor'] },
+    { id: 'bad', kind: 'update', label: 'Bad', webhook: '', set: [{ field: 'Due', value: 'soon' }], roles: ['supervisor'] },
+  ] } }
+  const pub = await admin('PUT', '/api/apps', { mode: 'publish', layout: { version: 2, name: 'Now on a date', pages: [{ id: 'p', name: 'P', blocks: [block] }], popupViews: [] } })
+  assert.equal(pub.status, 200, pub.text)
+  const id = pub.json.Id ?? pub.json.rowId ?? pub.json.id
+  rows.push({ Id: 77, Item: 'Cup', Qty: 1, Due: '2026-01-01' })
+  const press = (buttonId) => sup('POST', '/api/records/action', { appId: id, blockId: 'dn1', buttonId, key: 77 })
+  const today = new Intl.DateTimeFormat('en-CA', { timeZone: process.env.STUDIO_TZ?.trim() || undefined, year: 'numeric', month: '2-digit', day: '2-digit' }).format(new Date())
+  const r = await press('home')
+  assert.equal(r.status, 200, r.text)
+  const row = rows.find((x) => x.Id === 77)
+  assert.equal(row.Item, 'Gone'); assert.equal(row.Due, today); assert.match(row.At, /^([01]\d|2[0-3]):[0-5]\d:[0-5]\d$/)
+  row.Due = '2026-01-01'
+  assert.equal((await press('day')).status, 200); assert.equal(row.Due, today)
+  assert.equal((await press('bad')).status, 400)   // anything else on a date still has to be a date
+  rows.splice(rows.findIndex((x) => x.Id === 77), 1)
+  dateColumn = false; timeColumn = false
 })
 
 test('record buttons: a button changes the record under its own rules, with no n8n', async () => {

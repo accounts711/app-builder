@@ -215,6 +215,24 @@ making those three line up. This is what is handled and how:
 | **Field names** | NocoDB calls a column “Item Name”; Postgres calls it `item_name`. Turn on **Show column names like NocoDB does** on the Postgres connection and the same field names work on both. They are then also matched without caring about capitals, spaces or underscores (`item name`, `ITEM_NAME`). If you only ever use Postgres and want the exact database names, leave it off. |
 | **Things that differ** | Postgres has no saved NocoDB views (the “Source view” picker is empty) and no NocoDB record history (the history panel shows what was changed through this app). Filter operators `allof`/`anyof` (multi-select) are NocoDB only. Pictures need a `jsonb` list of `{url, title}` on Postgres. Everything else (grids, kanban, cards, forms, record review, editing, buttons that change records, n8n buttons, the activity log) behaves the same on both. |
 
+### Reading a NocoDB connection straight from its Postgres database
+
+If NocoDB keeps its data in Postgres, apps can skip NocoDB without being changed. Add that database as a Postgres connection, then
+in *Settings > Connections*, under the NocoDB connection, choose **Read straight from Postgres**. **Check names** compares the two
+and lists anything in your apps that would not work; **Switch on** makes every app that uses this NocoDB connection read from there.
+What people save still goes through NocoDB, so its webhooks and record history carry on, and a read-only Postgres user is enough.
+Switching off goes back to NocoDB at once.
+
+- Apps keep NocoDB's table ids, view ids and field titles. NocoDB's list of names is kept in `data/direct-names.json` (no records,
+  but it includes the names and emails of the base's NocoDB users), so most lists can
+  still be read while NocoDB is down (nothing can be saved until it is back).
+- Apps get the answers NocoDB would give. Whatever cannot be worked out exactly from Postgres (formulas, filters and orders on
+  linked or calculated fields, some special filters) is asked from NocoDB instead: the same result, just not faster.
+- Links, lookups and rollups are read from Postgres. Pictures, and the records behind a link, come from NocoDB.
+- When NocoDB keeps its own settings in the same database (as it usually does), renamed fields and edited views are noticed at once;
+  otherwise within a few minutes.
+- It must be the database NocoDB itself uses. With a copy, people would see old records while their changes went to the real NocoDB.
+
 The Postgres checks run against a real database in the tests: see `server/test/pg.test.mjs` for how to run them
 (a throwaway Postgres in Docker, one command).
 
@@ -317,7 +335,7 @@ volume, so there is nothing to re-enter. Changing a layout in the builder never 
 | `PG_HOST`, `PG_DATABASE`, `PG_USER`, `PG_PASSWORD` (+ `PG_PORT`, `PG_SCHEMA`, `PG_SSL`, `PG_SSL_CA`, `PG_WRITABLE`, `PG_FRIENDLY_NAMES`, `PG_NAME`) | Optional: a built-in Postgres connection with the fixed id `env-postgres`. `PG_SSL` is `off`, `require` or `verify`. |
 | `HISTORY_CACHE_SECONDS` | How long a record's history answer is remembered (default 15; 0 = always look it up). |
 | `NOCODB_POLL_SECONDS`, `PG_POLL_SECONDS` | How often the server checks the built-in connection for changes (default 5; 0 = not at all). Saved connections have this setting in Settings. |
-| `PG_POOL_MAX` | Most simultaneous connections per Postgres database (default 5). |
+| `PG_POOL_MAX` | Most simultaneous connections per Postgres database (default 10; about a third are kept for saving, so people waiting to save never hold up reading). |
 | `PORTAL_TIMEOUT_MS`, `PORTAL_MAX_MB` | How long a portal page's call to n8n may take (default 115000 ms) and the largest upload it may send (default 25 MB). |
 | `VIEWER_PASSWORD` | Optional older shared read-only password. Prefer adding people in Settings. |
 | `DATA_DIR`, `PORT` | Where data is kept (default `./data`) and the port (default 8787). |
@@ -345,7 +363,7 @@ Off by default, and deliberately hard to switch on by accident. Editing needs **
 3. **The person is allowed.** Tick Supervisors and/or Floor staff, and/or named people, there. Admins can always edit.
 4. **The field is one you ticked.** In the same Editing section you choose exactly which fields can be edited: a checklist
    for the table, and optionally a **different checklist for the record popup** (for example, let people change the status
-   in the popup but not the price). Text, numbers, checkboxes, dates, date & times, single-select dropdowns, **pictures /
+   in the popup but not the price). Text, numbers, checkboxes, dates, date & times, times, single-select dropdowns, **pictures /
    files** (upload, take a photo, remove) and **links to another table** (pick one record) can be ticked. IDs, multi-selects,
    formulas and created / modified timestamps are always read only. Turning editing on ticks every eligible field to start
    with, so untick what should stay locked. Fields added to the table later start unticked.
@@ -576,7 +594,7 @@ How it behaves: the form checks required fields, numbers (whole numbers where th
 
 Safety: the **server** decides, not the page. It only accepts the fields the form lists (a page that tries to send another field, an id, or a different value for a hidden field is refused), re-checks required fields and types, and re-checks who is signed in. On the builder canvas the button is switched off; use **Preview** or **Open app** to submit.
 
-Good to know: forms can fill in text, long text, email, link, phone, numbers, money, percent, rating, year, tick boxes, dates, **date & times** (default "Now"), drop-down (single choice) fields, **pictures / files** (several at once; tick *Open the camera straight away on phones* for a camera-first field) and **links to another table** (a search box that picks one record). Number and text fields can offer a **barcode / QR scanner** (tick it on the field; it uses the phone's camera where the browser supports it). Multiple choice, formulas and the id cannot be filled in from a form. Files go through this server to NocoDB's own file store, under the same rules as the form (who may add records, which fields), at most 10 files of 10 MB per upload.
+Good to know: forms can fill in text, long text, email, link, phone, numbers, money, percent, rating, year, tick boxes, dates, **date & times** (default "Now"), **times** of day (13:00, 1pm), drop-down (single choice) fields, **pictures / files** (several at once; tick *Open the camera straight away on phones* for a camera-first field) and **links to another table** (a search box that picks one record). Number and text fields can offer a **barcode / QR scanner** (tick it on the field; it uses the phone's camera where the browser supports it). Multiple choice, formulas and the id cannot be filled in from a form. Files go through this server to NocoDB's own file store, under the same rules as the form (who may add records, which fields), at most 10 files of 10 MB per upload.
 
 ## Super sum (a KPI worked out from several tables)
 

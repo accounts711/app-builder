@@ -37,7 +37,7 @@ function FieldCard({ f, col, index, count, twoCols, onChange, onMove, onRemove }
           ) : w === 'datetime' ? (
             <select value={f.default ?? ''} onChange={(e) => set({ default: e.target.value || undefined })}><option value="">— nothing —</option><option value="now">Now (the moment the form is opened)</option></select>
           ) : (
-            <input value={f.default ?? ''} onChange={(e) => set({ default: e.target.value || undefined })} />
+            <input value={f.default ?? ''} placeholder={w === 'time' ? '13:00, 1pm or now' : undefined} onChange={(e) => set({ default: e.target.value || undefined })} />
           )}
         </label>}
         {f.hidden && !f.default && <small className="ss-err">A fixed value is needed, otherwise nothing is saved for this field.</small>}
@@ -47,7 +47,7 @@ function FieldCard({ f, col, index, count, twoCols, onChange, onMove, onRemove }
           <>
             <label className="check"><input type="checkbox" checked={!!f.required} onChange={(e) => set({ required: e.target.checked || undefined })} />{w === 'checkbox' ? 'Must be ticked' : w === 'files' ? 'At least one picture is needed' : 'Required'}</label>
             <label>Help text<input value={f.help ?? ''} placeholder="Small text under the field" onChange={(e) => set({ help: e.target.value || undefined })} /></label>
-            {!['checkbox', 'date', 'datetime', 'files'].includes(w) && <label>Placeholder<input value={f.placeholder ?? ''} onChange={(e) => set({ placeholder: e.target.value || undefined })} /></label>}
+            {!['checkbox', 'date', 'datetime', 'time', 'files'].includes(w) && <label>Placeholder<input value={f.placeholder ?? ''} onChange={(e) => set({ placeholder: e.target.value || undefined })} /></label>}
             {twoCols && (
               <label>Width
                 <select value={f.span ?? 1} onChange={(e) => set({ span: +e.target.value === 2 ? 2 : undefined })}><option value={1}>Half</option><option value={2}>Full</option></select>

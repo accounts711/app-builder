@@ -3,7 +3,7 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import {
   initialValues, validate, valuesToSend, widgetOf, stepOf, isFormColumn, labelOf, missingFields, newFormField, todayISO,
-  localDateTime, toDateTimeLocal, fromDateTimeLocal, linkKey, linkTitle, pendingUploads, canScan,
+  localDateTime, toDateTimeLocal, fromDateTimeLocal, toTimeInput, linkKey, linkTitle, pendingUploads, canScan,
 } from '../src/form-core.ts'
 
 const NOW = new Date(2026, 10, 11, 9, 0)
@@ -118,4 +118,18 @@ test('what is sent: a date-time as the exact moment, pictures as their upload, a
 test('fields that have gone from the table are reported', () => {
   assert.deepEqual(missingFields({ fields: [f('Item'), f('Gone'), f('Old')] }, cols), ['Gone', 'Old'])
   assert.equal(newFormField(cols[1]).field, 'Item')
+})
+
+test('time-of-day fields: a time box, defaults read the usual ways, checked, sent as typed (the server stores 13:00:00)', () => {
+  const tc = [...cols, { title: 'Start Time', uidt: 'Time' }]
+  const col = tc[tc.length - 1]
+  assert.equal(isFormColumn(col), true); assert.equal(widgetOf(col), 'time')
+  assert.deepEqual(['13:00:00', '13:00', '1pm', '3:30 PM', '12am', 'now', '1300', '', null, '13', 'soon', '25:00', '2599'].map((v) => toTimeInput(v, NOW)),
+    ['13:00', '13:00', '13:00', '15:30', '00:00', '09:00', '13:00', '', '', '', '', '', ''])
+  const form = { fields: [f('Start Time', { required: true, default: '1pm' })] }
+  assert.deepEqual(initialValues(form, tc, NOW), { 'Start Time': '13:00' })
+  assert.deepEqual(validate(form, tc, { 'Start Time': '13:00' }), {})
+  assert.match(validate(form, tc, { 'Start Time': 'soon' })['Start Time'], /must be a time/)
+  assert.match(validate(form, tc, { 'Start Time': '' })['Start Time'], /required/)
+  assert.deepEqual(valuesToSend(form, tc, { 'Start Time': ' 13:00 ' }), { 'Start Time': '13:00' })
 })

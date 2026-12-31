@@ -33,8 +33,19 @@ export function promptProblems(prompts, answers, now) {
   return out
 }
 
+/** The same value, though the screen may have it from Postgres and `now` comes from NocoDB: a moment or a number written another way. */
+function sameOnScreen(a, b) {
+  if (sameValue(a, b)) return true
+  const moment = (v) => typeof v === 'string' && /^\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}(:\d{2}(\.\d+)?)?(Z|[+-]\d{2}:?\d{2})$/.test(v)
+  if (moment(a) && moment(b)) {
+    const x = Date.parse(a), y = Date.parse(b)
+    return x === y || ((x % 1000 === 0) !== (y % 1000 === 0) && Math.floor(x / 1000) === Math.floor(y / 1000)) // (NocoDB gives whole seconds)
+  }
+  if ((a === false && b == null) || (b === false && a == null)) return true // a box never ticked
+  return [typeof a, typeof b].sort().join() === 'number,string' && String(a).trim() !== '' && String(b).trim() !== '' && Number(a) === Number(b)
+}
 /** The first field that is no longer what the person had on their screen, or undefined. Only the fields the button asks about are looked at. */
-export const movedOn = (prompts, seen, now) => (seen && typeof seen === 'object' && !Array.isArray(seen) ? prompts.map((p) => p.field).find((f) => Object.hasOwn(seen, f) && !sameValue(seen[f], now?.[f])) : undefined)
+export const movedOn = (prompts, seen, now) => (seen && typeof seen === 'object' && !Array.isArray(seen) ? prompts.map((p) => p.field).find((f) => Object.hasOwn(seen, f) && !sameOnScreen(seen[f], now?.[f])) : undefined)
 
 /** Runs the jobs for one record one after the other, so two presses at once can't both read it before either has written. */
 export function createQueue() {

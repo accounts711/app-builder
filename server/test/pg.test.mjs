@@ -268,8 +268,8 @@ for (const m of modes) {
       const rows = (await db.query(`SELECT *, to_char(starts AT TIME ZONE 'Europe/Dublin', 'YYYY-MM-DD HH24:MI') AS s, to_char(ends, 'YYYY-MM-DD') AS e, to_char(due, 'YYYY-MM-DD') AS d,
         to_char(local_at, 'YYYY-MM-DD HH24:MI') AS l, created_at > '2026-06-01' AS fresh, updated_at > '2026-06-01' AS touched, to_char(updated_at, 'YYYY') AS uy FROM ${t} ORDER BY id`)).rows
       const [orig, b, c] = [rows[0], rows.at(-2), rows.at(-1)]
-      assert.deepEqual([b.class_name, b.s, b.e, b.l, b.d], ["Wheel B's", '2026-11-03 10:00', '2026-11-04', '2026-11-03 18:30', '2026-10-13']) // 10:00 stays 10:00 after the clocks go back
-      assert.deepEqual([c.class_name, c.s, c.e, c.l], ['Wheel C', '2026-11-10 10:00', '2026-11-11', '2026-11-10 18:30'])
+      assert.deepEqual([b.class_name, b.s, b.e, b.l, b.d], ["Wheel B's", '2026-11-03 10:00', '2026-11-04', '2026-11-03 19:30', '2026-10-13']) // (local_at has no zone, so it is UTC: 18:30 in October is 19:30 in Dublin, and stays 19:30) 10:00 stays 10:00 after the clocks go back
+      assert.deepEqual([c.class_name, c.s, c.e, c.l], ['Wheel C', '2026-11-10 10:00', '2026-11-11', '2026-11-10 19:30'])
       for (const r of [b, c]) {
         assert.deepEqual([r.seats, r.price, r.tags, r.extra, r.room, r.booked, r.doubled], [8, null, ['a', 'b'], { k: [1, 2] }, 'A', false, 16]) // money is left empty
         assert.notEqual(r.code, orig.code); assert.notEqual(r.ref_no, orig.ref_no); assert.notEqual(r.id, orig.id)

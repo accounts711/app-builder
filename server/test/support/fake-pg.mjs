@@ -3,10 +3,11 @@
 export const log = []
 const cols = [['id', 'integer'], ['item', 'text'], ['qty', 'integer'], ['ordered', 'date']]
 class Client {
-  async query(sql) {
+  async query(q) {
+    const sql = typeof q === 'string' ? q : q.text
     log.push(sql)
     if (/information_schema\.columns/.test(sql)) return { rows: cols.map(([column_name, data_type]) => ({ column_name, data_type, udt_name: data_type, is_nullable: 'YES' })) }
-    if (/PRIMARY KEY/.test(sql)) return { rows: [{ column_name: 'id' }] }
+    if (/contype = 'p'/.test(sql)) return { rows: [{ column_name: 'id', relkind: 'r' }] }
     if (/count\(\*\) OVER/.test(sql)) return { rows: [{ id: 1, item: 'Mug', qty: 2, ordered: '2026-11-01', __total: 1 }] }
     return { rows: [] }
   }

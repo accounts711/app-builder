@@ -5,6 +5,7 @@ import { copyApps, createUser, DEFAULT_SECURITY, deleteConnection, deleteUser, g
 import type { ConnBody, ConnFull, ConnType, ProbeResult, SecurityInfo, SecuritySettings, Session, SslMode, StorageInfo, StudioNetwork, UserBody, UserInfo } from './api'
 import { allows, opensApp } from './access-core'
 import { DEMO } from './demo'
+import { DirectData } from './DirectData'
 import { ActivityLog } from './ActivityLog'
 import { askConfirm } from './dialogs'
 import { addressProblem, emailProblem, filterPeople, initialOf, LOCK_CHOICES, lockLabel, makePassword, makePin, onNetworks, passwordProblem, passwordRule, PERSON_ROLE_HINTS, PERSON_ROLE_LABELS, PERSON_ROLE_PLURALS, PERSON_ROLES, pinProblem, relativeTime, roleCounts, sortPeople } from './people-core'
@@ -211,6 +212,7 @@ function Section({ title, hint, kind, list, onChanged, onEdit }: {
               {kind === 'database' && <span className="tag mute">{TYPE_LABEL[c.type]}</span>}
               {c.isDefault && <span className="tag">Default</span>}
               {kind === 'database' && (c.writable ? <span className="tag warn">Editing allowed</span> : <span className="tag mute">Read only</span>)}
+              {c.direct && <span className="tag">Straight from Postgres</span>}
               {c.readonly && <span className="tag mute">From server settings</span>}
             </div>
             <small>{c.url}{c.type === 'nocodb' && c.baseId ? (c.bases && c.bases.length > 1 ? ` · ${c.bases.length} bases` : ` · base ${c.baseId}`) : ''}{c.type === 'postgres' ? ` · schema ${c.schema}` : ''}</small>
@@ -237,6 +239,7 @@ function Section({ title, hint, kind, list, onChanged, onEdit }: {
               }}>Delete</button>
             )}
           </div>
+          {c.type === 'nocodb' && (c.direct || mine.some((x) => x.type === 'postgres')) && <DirectData conn={c} postgres={mine.filter((x) => x.type === 'postgres')} onChanged={onChanged} />}
         </div>
       ))}
     </section>

@@ -3,6 +3,8 @@
 // Reads run inside READ ONLY transactions with a timeout; table and column names are checked against the catalog
 // before they are quoted into SQL, and all values are bound as parameters.
 import { createHash } from 'node:crypto'
+import { itemsSql, splitItems, ViewError, viewSorts, viewWhere } from './views.mjs'
+import { fieldOf } from './links.mjs'
 import { parseWhere, resolveDate, WhereError } from './where.mjs'
 
 const httpError = (status, message) => Object.assign(new Error(message), { status })
@@ -28,43 +30,110 @@ async function pg() {
 
 const qi = (name) => '"' + String(name).replace(/"/g, '""') + '"'
 
+/** The time zone days are counted in: STUDIO_TZ, or else the server's own. */
+let zoneMemo
+function studioZone() {
+  const asked = process.env.STUDIO_TZ?.trim() || ''
+  if (zoneMemo?.asked === asked) return zoneMemo.zone
+  let zone = Intl.DateTimeFormat().resolvedOptions().timeZone
+  if (asked) try { new Intl.DateTimeFormat('en', { timeZone: asked }); zone = asked } catch { /* not a time zone: index.mjs says so */ }
+  zoneMemo = { asked, zone: /^([A-Za-z][\w+/-]*|[+-]\d{2}(:?\d{2})?)$/.test(zone ?? '') ? zone : 'UTC' }
+  return zoneMemo.zone
+}
+/** A zone as Postgres takes it: it reads an offset such as +01:00 the other way round. */
+const sqlZone = (zone) => zone.replace(/^[+-]/, (s) => (s === '+' ? '-' : '+'))
+/** Today in that zone, as a local date (what resolveDate counts from). */
+function studioNow(zone = studioZone()) {
+  const p = Object.fromEntries(new Intl.DateTimeFormat('en-CA', { timeZone: zone, year: 'numeric', month: 'numeric', day: 'numeric' }).formatToParts(new Date()).map((x) => [x.type, Number(x.value)]))
+  return new Date(p.year, p.month - 1, p.day)
+}
+
+// ---------- values ----------
+/** A number, or its exact digits as text when a JavaScript number would round them (it holds about 15 digits). */
+function exactNumber(v) {
+  const digits = v.replace(/^-/, '').replace(/^0+(?=\d)/, '')
+  const kept = (digits.includes('.') ? digits.replace(/0+$/, '').replace(/^0?\.0*/, '').replace('.', '') : digits).length
+  return kept <= 15 || Number.isSafeInteger(Number(v)) && String(Number(v)) === v ? Number(v) : v
+}
+/** "timestamp without time zone" is UTC, as NocoDB stores it, whatever clock this server runs on. */
+function utcMoment(v) {
+  const d = new Date(v.replace(' ', 'T') + 'Z')
+  return Number.isNaN(+d) ? v : d // "infinity" and the like stay as they are
+}
+/** A filter's number: as typed when JavaScript would round it. */
+const filterNumber = (v) => { const t = String(v).trim(); return /^-?(\d+\.?\d*|\.\d+)$/.test(t) && t.replace(/\D/g, '').length > 15 ? t : Number(t) }
+/** Is this the list of pictures or files NocoDB keeps in a field? (A list of links someone typed is not: it has no file types.) */
+function holdsFiles(v) {
+  let list = v
+  if (typeof v === 'string') { if (!/^\s*\[\s*\{/.test(v)) return false; try { list = JSON.parse(v) } catch { return false } }
+  return Array.isArray(list) && list.length > 0 && list.every((f) => f && typeof f === 'object' && ['path', 'url', 'signedPath'].some((k) => typeof f[k] === 'string') && (typeof f.mimetype === 'string' || /^download\//.test(f.path ?? '')))
+}
+
 // ---------- pools ----------
-const pools = new Map()
-async function pool(conn) {
-  const key = [conn.id, conn.host, conn.port, conn.database, conn.user, sslMode(conn), createHash('sha1').update(conn.sslCa || '').digest('hex'), createHash('sha1').update(conn.secret || '').digest('hex')].join('|')
+// Reading and saving have connections of their own, so saves that wait for each other never stop people reading.
+const pools = new Map() // `${conn.id}|r or w|settings` -> pool
+const poolSize = (write) => {
+  const all = Math.max(2, Math.floor(Number(process.env.PG_POOL_MAX)) || 10), saving = Math.max(1, Math.floor(all * 0.3))
+  return write ? saving : all - saving
+}
+async function pool(conn, write = false) {
+  const m = await pg()
+  const mine = `${conn.poolId ?? conn.id}|${write ? 'w' : 'r'}|`
+  const key = mine + [conn.host, conn.port, conn.database, conn.user, sslMode(conn), createHash('sha1').update(conn.sslCa || '').digest('hex'), createHash('sha1').update(conn.secret || '').digest('hex')].join('|')
   let p = pools.get(key)
   if (p) return p
-  const m = await pg()
   const types = {
     getTypeParser: (oid, fmt) =>
-      oid === 20 || oid === 1700 ? (v) => Number(v) // bigint, numeric: plain numbers
+      oid === 20 || oid === 1700 ? exactNumber       // bigint, numeric: plain numbers, unless that would round them
         : oid === 1082 ? (v) => v                    // date: keep 'YYYY-MM-DD' (no timezone shifting)
-          : m.types.getTypeParser(oid, fmt),
+          : oid === 1114 ? utcMoment
+            : m.types.getTypeParser(oid, fmt),
   }
   p = new m.Pool({
     host: conn.host, port: conn.port, database: conn.database, user: conn.user, password: conn.secret,
-    ssl: sslOptions(conn),
-    max: Math.max(1, Number(process.env.PG_POOL_MAX) || 5), idleTimeoutMillis: 30000, connectionTimeoutMillis: 8000, types,
+    ssl: sslOptions(conn), keepAlive: true, keepAliveInitialDelayMillis: 10000, query_timeout: 35000,
+    max: poolSize(write), idleTimeoutMillis: 30000, connectionTimeoutMillis: 8000, types,
   })
   p.on('error', () => { /* a dropped idle connection: the pool replaces it */ })
-  // drop stale pools of the same connection (settings were edited)
-  for (const [k, old] of pools) if (k.startsWith(conn.id + '|')) { pools.delete(k); old.end().catch(() => {}) }
+  // a connection lost while it is in use: its query fails with a message; without a listener here the whole server would stop
+  p.on('connect', (client) => client.on('error', () => {}))
+  // replace pools of the same connection (settings were edited)
+  for (const [k, old] of pools) if (k.startsWith(mine)) { pools.delete(k); retire(old) }
   pools.set(key, p)
   return p
 }
+/** Closes a pool once the requests already using it are done (at most a minute). */
+function retire(p) {
+  const until = Date.now() + 60000
+  const look = () => { if ((p.waitingCount === 0 && p.idleCount === p.totalCount) || Date.now() > until) p.end().catch(() => {}); else setTimeout(look, 500).unref() }
+  setTimeout(look, 1000).unref()
+}
 export function dropPools(id) {
-  for (const [k, p] of pools) if (!id || k.startsWith(id + '|')) { pools.delete(k); p.end().catch(() => {}) }
+  for (const [k, p] of pools) if (!id || k.startsWith(id + '|')) { pools.delete(k); if (id) retire(p); else p.end().catch(() => {}) }
   colCache.clear(); layoutReady.clear()
 }
 
-function friendly(e) {
+/** A connection that was working went away (not a refusal of what was asked, and not a failure to connect in the first place). */
+const lostLink = (e) => !e.status && (['ECONNRESET', 'EPIPE', 'ETIMEDOUT', 'EHOSTUNREACH', 'ENETUNREACH', 'ENETDOWN', '57P01', '57P02', '08006', '08003'].includes(e.code) || /connection terminated|not queryable|connection error/i.test(e.message ?? ''))
+const noAnswer = (e) => /query read timeout/i.test(e.message ?? '')
+
+const BUSY_RECORD = 'Someone else is changing this record right now. Nothing was saved: try again in a moment.'
+/** `at.connected`: the trouble came after the connection was made. `at.saving`: while changing data. */
+function friendly(e, { saving, connected } = {}) {
   if (e.status) return e
   const code = e.code
+  if (connected && (lostLink(e) || noAnswer(e))) return Object.assign(httpError(502, saving ? 'The connection to the database was lost while saving. Check whether the change was saved before trying again.' : 'The connection to the database was lost. Try again in a moment.'), { lost: lostLink(e) })
+  if (code === '57P03') return httpError(502, 'The database is starting up. Try again in a moment.')
+  if (code === '55P03' || code === '40P01') return httpError(409, BUSY_RECORD)
+  if (code === '40001') return httpError(409, 'Someone changed this record at the same moment. Nothing was saved: try again.')
+  if (code === '57014') return httpError(503, saving ? 'The database took too long, so nothing was saved. Try again in a moment.' : 'The database took too long to answer. Try again, or show fewer records.')
+  if (/timeout exceeded when trying to connect/i.test(e.message)) return httpError(503, 'The database is busy. Try again in a moment.')
   if (code === 'ECONNREFUSED') return httpError(502, `Could not connect to the database (connection refused). Check the host and port.`)
   if (code === 'ENOTFOUND') return httpError(502, 'The database host was not found. Check the address.')
   if (code === 'ETIMEDOUT') return httpError(502, 'The database did not answer in time. Check the host and port, and that its firewall allows this server’s address (the address this app connects from, not your browser’s).')
   if (code === '28P01') return httpError(502, 'The database rejected the user or password.')
   if (code === '3D000') return httpError(502, 'That database name does not exist on the server.')
+  if (code === '42501' && !saving) return httpError(403, 'This database user is not allowed to read that.')
   if (code === '42501') return httpError(403, 'This database user is not allowed to change data. Use a user with write access, or turn editing off.')
   if (code === '23502') return httpError(400, 'That field cannot be left empty.')
   if (code === '23505') return httpError(409, 'Another record already uses that value.')
@@ -74,23 +143,44 @@ function friendly(e) {
   if (code === '28000' || /no pg_hba/i.test(e.message)) return httpError(502, `The database refused this connection: ${e.message}. Its access list (pg_hba.conf or the host’s firewall / trusted sources) needs to allow the address this app connects from.`)
   if (/self[- ]signed|unable to verify|certificate|CERT_|hostname.*does not match|altnames/i.test(e.message + ' ' + (code ?? ''))) return httpError(502, `The database's certificate is not trusted (${e.message}). Add the database's CA certificate to this connection, use the host name printed on the certificate, or choose “Encrypted, certificate not checked”.`)
   if (/SSL|TLS/i.test(e.message)) return httpError(502, `Secure connection problem: ${e.message}. Try another choice under “Secure connection” in the connection’s settings.`)
+  if (!connected && lostLink(e)) return httpError(502, 'The database closed the connection straight away. Check the port and the “Secure connection” choice in the connection’s settings.')
   return httpError(502, `Database error: ${e.message}`)
 }
 
-/** Runs reads inside a READ ONLY transaction, so this app can never change your data. */
-async function readOnly(conn, fn) {
-  let c
+/**
+ * Runs `work` in one transaction: kept when it finishes, taken back when it throws. A save waits at most 3 seconds for a record
+ * someone else is changing. A connection that broke or stopped answering is thrown away, never handed to the next request.
+ */
+async function transaction(conn, { write = false, begin = 'BEGIN', seconds = 15, firstSeconds = seconds, explain }, work) {
+  let p, c, broken = false
   try {
-    c = await (await pool(conn)).connect()
-    await c.query('BEGIN READ ONLY')
-    await c.query('SET LOCAL statement_timeout = 15000')
-    return await fn(c)
-  } catch (e) { throw friendly(e) } finally {
-    if (c) { try { await c.query('ROLLBACK') } catch { /* connection already gone */ } c.release() }
-  }
+    p = await pool(conn, write)
+    c = await p.connect()
+    const run = (text, values, wait) => c.query({ text, values: values?.map((v) => (v instanceof Date ? v.toISOString() : v)), query_timeout: wait * 1000 }) // (a moment is sent in UTC, whatever this server's clock)
+    await run(`${begin}; SET LOCAL statement_timeout = ${firstSeconds * 1000}${write ? '; SET LOCAL lock_timeout = 3000' : ''}`, undefined, 6)
+    const out = await work({ query: (text, values) => run(text, values, seconds + 5) })
+    await run(write ? 'COMMIT' : 'ROLLBACK', undefined, seconds + 5)
+    return out
+  } catch (e) {
+    if (c) {
+      if (lostLink(e) || noAnswer(e)) {
+        broken = true
+        // the others in this pool are probably dead too: the next request starts a new one
+        for (const [k, x] of pools) if (x === p) { pools.delete(k); retire(p) }
+      } else try { await c.query({ text: 'ROLLBACK', query_timeout: 3000 }) } catch { broken = true }
+    }
+    throw explain?.(e) ?? friendly(e, { saving: write, connected: !!c })
+  } finally { if (c) c.release(broken) }
+}
+
+/** Runs reads inside a READ ONLY transaction, so they can never change your data. Asked once more when the connection was lost. */
+async function readOnly(conn, fn) {
+  const read = () => transaction(conn, { begin: 'BEGIN READ ONLY' }, fn)
+  return read().catch((e) => { if (e.lost) return read(); throw e })
 }
 
 // ---------- catalog ----------
+const NOCO_FIELDS = { created_at: 'CreatedTime', updated_at: 'LastModifiedTime', created_by: 'CreatedBy', updated_by: 'LastModifiedBy', nc_order: 'Order' }
 const colCache = new Map() // `${conn.id}|${schema}|${table}` -> { at, cols }
 
 function uidtOf(r, enums) {
@@ -119,46 +209,173 @@ function withTitles(conn, cols) {
     const taken = new Set()
     out = cols.map((c) => { let title = prettify(c.name); if (taken.has(title)) title = c.name; taken.add(title); return { ...c, title } })
   }
-  out.friendly = !!conn.friendlyNames
+  out.friendly = !!conn.friendlyNames; for (const k of ['kind', 'noco', 'whole', 'sorted']) out[k] = cols[k]
   return out
 }
+const PEOPLE = ['User', 'CreatedBy', 'LastModifiedBy']
+/** Bookkeeping NocoDB does not put in its records. */
+/** What NocoDB leaves out of a view's records whatever the view says: its own fields, and the keys behind links. */
+const apart = (m) => !m.pk && (m.system || m.uidt === 'ForeignKey')
+const quiet = (c) => ['Order', 'Deleted', 'Meta'].includes(c.uidt) || (c.meta?.system && ['CreatedBy', 'LastModifiedBy'].includes(c.uidt))
+/** A value the way NocoDB gives it. */
+function shown(c, v, people = []) {
+  if (PEOPLE.includes(c.uidt) && typeof v === 'string') {
+    const list = v.split(',').filter(Boolean).map((id) => people.find((p) => p.id === id) ?? { id })
+    return c.uidt === 'User' ? (list.length ? list : null) : list[0] ?? null
+  }
+  if (c.base === 'DateTime' && v !== null && v !== undefined) { // (a moment, or its text out of a JSON answer: without a zone it is UTC)
+    const d = v instanceof Date ? v : new Date(/(Z|[+-]\d{2}(:?\d{2})?)$/.test(v) ? v : `${v}Z`)
+    return Number.isNaN(+d) ? v : d.toISOString().replace('T', ' ').replace('Z', '+00:00')
+  }
+  if (typeof v === 'string' && ['Number', 'Decimal'].includes(c.base) && !c.pk && v !== '' && Number.isFinite(Number(v))) return Number(v) // (as NocoDB, which rounds very long ones)
+  if (c.uidt === 'Attachment' && typeof v === 'string') { try { const list = JSON.parse(v); return Array.isArray(list) ? list : null } catch { return null } }
+  return v
+}
 /** Rows with the app's column titles instead of the database's column names. */
-const present = (cols, row) => {
+const present = (cols, row, only) => {
   if (!row) return row
   const out = {}
+  if (cols.mapped) { for (const c of cols) if (c.name in row && !quiet(c) && (!only || only.has(c.title))) out[c.title] = shown(c, row[c.name], cols.people); return out }
   for (const [k, v] of Object.entries(row)) out[cols.find((c) => c.name === k && c.title !== c.name)?.title ?? k] = v
   return out
 }
 
+// ---------- NocoDB's names (names.mjs) ----------
+/** Something the list of names does not know: worth asking NocoDB for a new list, then trying once more (`stale`). */
+const outdated = (status, message) => Object.assign(httpError(status, message), { stale: true })
+/** The connection and table to use: on a NocoDB connection read straight from Postgres, `table` is NocoDB's id for it (and nothing else is taken). */
+function placed(conn, table) {
+  if (!conn.names) return [conn, table]
+  const t = conn.names.byId.get(String(table))
+  if (!t) throw outdated(404, 'That table is not in the list NocoDB gave. Check the names again in Settings.')
+  if (!t.at) throw outdated(404, `The table “${t.title}” was not found in Postgres.`)
+  return [{ ...conn, schema: t.at.schema, known: t }, t.at.name]
+}
+/** Every table of the database with its columns, to find NocoDB's tables among (names.mjs `locate`). */
+export const everyTable = (conn) => readOnly(conn, async (c) => (await c.query(
+  `SELECT n.nspname AS schema, t.relname AS name, array_agg(a.attname::text) AS columns FROM pg_class t JOIN pg_namespace n ON n.oid = t.relnamespace
+   JOIN pg_attribute a ON a.attrelid = t.oid AND a.attnum > 0 AND NOT a.attisdropped
+   WHERE t.relkind IN ('r', 'p', 'v', 'm', 'f') AND n.nspname NOT IN ('pg_catalog', 'information_schema') AND n.nspname !~ '^pg_(toast|temp)' GROUP BY 1, 2`)).rows.map((r) => ({ ...r, columns: new Set(r.columns) })))
+const PRINTED = ['nc_models_v2', 'nc_columns_v2', 'nc_col_relations_v2', 'nc_col_lookup_v2', 'nc_col_rollup_v2', 'nc_col_select_options_v2', 'nc_views_v2', 'nc_filter_exp_v2', 'nc_sort_v2', 'nc_grid_view_columns_v2', 'nc_gallery_view_columns_v2', 'nc_form_view_columns_v2', 'nc_kanban_view_columns_v2', 'nc_calendar_view_columns_v2', 'nc_map_view_columns_v2']
+const prints = new Map() // pool -> { at, value }
+/**
+ * Changes whenever somebody renames a field, edits a view and so on, when NocoDB keeps its own settings in this database too (as
+ * it does unless set up otherwise); undefined when they are not here. Quick (a few ms), and asked at most once a second.
+ */
+export function namesPrint(conn) {
+  const key = conn.poolId ?? conn.id, hit = prints.get(key)
+  if (hit && Date.now() - hit.at < 1000) return hit.value
+  const value = readOnly(conn, async (c) => {
+    const { rows } = await c.query(`SELECT n.nspname AS s, t.relname AS t FROM pg_class t JOIN pg_namespace n ON n.oid = t.relnamespace WHERE t.relkind = 'r' AND t.relname = ANY($1) AND has_table_privilege(t.oid, 'SELECT')
+      AND (SELECT count(*) FROM pg_attribute a WHERE a.attrelid = t.oid AND a.attname = 'updated_at') = 1 ORDER BY 1, 2`, [PRINTED])
+    if (!['nc_models_v2', 'nc_columns_v2', 'nc_views_v2', 'nc_filter_exp_v2', 'nc_sort_v2'].every((x) => rows.filter((r) => r.t === x).length === 1)) return undefined
+    const r = await c.query(rows.map((x, i) => `SELECT ${i} AS i, count(*)::text || '/' || coalesce(max(updated_at)::text, '') AS p FROM ${qi(x.s)}.${qi(x.t)}`).join(' UNION ALL ') + ' ORDER BY 1')
+    return createHash('sha1').update(r.rows.map((x) => x.p).join('|')).digest('hex')
+  }).catch(() => undefined)
+  prints.set(key, { at: Date.now(), value })
+  return value
+}
+/** How many records a table has. */
+export async function howMany(conn, table) { return (await count(conn, table, new URLSearchParams())).count }
+
+/** Saving is for ordinary Postgres connections: NocoDB's data is saved through NocoDB (connections.mjs `saving`), or its webhooks would miss it. */
+const ownOnly = (conn) => { if (conn.names) throw httpError(500, 'This is saved through NocoDB, not straight to the database.') }
+/** The columns under NocoDB's titles, kinds and choices. A column NocoDB does not list is left out, as NocoDB leaves it out. */
+function withNames(conn, cols) {
+  const out = [], gone = []
+  for (const m of conn.known.columns) {
+    if (!m.column) continue
+    const c = cols.find((x) => x.name === m.column)
+    if (!c) { gone.push(m.title); continue }
+    const options = m.colOptions?.options?.map((o) => o.title)
+    out.push({ ...c, title: m.title, uidt: m.uidt, id: m.id, pk: c.pk || m.pk, pv: m.pv, options: options ?? c.options, meta: m })
+  }
+  const own = (uidt) => { const m = conn.known.columns.find((x) => x.system && x.uidt === uidt && x.column); return m && cols.find((c) => c.name === m.column) }
+  out.order = own('Order') ?? cols.find((c) => c.name === 'nc_order')
+  out.people = conn.known.people ?? []
+  // (records in NocoDB's own bin are still in the table, marked)
+  out.bin = cols.find((c) => c.name === '__nc_deleted' && c.base === 'Checkbox') ? `${qi('__nc_deleted')} IS NOT TRUE` : undefined
+  out.mapped = true; out.gone = gone; out.all = cols; out.virtual = conn.known.columns.filter((m) => !m.column)
+  for (const k of ['kind', 'noco', 'whole', 'sorted']) out[k] = cols[k]
+  return out
+}
+/** Why a field cannot be used. */
+function unknownField(cols, name, use = '') {
+  const v = cols.virtual?.find((m) => m.title === name)
+  if (v) return httpError(400, `“${name}” ${['Links', 'LinkToAnotherRecord'].includes(v.uidt) ? 'links to other records' : 'is worked out by NocoDB'}, so it cannot be used${use || ' here'} while the data is read straight from Postgres.`)
+  return cols.mapped ? outdated(400, `Unknown field “${name}”.`) : httpError(400, `Unknown field “${name}”.`)
+}
+
+/** The fields NocoDB works out itself (`list`) for these records, by record: { key: { title: value } }. Throws when one of them has to come from NocoDB. */
+async function workedOut(conn, table, cols, list, keys) {
+  const pks = cols.filter((c) => c.pk)
+  const tableOf = async (id) => { try { const [c, name] = placed(conn, id), its = await columnsOf(c, name); return its.length ? { at: c.known.at, cols: its, known: c.known } : undefined } catch { return undefined } }
+  cols.worked ??= new Map()
+  const how = await Promise.all(list.map((f) => { if (!cols.worked.has(f.id)) cols.worked.set(f.id, f.special ? undefined : fieldOf(f, cols, conn.known.columns, tableOf)); return cols.worked.get(f.id) }))
+  const not = how.findIndex((h) => !h)
+  if (not >= 0 || pks.length !== 1) throw httpError(400, `“${list[Math.max(not, 0)].title}” is worked out by NocoDB, so it cannot be read straight from Postgres.`)
+  if (!keys.length) return new Map()
+  const pk = qi(pks[0].name), type = ['integer', 'bigint', 'smallint', 'uuid', 'character varying', 'text'].includes(pks[0].type) ? pks[0].type : undefined
+  const rows = await readOnly(conn, async (c) => (await c.query(`SELECT t.${pk}::text AS k, ${how.map((h, i) => `${(keys.length === 1 && h.alone) || h.sql} AS "v${i}"`).join(', ')} FROM ${qi(conn.schema)}.${qi(table)} t WHERE t.${pk}${type ? '' : '::text'} = ANY($1::${type ?? 'text'}[])`, [keys])).rows)
+  return new Map(rows.map((r) => [r.k, Object.fromEntries(list.map((f, i) => [f.title, how[i].read(r[`v${i}`], shown)]))]))
+}
+/** Can this field be worked out from Postgres as well (for the check in Settings)? */
+export async function canWorkOut(conn, tableId, fieldId) {
+  try { const [c, table] = placed(conn, tableId), cols = await columnsOf(c, table); await workedOut(c, table, cols, [c.known.columns.find((f) => f.id === fieldId)], []); return true } catch { return false }
+}
+
 /** The columns as the rest of the server sees them: `name` is what the app calls the column, `column` what the database does. */
-export async function columns(conn, table) { return (await columnsOf(conn, table)).map((c) => ({ ...c, name: c.title, column: c.name })) }
+export async function columns(conn, table) {
+  [conn, table] = placed(conn, table)
+  const cols = await columnsOf(conn, table)
+  const extra = (m) => ({ id: m.id, pv: m.pv, linkTo: m.colOptions?.fk_related_model_id, linkType: m.colOptions?.type })
+  return [...cols.map(({ meta, ...c }) => ({ ...c, ...(meta ? extra(meta) : {}), name: c.title, column: c.name })),
+    ...(cols.virtual ?? []).map((m) => ({ ...extra(m), name: m.title, uidt: m.uidt, pk: false }))]
+}
 async function columnsOf(conn, table) {
-  const key = `${conn.id}|${conn.schema}|${table}`
+  const key = `${conn.id}|${conn.schema}|${table}|${conn.known?.id ?? ''}`
   const hit = colCache.get(key)
-  if (hit && Date.now() - hit.at < 30000) return hit.cols
+  if (hit && Date.now() - hit.at < 30000 && hit.names === conn.names?.at) return hit.cols
   const cols = await readOnly(conn, async (c) => {
     const { rows } = await c.query(
-      `SELECT column_name, data_type, udt_name FROM information_schema.columns
+      `SELECT column_name, data_type, udt_name, udt_schema, column_default, is_nullable FROM information_schema.columns
        WHERE table_schema = $1 AND table_name = $2 ORDER BY ordinal_position`, [conn.schema, table])
     if (!rows.length) return []
     const pk = await c.query(
-      `SELECT kcu.column_name FROM information_schema.table_constraints tc
-       JOIN information_schema.key_column_usage kcu ON kcu.constraint_name = tc.constraint_name AND kcu.table_schema = tc.table_schema
-       WHERE tc.constraint_type = 'PRIMARY KEY' AND tc.table_schema = $1 AND tc.table_name = $2`, [conn.schema, table])
+      // (from pg_constraint: information_schema hides the keys from a user who may only read)
+      `SELECT t.relkind, a.attname AS column_name, has_table_privilege(t.oid, 'SELECT') AS whole,
+         CASE WHEN t.relkind = 'v' THEN pg_get_viewdef(t.oid) ~* '\\morder by\\M' END AS sorted
+       FROM pg_class t JOIN pg_namespace n ON n.oid = t.relnamespace
+       LEFT JOIN pg_constraint k ON k.conrelid = t.oid AND k.contype = 'p' LEFT JOIN pg_attribute a ON a.attrelid = t.oid AND a.attnum = ANY(k.conkey)
+       WHERE n.nspname = $1 AND t.relname = $2`, [conn.schema, table])
     const pks = new Set(pk.rows.map((r) => r.column_name))
     const out = []
     for (const r of rows) {
       let options
       if (r.data_type === 'USER-DEFINED') {
-        const e = await c.query(`SELECT e.enumlabel FROM pg_type t JOIN pg_enum e ON e.enumtypid = t.oid WHERE t.typname = $1 ORDER BY e.enumsortorder`, [r.udt_name])
+        const e = await c.query(`SELECT e.enumlabel FROM pg_type t JOIN pg_enum e ON e.enumtypid = t.oid JOIN pg_namespace n ON n.oid = t.typnamespace WHERE t.typname = $1 AND n.nspname = $2 ORDER BY e.enumsortorder`, [r.udt_name, r.udt_schema])
         if (e.rows.length) options = e.rows.map((x) => x.enumlabel)
       }
-      out.push({ name: r.column_name, uidt: uidtOf(r, options), pk: pks.has(r.column_name), options })
+      const uidt = uidtOf(r, options)
+      out.push({ name: r.column_name, uidt, base: uidt, type: r.data_type, pk: pks.has(r.column_name), options, time: r.data_type === 'timestamp with time zone' ? 'timestamptz' : r.data_type.startsWith('timestamp') ? 'timestamp' : undefined })
     }
+    out.kind = pk.rows[0]?.relkind; out.whole = pk.rows[0]?.whole; out.sorted = pk.rows[0]?.sorted
+    // a table NocoDB made: its bookkeeping columns are not for people to change
+    const is = (n, ...types) => rows.some((r) => r.column_name === n && types.includes(r.data_type) && r.is_nullable === 'YES' && r.column_default == null)
+    out.noco = out.some((x) => x.name === 'nc_order') || (['created_by', 'updated_by'].every((n) => is(n, 'character varying')) && ['created_at', 'updated_at'].every((n) => is(n, 'timestamp without time zone', 'timestamp with time zone')))
+    if (out.noco) for (const x of out) if (!x.pk && NOCO_FIELDS[x.name]) x.uidt = NOCO_FIELDS[x.name]
     return out
   })
-  const named = withTitles(conn, cols)
-  colCache.set(key, { at: Date.now(), cols: named })
+  // NocoDB keeps a field's pictures and files as a list in plain text: such a column is not text for people to type over
+  const maybe = ['r', 'p', 'm'].includes(cols.kind) ? cols.filter((x) => ['LongText', 'SingleLineText', 'JSON'].includes(x.uidt)) : []
+  if (maybe.length) try {
+    // (up to 20 filled-in values of each, from the first 200 records: every one must be such a list)
+    const some = (x) => `(SELECT array_agg(v) FROM (SELECT CASE WHEN ${qi(x.name)}::text ~ '^\\s*\\[\\s*\\{' AND length(${qi(x.name)}::text) < 20000 THEN ${qi(x.name)}::text ELSE '' END AS v FROM first_rows WHERE ${qi(x.name)}::text NOT IN ('', '[]', 'null') LIMIT 20) AS few)`
+    const seen = await readOnly(conn, async (c) => (await c.query(`WITH first_rows AS (SELECT ${maybe.map((x) => qi(x.name)).join(', ')} FROM ${qi(conn.schema)}.${qi(table)} LIMIT 200) SELECT ${maybe.map((x, i) => `${some(x)} AS "f${i}"`).join(', ')}`)).rows[0])
+    maybe.forEach((x, i) => { const vs = seen?.[`f${i}`]; if (vs?.length && vs.every(holdsFiles)) x.uidt = 'Attachment' })
+  } catch { /* not readable: the reads themselves say why */ }
+  const named = conn.known ? withNames(conn, cols) : withTitles(conn, cols)
+  colCache.set(key, { at: Date.now(), names: conn.names?.at, cols: named })
   return named
 }
 
@@ -180,6 +397,7 @@ const NUM = ['Number', 'Decimal']
  * or underscores ("item name", "ITEM_NAME") finds the same column, as long as only one column fits.
  */
 function findCol(cols, name) {
+  if (cols.mapped) return cols.find((c) => c.title === name) ?? cols.find((c) => c.id === name) // (never by the database's own name: that can be another field's title)
   const exact = cols.find((c) => c.name === name) ?? cols.find((c) => c.title === name)
   if (exact) return exact
   if (/^(updatedat|createdat)$/i.test(name)) return cols.find((c) => lax(c.name) === lax(name))
@@ -190,20 +408,46 @@ function findCol(cols, name) {
 /** One (Field,operator,value) condition as SQL. Field names are checked against the catalog, values are bound parameters. */
 function condSql(n, cols, params) {
   const col = findCol(cols, n.field)
-  if (!col) throw httpError(400, `Unknown field “${n.field}”`)
+  if (!col) throw unknownField(cols, n.field, ' in a filter')
   const c = qi(col.name)
   const push = (v) => { params.push(v); return '$' + params.length }
-  const numeric = NUM.includes(col.uidt), date = col.uidt === 'Date' || col.uidt === 'DateTime'
-  const blank = `(${c} IS NULL OR ${c}::text IN ('', '{}', '[]', 'null'))`
+  const kind = col.base ?? col.uidt // what the database holds
+  const numeric = NUM.includes(kind), date = kind === 'Date' || kind === 'DateTime'
+  // the day a moment falls on, on the studio's clock
+  // (NocoDB counts days in the field's own zone, or else UTC)
+  const zone = !cols.mapped ? studioZone() : /^[A-Za-z][\w+/-]*$/.test(col.meta?.zone ?? '') ? col.meta.zone : 'UTC'
+  const day = col.time === 'timestamptz' ? `(${c} AT TIME ZONE '${sqlZone(zone)}')::date` : col.time === 'timestamp' ? `(${c} AT TIME ZONE 'UTC' AT TIME ZONE '${sqlZone(zone)}')::date` : `${c}::date`
+  const blank = cols.mapped && col.uidt !== 'Attachment' ? `(${c} IS NULL OR ${c}::text = '')` : `(${c} IS NULL OR ${c}::text IN ('', '{}', '[]', 'null'))`
   if (n.sub && !date) throw httpError(400, `“${n.field}” is not a date field, so “${n.sub}” does not apply.`)
-  const value = n.sub ? resolveDate(n.sub, n.value) : n.value
-  const num = (v) => { if (Number.isNaN(Number(v)) || String(v).trim() === '') throw httpError(400, `“${v}” is not a number`); return push(Number(v)) }
+  const value = n.sub ? resolveDate(n.sub, n.value, studioNow(zone)) : n.value
+  if (cols.mapped) {
+    // forms where NocoDB has a way of its own (found by asking a real one thousands of random questions): it answers those itself
+    const v = String(n.value ?? ''), choice = ['SingleSelect', 'MultiSelect'].includes(col.uidt), people = PEOPLE.includes(col.uidt)
+    const own = ['is', 'isnot'].includes(n.op) ? n.op === 'isnot' || !['blank', 'notblank'].includes(v.trim().toLowerCase()) || ['Rating', 'JSON'].includes(col.uidt)
+      : (!n.sub && v === '') || col.uidt === 'JSON' || (n.sub && /month/i.test(n.sub) && studioNow(zone).getDate() > 28)
+        || (n.op === 'nlike' && col.uidt !== 'SingleLineText' && /[%_\\]/.test(v)) || (n.op === 'in' && v.split(',').some((x) => x !== x.trim() || !x))
+        || (/(any|all)of$/.test(n.op) && !choice && !people)
+    if (own) throw httpError(400, `“${n.op}” with “${v}” on “${n.field}” is left to NocoDB.`)
+  }
+  if (cols.mapped && col.uidt === 'Checkbox' && ['neq', 'not'].includes(n.op)) return `${c} IS DISTINCT FROM ${push(value)}::boolean`
+  if (cols.mapped && PEOPLE.includes(col.uidt) && !['is', 'isnot'].includes(n.op)) { // the cell holds ids; people ask by name or email
+    const has = (p, w) => [p.id, p.email, p.display_name].some((x) => String(x ?? '').toLowerCase() === w), part = (p, w) => String(p.display_name || p.email || '').toLowerCase().includes(w)
+    const words = splitItems(value).map((w) => w.toLowerCase()), loose = ['like', 'nlike'].includes(n.op)
+    if (!['eq', 'neq', 'not', 'anyof', 'nanyof', 'like', 'nlike'].includes(n.op)) throw httpError(400, `“${n.op}” cannot be used on “${n.field}”, which holds people.`)
+    const ids = cols.people.filter((p) => words.some((w) => (loose ? part(p, w) : has(p, w)))).map((p) => p.id)
+    const whole = ['eq', 'neq', 'not'].includes(n.op) // (as NocoDB: the cell holds that one person and nobody else)
+    const sql = whole ? `${c}::text = ANY(${push(ids.length ? ids : words)}::text[])` : `${itemsSql(col)} && ${push(ids.length ? ids : words)}::text[]`
+    return ['neq', 'not', 'nanyof', 'nlike'].includes(n.op) ? `(${sql}) IS NOT TRUE` : `(${sql})`
+  }
+  const num = (v) => { if (Number.isNaN(Number(v)) || String(v).trim() === '') throw httpError(400, `“${v}” is not a number`); return push(filterNumber(v)) }
   const one = (op, v) => {
     const cmp = { gt: '>', lt: '<', gte: '>=', ge: '>=', lte: '<=', le: '<=' }[op]
-    if (op === 'eq') return numeric ? `${c} = ${num(v)}` : date ? `${c}::date = ${push(v)}::date` : col.uidt === 'Checkbox' ? `${c} = ${push(v)}::boolean` : `${c}::text = ${push(v)}`
-    if (op === 'neq' || op === 'not') return numeric ? `${c} IS DISTINCT FROM ${num(v)}` : date ? `${c}::date IS DISTINCT FROM ${push(v)}::date` : `${c}::text IS DISTINCT FROM ${push(v)}`
-    return numeric ? `${c} ${cmp} ${num(v)}` : date ? `${c}::date ${cmp} ${push(v)}::date` : `${c}::text ${cmp} ${push(v)}`
+    if (op === 'eq') return numeric ? `${c} = ${num(v)}` : date ? `${day} = ${push(v)}::date` : col.uidt === 'Checkbox' ? `${c} = ${push(v)}::boolean` : `${c}::text = ${push(v)}`
+    if (op === 'neq' || op === 'not') return numeric ? `${c} IS DISTINCT FROM ${num(v)}` : date ? `${day} IS DISTINCT FROM ${push(v)}::date` : `${c}::text IS DISTINCT FROM ${push(v)}`
+    if (cols.mapped && col.uidt === 'Rating' && { '>': 0 > v, '<': 0 < v, '>=': 0 >= v, '<=': 0 <= v }[cmp]) return `(${c} ${cmp} ${num(v)} OR ${c} IS NULL)` // (no stars counts as 0)
+    return numeric ? `${c} ${cmp} ${num(v)}` : date ? `${day} ${cmp} ${push(v)}::date` : `${c}::text ${cmp} ${push(v)}`
   }
+  const some = `%${cols.mapped ? value.replace(/^%([\s\S]*)%$/, '$1').replace(/[\\%_]/g, '\\$&') : value.replace(/%/g, '')}%`
   switch (n.op) {
     case 'is': case 'isnot': {
       const v = value.trim().toLowerCase()
@@ -216,27 +460,33 @@ function condSql(n, cols, params) {
       if (!sql) throw httpError(400, `“is,${value}” is not understood. Use blank, notblank, null, notnull, true or false.`)
       return n.op === 'is' ? sql : `NOT (${sql})`
     }
-    case 'like': return `${c}::text ILIKE ${push('%' + value.replace(/%/g, '') + '%')}`
-    case 'nlike': return `COALESCE(${c}::text, '') NOT ILIKE ${push('%' + value.replace(/%/g, '') + '%')}`
+    case 'like': return `${c}::text ILIKE ${push(some)}`
+    case 'nlike': return `COALESCE(${c}::text, '') NOT ILIKE ${push(some)}`
     case 'in': {
       const list = value.split(',').map((x) => x.trim()).filter(Boolean)
       if (!list.length) throw httpError(400, '“in” needs at least one value')
-      return numeric ? `${c} = ANY(${push(list.map((x) => { if (Number.isNaN(Number(x))) throw httpError(400, `“${x}” is not a number`); return Number(x) }))}::numeric[])` : `${c}::text = ANY(${push(list)}::text[])`
+      return numeric ? `${c} = ANY(${push(list.map((x) => { if (Number.isNaN(Number(x))) throw httpError(400, `“${x}” is not a number`); return filterNumber(x) }))}::numeric[])` : `${c}::text = ANY(${push(list)}::text[])`
     }
     case 'btw': case 'nbtw': {
       const [lo, hi] = value.split(',').map((x) => x.trim())
       if (lo === undefined || hi === undefined || lo === '' || hi === '') throw httpError(400, '“btw” needs two values: (Field,btw,low,high)')
-      const sql = numeric ? `${c} BETWEEN ${num(lo)} AND ${num(hi)}` : date ? `${c}::date BETWEEN ${push(lo)}::date AND ${push(hi)}::date` : `${c}::text BETWEEN ${push(lo)} AND ${push(hi)}`
+      const sql = numeric ? `${c} BETWEEN ${num(lo)} AND ${num(hi)}` : date ? `${day} BETWEEN ${push(lo)}::date AND ${push(hi)}::date` : `${c}::text BETWEEN ${push(lo)} AND ${push(hi)}`
       return n.op === 'btw' ? sql : `NOT (${sql})`
     }
     case 'allof': case 'anyof': case 'nallof': case 'nanyof':
+      if (cols.mapped && !numeric && !date && kind !== 'Checkbox') {
+        const sql = `${itemsSql(col)} ${n.op.endsWith('anyof') ? '&&' : '@>'} ${push(splitItems(value))}::text[]`
+        return n.op.startsWith('n') ? `(${sql}) IS NOT TRUE` : `(${sql})`
+      }
       throw httpError(400, `“${n.op}” is not available on a Postgres connection. Use (Field,like,value) or (Field,in,a,b).`)
     default: return one(n.op, value)
   }
 }
 function nodeSql(n, cols, params) {
   if (n.t === 'cond') return condSql(n, cols, params)
-  if (n.t === 'not') return `NOT (${nodeSql(n.kid, cols, params)})`
+  if (n.t === 'not') return n.kid.t === 'cond' && n.kid.op === 'in' && !cols.mapped
+    ? `(${nodeSql(n.kid, cols, params)}) IS NOT TRUE` // “is none of” keeps the records where the field is empty
+    : `NOT (${nodeSql(n.kid, cols, params)})`
   return '(' + n.kids.map((k) => nodeSql(k, cols, params)).join(n.t === 'and' ? ' AND ' : ' OR ') + ')'
 }
 /** Filter code ("where") to a SQL WHERE clause. */
@@ -247,73 +497,136 @@ export function buildWhere(raw, cols, params) {
   return 'WHERE ' + nodeSql(tree, cols, params)
 }
 
+/** Runs `work` on a view, saying in plain words when the view cannot be reproduced. */
+function ofView(view, work) {
+  try { return work() } catch (e) { throw e instanceof ViewError ? httpError(400, `The view “${view.title}” cannot be used while the data is read straight from Postgres: ${e.message}.`) : e }
+}
+/** Which records are asked for: the filter code, the view's own filters, and never what is in NocoDB's bin. */
+function narrowed(conn, cols, qs, params) {
+  const asked = buildWhere(qs.get('where'), cols, params), id = conn.known && qs.get('viewId')
+  const view = id ? conn.known.views.find((v) => v.id === id) : undefined
+  if (id && !view) throw outdated(400, 'That view is no longer in NocoDB.')
+  const parts = [asked.slice(6), cols.bin, view && ofView(view, () => viewWhere(view, cols, params))].filter(Boolean)
+  return { where: parts.length ? 'WHERE ' + parts.map((p) => `(${p})`).join(' AND ') : '', view }
+}
+const BASE = { ID: 'Number', ForeignKey: 'Number', Number: 'Number', Rating: 'Number', Year: 'Number', AutoNumber: 'Number', Duration: 'Decimal', Order: 'Decimal', Decimal: 'Decimal', Currency: 'Decimal', Percent: 'Decimal', Checkbox: 'Checkbox', Date: 'Date', DateTime: 'DateTime', CreatedTime: 'DateTime', LastModifiedTime: 'DateTime' }
+/** Why a saved view cannot be used, or undefined when it can (for the check in Settings: `table` and `view` as names.mjs keeps them). */
+export function viewProblem(table, view) {
+  const cols = table.columns.filter((c) => c.column).map((c) => ({ id: c.id, name: c.column, title: c.title, uidt: c.uidt, base: BASE[c.uidt] ?? 'LongText', meta: c }))
+  cols.virtual = table.columns.filter((c) => !c.column)
+  try { viewWhere(view, cols, []); viewSorts(view, cols); return undefined } catch (e) { return e.message }
+}
+
 async function records(conn, table, qs) {
+  [conn, table] = placed(conn, table)
   const cols = await columnsOf(conn, table)
   if (!cols.length) throw httpError(404, `Table “${table}” was not found in schema “${conn.schema}”.`)
   const limit = Math.min(1000, Math.max(1, Number(qs.get('limit') ?? 25) || 25))
   const offset = Math.max(0, Number(qs.get('offset') ?? 0) || 0)
+  if (cols.mapped) { // questions only NocoDB answers the way NocoDB does
+    const odd = [...qs.keys()].find((k, i, all) => !['where', 'sort', 'fields', 'limit', 'offset', 'viewId'].includes(k) || all.indexOf(k) !== i)
+    if (odd || Number(qs.get('limit') ?? 25) < 1) throw httpError(400, `“${odd ?? 'limit'}” is left to NocoDB.`)
+  }
   const params = []
-  const where = buildWhere(qs.get('where'), cols, params)
+  const { where, view } = narrowed(conn, cols, qs, params)
 
   const order = []
+  // NocoDB puts empty cells first going up and last going down, and a list with no order of its own in the order people dragged it into
+  const nulls = (desc) => (cols.mapped && !desc ? 'NULLS FIRST' : 'NULLS LAST')
+  if (view && !qs.get('sort')) for (const { col, desc } of ofView(view, () => viewSorts(view, cols))) order.push(`${qi(col.name)} ${desc ? 'DESC' : 'ASC'} ${nulls(desc)}`)
   for (const s of String(qs.get('sort') ?? '').split(',').filter(Boolean)) {
     const desc = s.startsWith('-')
     const col = findCol(cols, s.replace(/^[-+]/, ''))
-    if (!col) throw httpError(400, `Cannot sort by “${s.replace(/^[-+]/, '')}”`) // the app then falls back (e.g. no UpdatedAt column)
-    order.push(`${qi(col.name)} ${desc ? 'DESC' : 'ASC'} NULLS LAST`)
+    if (!col) throw cols.virtual ? unknownField(cols, s.replace(/^[-+]/, ''), ' to sort') : httpError(400, `Cannot sort by “${s.replace(/^[-+]/, '')}”`) // the app then falls back (e.g. no UpdatedAt column)
+    const by = qi(col.name)
+    if (cols.mapped && PEOPLE.includes(col.uidt)) throw httpError(400, `The order of “${col.title}”, which holds people, is left to NocoDB.`)
+    order.push(`${by} ${desc ? 'DESC' : 'ASC'} ${nulls(desc)}`)
   }
+  if (cols.order && !order.some((o) => o.startsWith(qi(cols.order.name) + ' '))) order.push(qi(cols.order.name))
   // the primary key always ends the order, so paging a sort with ties (every sale on one day of a Date field) with LIMIT/OFFSET
   // gives each row exactly once: Postgres does not keep tied rows in the same order from one query to the next
   for (const p of cols.filter((c) => c.pk)) if (!order.some((o) => o.startsWith(qi(p.name) + ' '))) order.push(qi(p.name))
 
   // fields=a,b: only those columns (plus the primary key, so rows can still be told apart), like NocoDB does. Big reads
   // such as a chart over time's thousands of rows then carry a few fields each instead of the whole row.
-  let pick = '*'
+  let pick = '*', only, worked = (cols.virtual ?? []).filter((m) => !m.system)
+  if (cols.gone?.length) throw outdated(400, `“${cols.gone[0]}” was not found in Postgres.`)
   const asked = String(qs.get('fields') ?? '').split(',').map((x) => x.trim()).filter(Boolean)
   if (asked.length) {
+    if (cols.mapped) { only = new Set(asked); worked = cols.virtual.filter((m) => asked.includes(m.title) || asked.includes(m.id)); for (const f of asked) { const c = cols.find((x) => x.id === f); if (c) only.add(c.title) } }
     const chosen = new Set(cols.filter((c) => c.pk).map((c) => c.name))
     for (const f of asked) {
       const col = findCol(cols, f)
-      if (!col) throw httpError(400, `Unknown field “${f}”.`)
+      if (!col && cols.virtual?.some((m) => m.title === f)) continue // (there is no value to give)
+      if (!col) throw unknownField(cols, f)
       chosen.add(col.name)
     }
     pick = [...chosen].map(qi).join(', ')
-  }
+    if (view) { const off = (m) => view.hidden.includes(m.id) || apart(m); for (const c of cols) if (off(c.meta ?? c)) only.delete(c.title); worked = worked.filter((m) => !off(m)) } // (what a view hides cannot be asked for by name either)
+  } else if (view) worked = worked.filter((m) => !view.hidden.includes(m.id)), pick = cols.filter((c) => c.pk || (!view.hidden.includes(c.id) && !apart(c.meta ?? c))).map((c) => qi(c.name)).join(', ') || '*' // (as NocoDB: not what the view hides)
 
+  // no key: the place in the table, or (a view has none) the columns shown, so pages still never repeat or miss a record.
+  // Quick ones first: a later column is only looked at when the earlier ones are the same. A view with an order of its own keeps it.
+  if (!cols.some((c) => c.pk) && cols.kind) {
+    if (cols.whole && ['r', 'm', 'p'].includes(cols.kind)) order.push(...(cols.kind === 'p' ? ['tableoid', 'ctid'] : ['ctid']))
+    else if (order.length || !cols.sorted) {
+      const shown = cols.filter((c) => (pick === '*' || pick.split(', ').includes(qi(c.name))) && !order.some((o) => o.startsWith(qi(c.name) + ' ')))
+      const quick = (c) => (NUM.includes(c.base) || c.time || ['Date', 'Checkbox'].includes(c.base) ? 0 : c.base === 'LongText' ? 2 : 1)
+      const sortable = (c) => quick(c) === 0 || ['text', 'character varying', 'character', 'uuid', 'jsonb'].includes(c.type)
+      order.push(...shown.sort((a, b) => quick(a) - quick(b)).map((c) => (sortable(c) ? qi(c.name) : `${qi(c.name)}::text`)))
+    }
+  }
   const sql = `SELECT ${pick}, count(*) OVER() AS "__total" FROM ${qi(conn.schema)}.${qi(table)} ${where} ${order.length ? 'ORDER BY ' + order.join(', ') : ''} LIMIT ${limit} OFFSET ${offset}`
   const rows = await readOnly(conn, async (c) => (await c.query(sql, params)).rows)
+  if (cols.mapped && !rows.length && offset) throw httpError(400, 'Past the last record: left to NocoDB.')
   const total = rows.length ? Number(rows[0].__total) : 0
-  const stamp = findCol(cols, 'UpdatedAt'), made = findCol(cols, 'CreatedAt')
+  const stamp = !cols.mapped && findCol(cols, 'UpdatedAt'), made = !cols.mapped && findCol(cols, 'CreatedAt')
+  const key = worked.length ? cols.find((c) => c.pk)?.name : undefined, extra = worked.length ? await workedOut(conn, table, cols, worked, rows.map((r) => String(r[key]))) : undefined
   const list = rows.map(({ __total, ...r }) => {
     if (stamp && stamp.name in r && !('UpdatedAt' in r)) r.UpdatedAt = r[stamp.name]
     if (made && made.name in r && !('CreatedAt' in r)) r.CreatedAt = r[made.name]
-    return present(cols, r)
+    return extra ? { ...present(cols, r, only), ...extra.get(String(r[key])) } : present(cols, r, only)
   })
-  return { list, pageInfo: { totalRows: total, page: Math.floor(offset / limit) + 1, pageSize: limit, isFirstPage: offset === 0, isLastPage: offset + list.length >= total } }
+  if (cols.mapped && conn.sign) await conn.sign(conn.known, list, rows.map((r) => r[cols.find((c) => c.pk)?.name]), cols.filter((c) => c.uidt === 'Attachment').map((c) => c.title))
+  return { list, pageInfo: { totalRows: total, ...(cols.mapped && offset % limit ? {} : { page: Math.floor(offset / limit) + 1 }), pageSize: limit, isFirstPage: offset === 0, isLastPage: cols.mapped ? offset / limit + 1 >= Math.ceil(total / limit) : offset + list.length >= total } }
 }
 
 /** Answers the NocoDB-shaped data requests the app makes. `rest` is the path after /nocodb/@id/. */
 export async function handleApi(conn, rest, qs) {
   let m
-  if (/^api\/v2\/meta\/bases\/[^/]+\/tables$/.test(rest)) return listTables(conn)
-  if ((m = rest.match(/^api\/v2\/meta\/tables\/([^/]+)\/views$/))) return { list: [] } // Postgres has no saved views here
+  if ((m = rest.match(/^api\/v2\/meta\/bases\/([^/]+)\/tables$/))) return conn.names ? { list: conn.names.list.filter((t) => !t.between && t.base === decodeURIComponent(m[1])).map((t) => ({ id: t.id, title: t.title })) } : listTables(conn)
+  if ((m = rest.match(/^api\/v2\/meta\/tables\/([^/]+)\/views$/))) return { list: conn.names ? placed(conn, decodeURIComponent(m[1]))[0].known.views.map((v) => ({ id: v.id, title: v.title, type: v.type, is_default: v.is_default })) : [] } // Postgres has no saved views here
   if ((m = rest.match(/^api\/v2\/meta\/tables\/([^/]+)$/))) {
-    const table = decodeURIComponent(m[1])
+    let table = decodeURIComponent(m[1]);
+    [conn, table] = placed(conn, table)
     const cols = await columnsOf(conn, table)
     if (!cols.length) throw httpError(404, `Table “${table}” was not found in schema “${conn.schema}”.`)
+    if (cols.mapped) {
+      const lost = new Set(cols.gone)
+      return { id: conn.known.id, title: conn.known.title, columns: conn.known.columns.filter((x) => !x.column || !lost.has(x.title)).map(({ column, ...x }) => ({ ...x, pk: cols.find((c) => c.id === x.id)?.pk ?? x.pk })) }
+    }
     return { columns: cols.map((c) => ({ title: c.title, uidt: c.uidt, pk: c.pk, colOptions: c.options ? { options: c.options.map((t) => ({ title: t })) } : undefined })) }
   }
   if ((m = rest.match(/^api\/v2\/tables\/([^/]+)\/records$/))) return records(conn, decodeURIComponent(m[1]), qs)
+  if (conn.names && (m = rest.match(/^api\/v2\/tables\/([^/]+)\/records\/(?!count$)([^/]+)$/))) { // one record, by its key
+    const table = decodeURIComponent(m[1]), pk = (await columns(conn, table)).filter((c) => c.pk)
+    const asked = String(qs.get('fields') ?? '').split(',').map((x) => x.trim()).filter(Boolean)
+    if (pk.length !== 1) throw httpError(400, 'One record can only be read by a single key.')
+    const row = (await byKeys(conn, table, pk[0].name, [decodeURIComponent(m[2])], asked.length ? asked : true))[0]
+    if (!row) throw httpError(404, 'That record no longer exists.')
+    return asked.length ? Object.fromEntries(Object.entries(row).filter(([k]) => asked.includes(k))) : row
+  }
   if ((m = rest.match(/^api\/v2\/tables\/([^/]+)\/records\/count$/))) return count(conn, decodeURIComponent(m[1]), qs)
   throw httpError(404, 'Not supported for Postgres connections.')
 }
 
 /** How many rows match a filter, counted by the database (the same answer NocoDB's .../records/count gives). */
 async function count(conn, table, qs) {
+  [conn, table] = placed(conn, table)
   const cols = await columnsOf(conn, table)
   if (!cols.length) throw httpError(404, `Table “${table}” was not found in schema “${conn.schema}”.`)
   const params = []
-  const where = buildWhere(qs.get('where'), cols, params)
+  const { where } = narrowed(conn, cols, qs, params)
   const n = await readOnly(conn, async (c) => (await c.query(`SELECT count(*)::int AS n FROM ${qi(conn.schema)}.${qi(table)} ${where}`, params)).rows[0].n)
   return { count: Number(n) }
 }
@@ -334,76 +647,73 @@ export async function test(conn) {
 
 // ---------- app storage (layouts) in Postgres ----------
 const layoutReady = new Set()
-async function layoutPool(conn) {
-  try {
-    const p = await pool(conn)
-    const k = conn.id + '|' + conn.schema
-    if (!layoutReady.has(k)) {
-      await p.query(`CREATE TABLE IF NOT EXISTS ${qi(conn.schema)}.${qi(LAYOUT_TABLE)} (id serial PRIMARY KEY, name text, layout text)`)
-      layoutReady.add(k)
-    }
-    return p
-  } catch (e) {
-    const f = friendly(e)
-    if (e.code === '42501') throw httpError(502, 'This database user may not create tables, so apps cannot be saved here. Use a user with write access, or save apps on the server instead (Settings).')
-    throw f
+const T = (conn) => `${qi(conn.schema)}.${qi(LAYOUT_TABLE)}`
+/** Makes the table when it is missing (only then: a user who may not create tables can still read the apps in it). */
+async function layoutTable(conn) {
+  const k = conn.id + '|' + conn.schema
+  if (layoutReady.has(k)) return
+  const there = () => readOnly(conn, async (c) => (await c.query('SELECT 1 FROM pg_class t JOIN pg_namespace n ON n.oid = t.relnamespace WHERE n.nspname = $1 AND t.relname = $2', [conn.schema, LAYOUT_TABLE])).rows.length > 0)
+  if (!(await there())) {
+    const explain = (e) => (e.code === '42501' ? httpError(502, 'This database user may not create tables, so apps cannot be saved here. Use a user with write access, or save apps on the server instead (Settings).') : undefined)
+    await transaction(conn, { write: true, explain }, (c) => c.query(`CREATE TABLE IF NOT EXISTS ${T(conn)} (id serial PRIMARY KEY, name text, layout text)`))
+      .catch(async (e) => { if (!(await there())) throw e }) // two first visits at once: the other one made it
+  }
+  layoutReady.add(k)
+}
+export const layouts = (conn) => {
+  const save = async (sql, values) => { await layoutTable(conn); return transaction(conn, { write: true }, (c) => c.query(sql, values)) }
+  return {
+    async list() { await layoutTable(conn); return readOnly(conn, async (c) => (await c.query(`SELECT id AS "Id", name, layout FROM ${T(conn)} ORDER BY id`)).rows) },
+    async insert(name, layout) { return (await save(`INSERT INTO ${T(conn)} (name, layout) VALUES ($1, $2) RETURNING id`, [name, layout])).rows[0].id },
+    async update(id, name, layout) { await save(`UPDATE ${T(conn)} SET name = $2, layout = $3 WHERE id = $1`, [id, name, layout]) },
+    async remove(id) { await save(`DELETE FROM ${T(conn)} WHERE id = $1`, [id]) },
   }
 }
-const T = (conn) => `${qi(conn.schema)}.${qi(LAYOUT_TABLE)}`
-export const layouts = (conn) => ({
-  async list() { return (await (await layoutPool(conn)).query(`SELECT id AS "Id", name, layout FROM ${T(conn)} ORDER BY id`)).rows },
-  async insert(name, layout) { return (await (await layoutPool(conn)).query(`INSERT INTO ${T(conn)} (name, layout) VALUES ($1, $2) RETURNING id`, [name, layout])).rows[0].id },
-  async update(id, name, layout) { await (await layoutPool(conn)).query(`UPDATE ${T(conn)} SET name = $2, layout = $3 WHERE id = $1`, [id, name, layout]) },
-  async remove(id) { await (await layoutPool(conn)).query(`DELETE FROM ${T(conn)} WHERE id = $1`, [id]) },
-})
 
-/** Changes some fields of one row, found by its single-column primary key. Returns the row before and after. */
+/** "Now" as a column of this kind holds it. */
+const nowFor = (time) => (time === 'timestamp' ? `now() AT TIME ZONE 'UTC'` : 'now()')
+
 /** Adds one record and gives it back (with the id the database made). */
 export async function insertRecord(conn, table, values) {
+  ownOnly(conn)
   const cols = await columnsOf(conn, table)
-  const names = Object.keys(values)
-  const real = (n) => { const col = findCol(cols, n); if (!col) throw httpError(400, `Unknown field “${n}”.`); return col.name }
-  let c
-  try {
-    c = await (await pool(conn)).connect()
-    await c.query('BEGIN')
-    await c.query('SET LOCAL statement_timeout = 15000')
-    const into = `${qi(conn.schema)}.${qi(table)}`
-    const sql = names.length
-      ? `INSERT INTO ${into} (${names.map((n) => qi(real(n))).join(', ')}) VALUES (${names.map((_, i) => `$${i + 1}`).join(', ')}) RETURNING *`
-      : `INSERT INTO ${into} DEFAULT VALUES RETURNING *`
-    const row = (await c.query(sql, names.map((n) => values[n]))).rows[0]
-    await c.query('COMMIT')
-    return present(cols, row)
-  } catch (e) {
-    if (c) { try { await c.query('ROLLBACK') } catch { /* connection gone */ } }
-    throw friendly(e)
-  } finally { if (c) c.release() }
+  const names = Object.keys(values).map(finder(cols)), given = Object.values(values)
+  const into = `${qi(conn.schema)}.${qi(table)}`
+  const put = names.map((_, i) => `$${i + 1}`)
+  // what NocoDB fills in itself on the tables it made
+  if (cols.noco) for (const x of cols) if (!names.includes(x.name)) {
+    if (['created_at', 'updated_at'].includes(x.name) && x.time) { names.push(x.name); put.push(nowFor(x.time)) }
+    if (x.name === 'nc_order' && NUM.includes(x.base)) { names.push(x.name); put.push(`(SELECT COALESCE(max(nc_order), 0) + 1 FROM ${into})`) }
+  }
+  return transaction(conn, { write: true }, async (c) => {
+    const sql = names.length ? `INSERT INTO ${into} (${names.map(qi).join(', ')}) VALUES (${put.join(', ')}) RETURNING *` : `INSERT INTO ${into} DEFAULT VALUES RETURNING *`
+    return present(cols, (await c.query(sql, given)).rows[0])
+  })
 }
 
-/** `guard(before)` may throw to stop the change (it runs on the locked row, so nothing can change in between). */
+/**
+ * Changes some fields of one row, found by its single-column primary key. Returns the row before and after.
+ * `guard(before)` may throw to stop the change (it runs on the locked row, so nothing can change in between).
+ */
 export async function updateRecord(conn, table, keyCol, key, changes, guard) {
-  const cols = await columnsOf(conn, table)
-  const real = (n) => { const col = findCol(cols, n); if (!col) throw httpError(400, `Unknown field “${n}”.`); return col.name }
-  let c
-  try {
-    const keyReal = real(keyCol)
-    c = await (await pool(conn)).connect()
-    await c.query('BEGIN')
-    await c.query('SET LOCAL statement_timeout = 15000')
-    const sel = `SELECT * FROM ${qi(conn.schema)}.${qi(table)} WHERE ${qi(keyReal)} = $1 FOR UPDATE`
-    const before = present(cols, (await c.query(sel, [key])).rows[0])
-    if (!before) { await c.query('ROLLBACK'); throw httpError(404, 'That record no longer exists.') }
+  ownOnly(conn)
+  const cols = await columnsOf(conn, table), real = finder(cols)
+  const keyReal = real(keyCol), names = Object.keys(changes).map(real), given = Object.values(changes)
+  const at = `${qi(conn.schema)}.${qi(table)}`
+  return transaction(conn, { write: true, firstSeconds: 4 }, async (c) => { // (4 seconds in all, however many people are waiting for the record)
+    const row = (await c.query(`SELECT * FROM ${at} WHERE ${qi(keyReal)} = $1 FOR UPDATE`, [key]).catch((e) => { throw e.code === '57014' ? httpError(409, BUSY_RECORD) : e })).rows[0]
+    if (!row) throw httpError(404, 'That record no longer exists.')
+    const before = present(cols, row)
     if (guard) guard(before)
-    const names = Object.keys(changes)
-    const sets = names.map((n, i) => `${qi(real(n))} = $${i + 2}`)
-    const after = present(cols, (await c.query(`UPDATE ${qi(conn.schema)}.${qi(table)} SET ${sets.join(', ')} WHERE ${qi(keyReal)} = $1 RETURNING *`, [key, ...names.map((n) => changes[n])])).rows[0])
-    await c.query('COMMIT')
+    const files = names.find((n) => holdsFiles(row[n]))
+    if (files) throw httpError(400, `“${cols.find((x) => x.name === files)?.title ?? files}” holds pictures or files, so it cannot be typed over.`)
+    await c.query('SET LOCAL statement_timeout = 15000')
+    const sets = names.map((n, i) => `${qi(n)} = $${i + 2}`)
+    const stamp = cols.noco && cols.find((x) => x.name === 'updated_at' && x.time)
+    if (stamp && !names.includes('updated_at')) sets.push(`updated_at = ${nowFor(stamp.time)}`)
+    const after = present(cols, (await c.query(`UPDATE ${at} SET ${sets.join(', ')} WHERE ${qi(keyReal)} = $1 RETURNING *`, [key, ...given])).rows[0])
     return { before, after }
-  } catch (e) {
-    if (c) { try { await c.query('ROLLBACK') } catch { /* connection gone */ } }
-    throw friendly(e)
-  } finally { if (c) c.release() }
+  })
 }
 
 const COLUMN_FACTS = `SELECT c.column_name, c.data_type, c.udt_name, c.column_default, c.is_nullable, c.is_identity, c.is_generated, format_type(a.atttypid, a.atttypmod) AS full_type
@@ -424,7 +734,9 @@ function dayParams(key, copy, zone, mainDate) {
   let zoneRef
   const tz = () => (zoneRef ??= `${bind(zone)}::text`)
   const src = (m) => `src.${qi(m.column_name)}`
-  const local = (m) => (timeKind(m) === 'timestamptz' ? `(${src(m)} AT TIME ZONE ${tz()})` : src(m))
+  // the clock time in the person's zone (a plain timestamp is UTC, see utcMoment)
+  const local = (m) => (timeKind(m) === 'timestamptz' ? `(${src(m)} AT TIME ZONE ${tz()})` : timeKind(m) === 'timestamp' ? `(${src(m)} AT TIME ZONE 'UTC' AT TIME ZONE ${tz()})` : src(m))
+  const stored = (expr, kind) => `(${expr}) AT TIME ZONE ${tz()}${kind === 'timestamp' ? " AT TIME ZONE 'UTC'" : ''}`
   const days = () => `COALESCE(${chosen} - ${local(mainDate)}::date, 0)` // how far the main date moved
   return {
     params, bind,
@@ -432,33 +744,20 @@ function dayParams(key, copy, zone, mainDate) {
     onDay(to) {
       if (timeKind(to) === 'date') return chosen
       const time = timeKind(mainDate) === 'date' ? `'00:00'::time` : `COALESCE(${local(mainDate)}::time, '00:00'::time)`
-      return timeKind(to) === 'timestamp' ? `${chosen} + ${time}` : `(${chosen} + ${time}) AT TIME ZONE ${tz()}`
+      return stored(`${chosen} + ${time}`, timeKind(to))
     },
     /** A date of the main record moved by as many days as the main date. An empty one stays empty. */
     moved(m) {
       const k = timeKind(m)
       if (k === 'date') return `${src(m)} + ${days()}`
-      if (k === 'timestamp') return `${src(m)} + make_interval(days => ${days()})`
-      return `(${local(m)} + make_interval(days => ${days()})) AT TIME ZONE ${tz()}`
+      return stored(`${local(m)} + make_interval(days => ${days()})`, k)
     },
   }
 }
 
-/** Runs `work` in one transaction that sees the record as it was at the start. */
-async function copying(conn, work, explain) {
-  let c
-  try {
-    c = await (await pool(conn)).connect()
-    await c.query('BEGIN ISOLATION LEVEL REPEATABLE READ') // the original cannot change between the check and the copies
-    await c.query('SET LOCAL statement_timeout = 30000')
-    const out = await work(c)
-    await c.query('COMMIT')
-    return out
-  } catch (e) {
-    if (c) { try { await c.query('ROLLBACK') } catch { /* connection gone */ } }
-    throw explain?.(e) ?? friendly(e)
-  } finally { if (c) c.release() }
-}
+/** Runs `work` in one transaction that sees the record as it was at the start, so the original cannot change between the check and the copies. */
+// (its clock is UTC, so a time copied between a column with a zone and one without stays the same moment)
+const copying = (conn, work, explain) => transaction(conn, { write: true, begin: "BEGIN ISOLATION LEVEL REPEATABLE READ; SET LOCAL TimeZone = 'UTC'", seconds: 30, explain }, work)
 
 async function original(c, conn, table, cols, keyReal, key, guard) {
   const row = present(cols, (await c.query(`SELECT * FROM ${qi(conn.schema)}.${qi(table)} WHERE ${qi(keyReal)} = $1`, [key])).rows[0])
@@ -467,7 +766,7 @@ async function original(c, conn, table, cols, keyReal, key, guard) {
   return row
 }
 
-const finder = (cols) => (n) => { const col = findCol(cols, n); if (!col) throw httpError(400, `Unknown field “${n}”.`); return col.name }
+const finder = (cols) => (n) => { const col = findCol(cols, n); if (!col) throw unknownField(cols, n); return col.name }
 
 /**
  * Copies one record several times inside the database (so every value keeps its exact type), changing only the name, the chosen
@@ -476,6 +775,7 @@ const finder = (cols) => (n) => { const col = findCol(cols, n); if (!col) throw 
  * serial columns, created/updated times, and one-column unique values that have a default of their own.
  */
 export async function duplicateRecord(conn, table, keyCol, key, setup, copies, zone, guard) {
+  ownOnly(conn)
   const cols = await columnsOf(conn, table)
   const real = finder(cols)
   const keyReal = real(keyCol), nameReal = real(setup.name), dateReal = real(setup.date), moveReal = setup.move.map(real)
@@ -509,7 +809,7 @@ export async function duplicateRecord(conn, table, keyCol, key, setup, copies, z
           if (!hasDefault && m.is_identity !== 'YES') throw httpError(400, 'This table does not number new records by itself, so its records cannot be duplicated.')
           continue
         } else if (m.is_identity === 'YES' || /^nextval\(/i.test(m.column_default ?? '') || (hasDefault && unique.has(col)) || stampsItself(m)) continue
-        else if (['createdat', 'updatedat'].includes(word) && /^(timestamp|date)/.test(m.data_type)) { if (hasDefault) continue; expr = 'now()' }
+        else if (['createdat', 'updatedat'].includes(word) && /^(timestamp|date)/.test(m.data_type)) { if (hasDefault) continue; expr = nowFor(timeKind(m)) }
         else if (['createdby', 'updatedby', 'ncorder'].includes(word) && (hasDefault || m.is_nullable === 'YES')) continue
         names.push(qi(col)); values.push(expr)
       }
@@ -525,6 +825,7 @@ export async function duplicateRecord(conn, table, keyCol, key, setup, copies, z
  * read from the main record inside the database. Nothing else of the main record goes across. All rows or none.
  */
 export async function addDays(conn, main, key, days, copies, zone, guard) {
+  ownOnly(conn)
   const cols = await columnsOf(conn, main.table), dayCols = await columnsOf(conn, days.table)
   const real = finder(cols), dayReal = finder(dayCols)
   const keyReal = real(main.keyCol), dateReal = real(main.date), moveReal = new Set(main.move.map(real))
@@ -547,7 +848,7 @@ export async function addDays(conn, main, key, days, copies, zone, guard) {
         names.push(x.to)
         values.push(as(moveReal.has(x.from) ? p.moved(of(meta, x.from)) : `src.${qi(x.from)}`, x.to))
       }
-      for (const m of dayMeta) if (!names.includes(m.column_name) && m.column_default == null && ['createdat', 'updatedat'].includes(lax(m.column_name)) && /^(timestamp|date)/.test(m.data_type)) { names.push(m.column_name); values.push('now()') }
+      for (const m of dayMeta) if (!names.includes(m.column_name) && m.column_default == null && ['createdat', 'updatedat'].includes(lax(m.column_name)) && /^(timestamp|date)/.test(m.data_type)) { names.push(m.column_name); values.push(nowFor(timeKind(m))) }
       const sql = `INSERT INTO ${qi(conn.schema)}.${qi(days.table)} (${names.map(qi).join(', ')}) SELECT ${values.join(', ')} FROM ${qi(conn.schema)}.${qi(main.table)} AS src WHERE src.${qi(keyReal)} = $1 RETURNING *`
       made.push(present(dayCols, (await c.query(sql, p.params)).rows[0]))
     }
@@ -556,11 +857,20 @@ export async function addDays(conn, main, key, days, copies, zone, guard) {
 }
 
 /** The records with these keys (for details shown from a main record). */
-export async function byKeys(conn, table, keyCol, keys) {
+const qsOnly = (cols, titles) => (cols.mapped ? titles.find((f) => !cols.some((c) => c.title === f) && !cols.virtual.some((m) => m.title === f)) : undefined)
+export async function byKeys(conn, table, keyCol, keys, worked) { // `worked`: also these fields that NocoDB works out (true: all)
+  [conn, table] = placed(conn, table)
   const cols = await columnsOf(conn, table)
   const keyReal = finder(cols)(keyCol)
-  const rows = await readOnly(conn, async (c) => (await c.query(`SELECT * FROM ${qi(conn.schema)}.${qi(table)} WHERE ${qi(keyReal)}::text = ANY($1::text[])`, [keys])).rows)
-  return rows.map((r) => present(cols, r))
+  if (cols.gone?.length) throw outdated(400, `“${cols.gone[0]}” was not found in Postgres.`)
+  const rows = await readOnly(conn, async (c) => (await c.query(`SELECT * FROM ${qi(conn.schema)}.${qi(table)} WHERE ${qi(keyReal)}::text = ANY($1::text[])${cols.bin ? ` AND ${cols.bin}` : ''}`, [keys])).rows)
+  const lost = Array.isArray(worked) && qsOnly(cols, worked)
+  if (lost) throw outdated(400, `Unknown field “${lost}”.`)
+  const extra = worked && cols.mapped ? cols.virtual.filter((m) => !m.system && (worked === true || worked.includes(m.title))) : [], pk = cols.find((c) => c.pk)?.name
+  const more = extra.length ? await workedOut(conn, table, cols, extra, rows.map((r) => String(r[pk]))) : undefined
+  const list = rows.map((r) => ({ ...present(cols, r), ...more?.get(String(r[pk])) }))
+  if (cols.mapped && conn.sign) await conn.sign(conn.known, list, rows.map((r) => r[pk]), cols.filter((c) => c.uidt === 'Attachment' && (!Array.isArray(worked) || worked.includes(c.title))).map((c) => c.title))
+  return list
 }
 
 /**
@@ -569,13 +879,15 @@ export async function byKeys(conn, table, keyCol, keys) {
  * Reads only, and cheap on ordinary tables; a very large table can be checked less often (the connection's polling rate).
  */
 export async function signature(conn, table) {
+  [conn, table] = placed(conn, table)
   const cols = await columnsOf(conn, table)
   if (!cols.length) throw httpError(404, `Table “${table}” was not found in schema “${conn.schema}”.`)
-  const stamp = findCol(cols, 'UpdatedAt')
+  const stamp = cols.mapped ? cols.find((c) => c.uidt === 'LastModifiedTime') : findCol(cols, 'UpdatedAt')
+  const steady = cols.mapped && stamp // (NocoDB dates every change; Postgres's own count arrives late, which would tell people twice)
   return readOnly(conn, async (c) => {
     const t = `${qi(conn.schema)}.${qi(table)}`
     const r = await c.query(`SELECT count(*)::text AS n${stamp ? `, max(${qi(stamp.name)})::text AS m` : ''} FROM ${t}`)
-    const s = await c.query('SELECT (n_tup_ins + n_tup_upd + n_tup_del)::text AS ops FROM pg_stat_user_tables WHERE schemaname = $1 AND relname = $2', [conn.schema, table])
+    const s = steady ? { rows: [] } : await c.query('SELECT (n_tup_ins + n_tup_upd + n_tup_del)::text AS ops FROM pg_stat_user_tables WHERE schemaname = $1 AND relname = $2', [conn.schema, table])
     return `${r.rows[0].n}|${r.rows[0].m ?? ''}|${s.rows[0]?.ops ?? ''}`
   })
 }

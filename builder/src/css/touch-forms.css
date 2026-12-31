@@ -7,7 +7,7 @@
 .touch .frame :is(.flt-sheet, .fm) :is(input:not([type=checkbox]), textarea):focus { outline: none; border-color: var(--pick); box-shadow: 0 0 0 4px color-mix(in srgb, var(--pick) 20%, transparent); }
 /* Safari draws date boxes narrower and centred: make them boxes like the others */
 @supports (-webkit-touch-callout: none) {
-  .touch .frame :is(.flt-sheet, .fm) input:is([type=date], [type=datetime-local]) { -webkit-appearance: none; appearance: none; display: flex; align-items: center; }
+  .touch .frame :is(.flt-sheet, .fm) input:is([type=date], [type=datetime-local], [type=time]) { -webkit-appearance: none; appearance: none; display: flex; align-items: center; }
   .touch .frame :is(.flt-sheet, .fm) input::-webkit-date-and-time-value { text-align: left; margin: 0; }
 }
 .touch .frame .ptile-wrap { display: flex; flex-direction: column; gap: 10px; min-width: 0; }

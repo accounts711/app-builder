@@ -20,7 +20,8 @@ export const pollSecondsOf = (conn) => {
   return Number.isFinite(n) && n >= 0 ? Math.min(3600, Math.floor(n)) : DEFAULT_POLL_SECONDS
 }
 
-export function createStore({ dataDir, keyMaterial, env }) {
+/** `names` (names.mjs): what NocoDB calls everything, for connections whose data is read straight from Postgres. */
+export function createStore({ dataDir, keyMaterial, env, names }) {
   const file = join(dataDir, 'settings.json')
   const keyFile = join(dataDir, '.key')
   let key
@@ -112,11 +113,25 @@ export function createStore({ dataDir, keyMaterial, env }) {
     return ofKind[0]?.id // built-in first, then the first saved one
   }
 
-  /** The connection to use: the named one, or the default of that kind ('database' or 'n8n'). */
-  function resolve(kind, id) {
+  /** The connection itself, as it was saved: the named one, or the default of that kind ('database' or 'n8n'). */
+  function real(kind, id, list = all()) {
     kind = normKind(kind)
-    const list = all()
     return list.find((x) => kindOfType(x.type) === kind && x.id === (id || defaultId(kind, list)))
+  }
+  /** Whether a NocoDB connection's data is read straight from a Postgres connection: { pg, on }. */
+  const direct = (id) => read().direct?.[id] ?? { pg: '', on: false }
+  function setDirect(id, d) { const data = read(); data.direct = { ...(data.direct ?? {}), [id]: d }; write(data) }
+  /**
+   * The connection to read and save with. For a NocoDB connection switched to Postgres that is the Postgres one, under the NocoDB
+   * connection's own id and name (so apps, access rules and the activity log see no difference), with NocoDB's names (`names`)
+   * and the NocoDB connection itself (`noco`). For reading only: what people save goes through `saving`.
+   */
+  function resolve(kind, id) {
+    const list = all(), c = real(kind, id, list)
+    if (c?.type !== 'nocodb' || !names) return c
+    const d = direct(c.id), pg = d.on && list.find((x) => x.type === 'postgres' && x.id === d.pg), known = pg && names.get(c.id)
+    if (!known || known.pg !== pg.id) return c
+    return { ...pg, id: c.id, poolId: pg.id, name: c.name, writable: !!c.writable, pollSeconds: c.pollSeconds, baseId: c.baseId, bases: c.bases, friendlyNames: false, names: known, noco: c }
   }
 
   /**
@@ -130,6 +145,9 @@ export function createStore({ dataDir, keyMaterial, env }) {
     return list
   }
 
+  /** The connection to save with: always NocoDB itself when there is one, so its webhooks and its own record history see every change. */
+  const saving = (id) => real('database', id)
+
   /** Browser-safe view (no secrets). */
   function publicList() {
     const list = all()
@@ -138,6 +156,7 @@ export function createStore({ dataDir, keyMaterial, env }) {
       writable: !!c.writable, host: c.host || '', port: c.port || '', database: c.database || '', user: c.user || '', ssl: !!c.ssl, schema: c.schema || '',
       pollSeconds: c.type === 'n8n' ? undefined : pollSecondsOf(c),
       sslMode: c.type === 'postgres' ? (c.sslMode || (c.ssl ? 'require' : 'off')) : undefined, sslCa: c.sslCa || '', friendlyNames: !!c.friendlyNames,
+      ...(c.type === 'nocodb' && resolve('database', c.id)?.noco ? { direct: direct(c.id).pg } : {}),
       hasSecret: !!c.secret, readonly: !!c.readonly, isDefault: c.id === defaultId(kindOfType(c.type), list),
     }))
   }
@@ -226,7 +245,10 @@ export function createStore({ dataDir, keyMaterial, env }) {
   function remove(id) {
     const data = read()
     if (!data.connections.some((x) => x.id === id)) throw httpError(404, id.startsWith('env-') ? 'This connection comes from the server settings (.env) and cannot be deleted here.' : 'Connection not found.')
+    const user = all().find((x) => x.type === 'nocodb' && direct(x.id).on && direct(x.id).pg === id)
+    if (user) throw httpError(409, `“${user.name}” is reading its data through this connection. Switch that off first.`)
     data.connections = data.connections.filter((x) => x.id !== id)
+    if (data.direct) delete data.direct[id]
     for (const k of Object.keys(data.defaults)) if (data.defaults[k] === id) delete data.defaults[k]
     write(data)
   }
@@ -246,5 +268,5 @@ export function createStore({ dataDir, keyMaterial, env }) {
     write(data)
   }
 
-  return { publicList, all, resolve, defaultId, basesOf, create, update, remove, setDefault, httpError, clean, checkUrl, getSetting, setSetting }
+  return { publicList, all, resolve, real, saving, direct, setDirect, defaultId, basesOf, create, update, remove, setDefault, httpError, clean, checkUrl, getSetting, setSetting }
 }
