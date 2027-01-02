@@ -262,6 +262,9 @@ The Postgres checks run against a real database in the tests: see `server/test/p
 
 ## Deploy
 
+**Which version is running?** *Settings* shows it under the heading (for example *App builder version 2027-01-02.1*). It goes up with every push
+(`builder/src/version.ts`), so after a deploy you can see that the new one has arrived. Reload the page first.
+
 ```bash
 cd app-builder
 cp .env.example .env.local      # set EDITOR_PASSWORD, SESSION_SECRET, SETTINGS_KEY (see below)

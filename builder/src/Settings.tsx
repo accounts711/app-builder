@@ -14,6 +14,7 @@ import type { PersonRole } from './people-core'
 import { Link } from './router'
 import type { Who } from './types'
 import './css/security.css'
+import { VERSION } from './version'
 
 type Draft = Required<Pick<ConnBody, 'type' | 'name' | 'url' | 'secret' | 'baseId' | 'headerName' | 'host' | 'database' | 'user' | 'schema'>> & { port: string; sslMode: SslMode; sslCa: string; friendlyNames: boolean; writable: boolean; pollSeconds: string; bases: { id: string; title: string }[] }
 const NAMES: Record<ConnType, string> = { nocodb: 'My NocoDB', postgres: 'My Postgres', n8n: 'My n8n' }
@@ -921,6 +922,7 @@ export function Settings({ session }: { session?: Session }) {
       </header>
       <div className="setbody">
         <h1>Settings</h1>
+        <p className="hint st-version">App builder version <b>{VERSION}</b></p>
         <div className="st-tabs" role="tablist" aria-label="Settings sections" onKeyDown={tabKeys}>
           {TABS.map((t) => (
             <button key={t.id} ref={(el) => { tabRefs.current[t.id] = el }} type="button" role="tab" id={'st-tab-' + t.id} aria-controls={'st-panel-' + t.id}
